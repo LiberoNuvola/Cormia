@@ -1,0 +1,63 @@
+name: Cormia Core Model Evidence Reasoner
+
+on:
+  push:
+    branches:
+      - work/exp-generalization-crosswalk
+    paths:
+      - "runtime/core/model-evidence-reasoner.mjs"
+      - "runtime/core/model-evidence-reasoner.test.mjs"
+      - "runtime/core/model-provider-contract.mjs"
+      - "runtime/core/model-task-planner.mjs"
+      - "runtime/core/llama-cpp-model-provider.mjs"
+      - "runtime/core/run-jev-reveal-reasoning-smoke.mjs"
+      - "runtime/core/fixtures/**"
+      - "runtime/core/README.md"
+      - ".github/workflows/core-model-evidence-reasoner.yml"
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "runtime/core/model-evidence-reasoner.mjs"
+      - "runtime/core/model-evidence-reasoner.test.mjs"
+      - "runtime/core/model-provider-contract.mjs"
+      - "runtime/core/model-task-planner.mjs"
+      - "runtime/core/llama-cpp-model-provider.mjs"
+      - "runtime/core/run-jev-reveal-reasoning-smoke.mjs"
+      - "runtime/core/fixtures/**"
+      - "runtime/core/README.md"
+      - ".github/workflows/core-model-evidence-reasoner.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  contract:
+    name: Model evidence reasoning contracts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout exact revision
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Check new modules and live smoke harness syntax
+        run: |
+          node --check runtime/core/model-evidence-reasoner.mjs
+          node --check runtime/core/run-jev-reveal-reasoning-smoke.mjs
+
+      - name: Run all Core Node contract tests
+        run: node --test runtime/core/*.test.mjs
+
+      - name: Validate the static reasoning fixture
+        run: |
+          node --input-type=module -e "
+            import fs from 'node:fs';
+            const x = JSON.parse(fs.readFileSync('runtime/core/fixtures/jev-reveal-analysis-evidence-v0.1.json', 'utf8'));
+            if (x.schema !== 'cormia.model-evidence-fixture.v0.1' || x.evidence.length !== 5) process.exit(1);
+            console.log('JEV reasoning fixture shape valid; no model was invoked.');
+          "
