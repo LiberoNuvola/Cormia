@@ -1,0 +1,39 @@
+{
+  "schema": "cormia.model-evidence-fixture.v0.1",
+  "task": {
+    "taskRef": "task:immortal-jev-reveal-root-cause",
+    "goal": "Analizza il FAIL JEV della run #1718. Distingui osservazioni, inferenze e incognite; valuta dove il flusso si è probabilmente arrestato; specifica quali prove mancano per confermare la causa. Non dichiarare il protocollo GREEN e non affermare che una nuova verifica sia stata eseguita."
+  },
+  "evidence": [
+    {
+      "evidenceRef": "evidence:jev-registry",
+      "sourceRef": "https://github.com/LiberoNuvola/Immortal-Protocol/blob/5ce8f232482bef3ce2bc1c002b7948179e90c418/audit/jev/registry-run-1718-attempt-2.json",
+      "observedAt": "2026-11-28T07:00:00.000Z",
+      "content": "Historical registry fixture generatedAt=2026-10-14T18:59:05Z.\nSubject: repository LiberoNuvola/Immortal-Protocol; commit e6909bcd83d4a833ecbb9f1efbdea6630873d9f1; branch work/immortal-green-closure; workflow run 38615595908; run attempt 2; executionContext devnet.\noverallResult=FAIL.\nCheck V3.CARRIER.LEDGER: PASS.\nCheck REVEAL.TX.SIZE: FAIL; observedValue=18051 bytes; expectedValue=16384 bytes.\nLimitations recorded by the registry: the observation does not establish the root cause; it is a Yaci devnet observation, not Preprod/mainnet behavior; no Reveal or V3 semantics are changed by this registry entry.\nThe registry note says the values must be rechecked against the linked artifact before formal attestation."
+    },
+    {
+      "evidenceRef": "evidence:integration-lab-job-log",
+      "sourceRef": "https://github.com/LiberoNuvola/Immortal-Protocol/actions/runs/38615595908",
+      "observedAt": "2026-11-28T07:00:00.000Z",
+      "content": "Run attempt 2 job log, 2026-10-14:\n2026-10-14T18:58:57.9779448Z parameterizationDifferential:\nlegacyBytes=17954\nevolutionBytes=17955\nlegacyHash=ce7147fe3966b62a1c7b54f785e5bb1aecd57e48e019bbf0e4ec2222\nevolutionHash=6ce11aaeb1607b5ae8042d06c40388aefc71a6e5195e628a5c25a7b9\nidenticalCbor=false\n2026-10-14T18:59:04.5521190Z RunTimeError: Error: Max transaction size of 16384 exceeded. Found: 18051\n2026-10-14T18:59:04.5522359Z stack location: @lucid-evolution/lucid/src/tx-builder/internal/CompleteTxBuilder.ts:711:44\nThe workflow step was \"Execute real economic Reveal transition trace\" and completed with failure. Later FundTreasury, TicketIssued, Expire, Claim and further gates were skipped."
+    },
+    {
+      "evidenceRef": "evidence:historical-reveal-source-order",
+      "sourceRef": "https://github.com/LiberoNuvola/Immortal-Protocol/blob/e6909bcd83d4a833ecbb9f1efbdea6630873d9f1/audit/cardano-integration/reveal-ledger-trace.ts",
+      "observedAt": "2026-11-28T07:00:00.000Z",
+      "content": "The historical source orders these stages:\n1. Build the PrizeValidator reference-script publication transaction:\nconst prizeReferenceTx = await lucid.newTx()\n  .pay.ToAddressWithData(referenceAddress, undefined, { lovelace: 2_000_000n }, scripts.prizeValidator)\n  .complete({ localUPLCEval: false })\n2. Sign and submit it, then await confirmation.\n3. Build the B1PrizePool reference-script publication transaction using scripts.b1PrizePool; call .complete({ localUPLCEval: false }), sign, submit and await.\n4. Resolve both reference UTxOs and install/log the reference-witness hook.\n5. Only later build the actual revealBuilder using .readFrom([prizeReferenceInput, poolReferenceInput]), collectFrom for Prize and Pool, continuing outputs and signer; then call revealBuilder.complete({ localUPLCEval: false }).\nThe source emits the log marker revealDiag='reference-witness-hook-installed' after the reference-script publication and binding preparation, before the final revealBuilder.complete() call.\nThe source does not include a log line explicitly naming which .complete() call produced the historical 18051-byte exception."
+    },
+    {
+      "evidenceRef": "evidence:current-reveal-publication-diagnostic",
+      "sourceRef": "https://github.com/LiberoNuvola/Immortal-Protocol/blob/5ce8f232482bef3ce2bc1c002b7948179e90c418/audit/cardano-integration/reveal-ledger-trace.ts",
+      "observedAt": "2026-11-28T07:00:00.000Z",
+      "content": "The later source revision adds a diagnostic called reference-script-publication-plan before publishing the two scripts. It records activeMaxTxSize and, separately for PrizeValidator and B1PrizePool, scriptBytes and scriptBytesAloneFits. Its comment states that if a script alone exceeds maxTxSize, a publication transaction cannot fit because the output wrapper and transaction body add bytes.\nThis is source-code evidence that a publication-size diagnostic was added. It is not a recorded output from a new run and supplies no observed scriptBytes value by itself.\nThe same later source includes bindPublishedReferenceScript and assertRevealUsesReferenceScripts checks to bind published script UTxOs and inspect the final serialized Reveal CBOR. Their presence in source is not proof those checks passed in a new workflow run."
+    },
+    {
+      "evidenceRef": "evidence:artifact-packet-inventory",
+      "sourceRef": "github-artifact:38615595908/11921211399/packet.json",
+      "observedAt": "2026-11-28T07:00:00.000Z",
+      "content": "The downloaded workflow evidence artifact has digest sha256:677a314be714e1caf0da4d513e221d13dd41a2239c569c7a463da3bc33236919.\npacket.json records fileCount=15 and lists artifact-hashes.txt, epoch-latest*.json, bootstrap.txt, evaluator-mode.txt, ledger-smoke.json, manifest.txt, ogmios-start.json, yaci-devkit-info.txt, yaci-final-tail.log, yaci-store-restart.json, yaci-store-stop.json, yaci.log and yaci.pid.\nThe packet inventory does not contain reveal-tx-prebuilt.cbor or reveal-tx.cbor. The packaged Yaci log is redacted and the exact final Reveal CBOR is not preserved in this artifact."
+    }
+  ]
+}
