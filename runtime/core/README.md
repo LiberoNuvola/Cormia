@@ -581,3 +581,58 @@ New regression: `task-worktree-test-resource-broker.integration.test.mjs`. It co
 CI [run #42457906806](https://github.com/LiberoNuvola/Cormia/actions/runs/42457906806): **153 Core PASS / 0 FAIL**, **7 read-only adapter PASS / 0 FAIL**, **16 worktree/write adapter PASS / 0 FAIL**, **8 test-runner adapter PASS / 0 FAIL**, **4 ResourceManager composition PASS / 0 FAIL**.
 
 This is the first full Broker-to-ResourceManager composition regression, but both the ResourceManager and test runner are synthetic fixtures. It does not connect the user's actual Windows ResourceManager, start Docker or prove OS quotas, signed mandate/consent/revocation or production evidence. See `task-worktree-test-resource-broker.integration.test.mjs` and `LOCAL_RESOURCE_MANAGER_ADAPTER.md`.
+
+## 11. Model Evidence Reasoner — local analysis-only stage
+
+Implementation:
+- `model-evidence-reasoner.mjs` / `.test.mjs` — a host-invoked reasoning stage over a bounded evidence snapshot.
+- `fixtures/jev-reveal-analysis-evidence-v0.1.json` — sanitized, source-referenced evidence excerpts for the historical JEV Reveal size failure.
+- `run-jev-reveal-reasoning-smoke.mjs` — opt-in live smoke harness for the configured loopback llama.cpp provider.
+- `.github/workflows/core-model-evidence-reasoner.yml` — hosted Node contract-test workflow; it does not invoke a live model.
+
+### Contract and boundary
+
+The host supplies:
+- a task reference, attempt number and bounded analysis goal;
+- between 1 and 16 evidence records, each containing a unique `evidenceRef`, source reference, observation timestamp and text content;
+- a host-pinned local `ModelProvider` and generation profile.
+
+The reasoner:
+1. validates the evidence snapshot and computes a SHA-256 digest for each exact content string and for the ordered evidence index;
+2. checks the host-pinned provider descriptor and requires local provider health to be `ready`;
+3. calls the existing `ModelProvider` with purpose `reason`, JSON output and no tools/dispatch declarations;
+4. requires a clean completed response and validates the model's report shape;
+5. rejects any evidence reference not present in the supplied snapshot. Every `observed` or `inference` finding must cite at least one supplied reference; `unknown` findings may have none.
+
+The result records the provider/model identity, evidence-set digest, response digest and analysis digest. The model never receives a filesystem handle, workspace, capability broker, credential, tool registry or dispatch callback.
+
+### Important limitation
+
+Evidence-reference validation proves only that a cited reference was supplied. It does **not** prove that the cited source semantically entails the model's statement, that the source itself is truthful, or that the model's inference is correct. The returned report is model-generated analysis, not verified evidence, certification, authorization or a task-completion receipt. A separate host-owned reviewer/verifier or human review remains required.
+
+The fixture includes the historical JEV registry, the relevant Integration Lab log excerpt, the historical/current Reveal trace excerpts and the artifact packet inventory. It deliberately preserves the distinction between:
+- observed: 18,051 bytes recorded against a 16,384-byte maximum, and a historical Plutus parameterization differential of 17,954 versus 17,955 bytes;
+- inference to investigate: whether the run stopped during reference-script publication before the final Reveal builder;
+- unknown: which exact `.complete()` call produced the historical size exception, because the artifact did not preserve the prebuilt Reveal CBOR or an explicit stage marker for the failing builder call.
+
+### Local live-model smoke
+
+From the Cormia repository root, with the local llama.cpp server already running:
+
+```sh
+node runtime/core/run-jev-reveal-reasoning-smoke.mjs
+```
+
+Defaults are loopback `http://127.0.0.1:18080/v1` and the configured Granite model ID. The host may override them with `CORMIA_LOCAL_MODEL_BASE_URL` and `CORMIA_LOCAL_MODEL_ID`; an optional host-held key is read from `CORMIA_LOCAL_MODEL_API_KEY`. To persist a new report file, supply an explicit, non-existing output path:
+
+```sh
+node runtime/core/run-jev-reveal-reasoning-smoke.mjs --output ./.cormia-local/jev-reveal-analysis.json
+```
+
+The smoke harness uses the checked-in sanitized fixture and contacts only the configured loopback model endpoint. It does not fetch GitHub content, invoke MCP tools, inspect the IMMORTAL working tree, access the Local Agent task store, call Dagu, start GitHub Actions, write Git state, sign or submit Cardano transactions.
+
+### Integration status — not yet connected to the existing Local Agent
+
+This is a reusable Core reasoning component and an opt-in live model smoke. It is **not yet wired** into the separate IMMORTAL Local Agent v0.7/v0.8 HTTP service, its `/v1/tasks/read-only-audit` endpoint, its `tasks.json` store, the Control Room button or the Dagu audit workflow. Those existing paths continue to produce the deterministic audit report unless a host integration explicitly invokes this reasoner and stores its output as a separate analysis artifact.
+
+The next integration step is to adapt the existing host runtime so that it passes the completed task's immutable evidence payload to this module and durably stores the returned analysis alongside—but never in place of—the deterministic evidence report. That host adapter must not widen the current MCP allowlist or create a generic model-to-tools execution path.
