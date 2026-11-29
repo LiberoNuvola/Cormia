@@ -134,7 +134,10 @@ test("sends a reason-purpose request over the host-pinned local provider and ret
   assert.match(request.input[0].text, /faithful paraphrases remain observed/);
   assert.match(request.input[0].text, /Use inference only when a conclusion is not directly stated/);
   assert.match(request.input[0].text, /code present only in a later revision must not be described as executed in an earlier historical run/);
-  assert.match(request.input[0].text, /diagnostic added after a historical run cannot be applied retroactively/);
+  assert.match(request.input[0].text, /diagnostic cannot be applied retroactively/);
+  assert.match(request.input[0].text, /legacyBytes 17954 vs evolutionBytes 17955/);
+  assert.match(request.input[0].text, /at most 7 findings/);
+  assert.match(request.input[0].text, /exact failing \.complete\(\) call as unresolved/);
   assert.equal(JSON.parse(request.input[1].text).evidence[0].evidenceRef, EVIDENCE_REF);
   assert.equal(result.providerInstanceRef, model.descriptor.providerInstanceRef);
   assert.equal(result.observedModelId, model.descriptor.observedModelId);
