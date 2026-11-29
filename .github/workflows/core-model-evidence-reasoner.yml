@@ -16,8 +16,6 @@ on:
       - "runtime/reference-worker/immortal-agent-task-store-v1-adapter.mjs"
       - "runtime/reference-worker/immortal-agent-task-store-v1-adapter.test.mjs"
       - "schemas/immortal-agent-attempt-evidence-v1.schema.json"
-      - "runtime/core/model-evidence-snapshot-resolver.mjs"
-      - "runtime/core/model-evidence-snapshot-resolver.test.mjs"
       - "runtime/core/model-evidence-advisory-artifact-store.mjs"
       - "runtime/core/model-evidence-advisory-artifact-store.test.mjs"
       - "runtime/core/model-evidence-observer-persistence.integration.test.mjs"
@@ -47,6 +45,13 @@ on:
       - "docs/architecture/CORMIA_MODEL_EVIDENCE_REASONER_READONLY_INTEGRATION_v0.1.md"
       - "docs/architecture/CORMIA_MODEL_TASK_PLANNER_AND_READONLY_EXECUTION_v0.1.md"
       - ".github/workflows/core-model-evidence-reasoner.yml"
+      - "runtime/core/immortal-agent-task-store-v1-evidence-adapter.mjs"
+      - "runtime/core/immortal-agent-task-store-v1-evidence-adapter.test.mjs"
+      - "runtime/reference-worker/immortal-agent-task-store-v1-adapter.mjs"
+      - "runtime/reference-worker/immortal-agent-task-store-v1-adapter.test.mjs"
+      - "schemas/immortal-agent-attempt-evidence-v1.schema.json"
+      - "runtime/core/model-evidence-snapshot-resolver.mjs"
+      - "runtime/core/model-evidence-snapshot-resolver.test.mjs"
 
 permissions:
   contents: read
@@ -70,6 +75,7 @@ jobs:
           node --check runtime/core/model-evidence-reasoner.mjs
           node --check runtime/core/model-evidence-observer.mjs
           node --check runtime/core/model-evidence-snapshot-resolver.mjs
+          node --check runtime/core/immortal-agent-task-store-v1-evidence-adapter.mjs
           node --check runtime/core/model-evidence-advisory-artifact-store.mjs
           node --check runtime/core/run-jev-reveal-reasoning-smoke.mjs
 

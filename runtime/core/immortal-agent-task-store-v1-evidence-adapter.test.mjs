@@ -102,14 +102,14 @@ test("reads only an indexed item from the exact task attempt and preserves sourc
   const item = await adapter.sourceAdapter.readEvidence({
     taskRef: TASK_REF,
     attempt: ATTEMPT,
-    evidenceRef: index.evidenceRefs[1].evidenceRef
+    evidenceRef: index.evidenceRefs[0].evidenceRef
   });
 
   assert.equal(item.taskRef, TASK_REF);
   assert.equal(item.attempt, ATTEMPT);
   assert.equal(item.sourceRef, IMMORTAL_AGENT_V1_EVIDENCE_SOURCE_REF);
   assert.equal(item.observedAt, NOW);
-  assert.equal(JSON.parse(item.content).tool, "github_fetch_workflow_run");
+  assert.equal(JSON.parse(item.content).tool, "github_fetch_commit");
   assert.equal(item.content.includes("secret-sidecar-token"), true);
 });
 
@@ -147,7 +147,7 @@ test("rejects missing task, stale attempt and non-canonical evidence path", asyn
     { snapshot: fixture({ taskStore: { version: 1, tasks: [] } }), code: "TASK_NOT_FOUND" },
     {
       snapshot: fixture({ taskStore: taskStore({ tasks: [{
-        ...taskStore().tasks[0], attempts: 1
+        ...taskStore().tasks[0], attempts: 1, evidencePath: "data/evidence/" + TASK_ID + "-attempt-1.json"
       }] }) }),
       code: "TASK_ATTEMPT_NOT_CURRENT"
     },
