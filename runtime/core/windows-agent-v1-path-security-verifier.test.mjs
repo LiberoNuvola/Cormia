@@ -51,8 +51,10 @@ test("Windows verifier pins the configured root and accepts a matching Node file
   const { root } = await makeRoot(t);
   const verify = createWindowsAgentV1PathSecurityVerifier({ agentRoot: root });
   const tasksPath = path.join(root, "data", "tasks.json");
-  assert.deepEqual(await verify({ path: root, kind: "directory", phase: "configure" }), { safe: true });
-  assert.deepEqual(await verify({ path: root, kind: "directory", phase: "pinned" }), { safe: true });
+  const rootApproval = await verify({ path: root, kind: "directory", phase: "configure" });
+  assert.deepEqual(rootApproval, { safe: true }, "native failure code " + verify.lastFailureCode());
+  const pinnedApproval = await verify({ path: root, kind: "directory", phase: "pinned" });
+  assert.deepEqual(pinnedApproval, { safe: true }, "native failure code " + verify.lastFailureCode());
   assert.deepEqual(await verify({
     path: path.join(root, "data"),
     kind: "directory",

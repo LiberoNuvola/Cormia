@@ -16,6 +16,8 @@
 
 namespace {
 
+int gLastFailureReason = 0;
+
 class ScopedHandle {
  public:
   explicit ScopedHandle(HANDLE value = INVALID_HANDLE_VALUE) : value_(value) {}
@@ -283,71 +285,73 @@ bool Verify(
     const std::wstring& rawRoot,
     const std::wstring& kind,
     int fd) {
-  if (kind != L"file" && kind != L"directory") return false;
+  gLastFailureReason = 0;
+  const auto fail = [](int reason) { gLastFailureReason = reason; return fail(1); };
+  if (kind != L"file" && kind != L"directory") return fail(2);
 
   const std::wstring rootPath = FullPath(rawRoot);
   const std::wstring targetPath = FullPath(rawPath);
   if (!IsLocalDrivePath(rootPath) || rootPath.size() <= 3 ||
       !IsLocalDrivePath(targetPath) ||
       !EqualPath(rootPath.substr(0, 2), targetPath.substr(0, 2))) {
-    return false;
+    return fail(3);
   }
 
   std::vector<BYTE> userStorage;
   PSID currentUser = nullptr;
-  if (!GetCurrentUserSid(&userStorage, &currentUser)) return false;
+  if (!GetCurrentUserSid(&userStorage, &currentUser)) return fail(4);
 
   // First open and validate the configured root itself. The canonical
   // comparison path comes from this handle, not from GetLongPathNameW,
   // which could resolve a junction and hide the reparse point being checked.
   const std::vector<std::wstring> rootPrefixes = PathPrefixes(rootPath);
-  if (rootPrefixes.empty()) return false;
+  if (rootPrefixes.empty()) return fail(5);
 
   ScopedHandle rootHandle;
   for (size_t index = 0; index < rootPrefixes.size(); ++index) {
     ScopedHandle handle = OpenPathComponent(rootPrefixes[index]);
-    if (!handle.valid()) return false;
+    if (!handle.valid()) return fail(6);
 
     FILE_ATTRIBUTE_TAG_INFO tag{};
     if (!GetTagInfo(handle.get(), &tag) ||
         (tag.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 ||
         (tag.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0) {
-      return false;
+      return fail(7);
     }
 
     if (index + 1 == rootPrefixes.size()) {
-      if (!CheckAcl(handle.get(), currentUser)) return false;
+      if (!CheckAcl(handle.get(), currentUser)) return fail(8);
       HANDLE duplicate = INVALID_HANDLE_VALUE;
       if (!DuplicateHandle(
               GetCurrentProcess(), handle.get(), GetCurrentProcess(),
-              &duplicate, 0, FALSE, DUPLICATE_SAME_ACCESS)) return false;
+              &duplicate, 0, FALSE, DUPLICATE_SAME_ACCESS)) return fail(9);
       rootHandle = ScopedHandle(duplicate);
     }
   }
 
-  if (!rootHandle.valid()) return false;
+  if (!rootHandle.valid()) return fail(10);
   const std::wstring rootFinalPath = HandleFinalPath(rootHandle.get());
-  if (rootFinalPath.empty()) return false;
+  if (rootFinalPath.empty()) return fail(11);
 
   const std::vector<std::wstring> targetPrefixes = PathPrefixes(targetPath);
-  if (targetPrefixes.empty()) return false;
+  if (targetPrefixes.empty()) return fail(12);
 
   ScopedHandle finalPathHandle;
   for (size_t index = 0; index < targetPrefixes.size(); ++index) {
     ScopedHandle handle = OpenPathComponent(targetPrefixes[index]);
-    if (!handle.valid()) return false;
+    if (!handle.valid()) return fail(13);
 
     FILE_ATTRIBUTE_TAG_INFO tag{};
     if (!GetTagInfo(handle.get(), &tag) ||
         (tag.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
-      return false;
+      return fail(14);
     }
 
     const bool isFinal = index + 1 == targetPrefixes.size();
     const bool isDirectory = (tag.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
     if ((!isFinal && !isDirectory) ||
         (isFinal && ((kind == L"directory") != isDirectory))) {
-      return false;
+      return fail(15);
     }
 
     // Every object whose handle path is under the pinned root must satisfy
@@ -355,32 +359,32 @@ bool Verify(
     // but do not inherit the Agent-root ACL policy.
     if (HandlePathIsWithin(handle.get(), rootFinalPath) &&
         !CheckAcl(handle.get(), currentUser)) {
-      return false;
+      return fail(16);
     }
 
     if (isFinal) {
       HANDLE duplicate = INVALID_HANDLE_VALUE;
       if (!DuplicateHandle(
               GetCurrentProcess(), handle.get(), GetCurrentProcess(),
-              &duplicate, 0, FALSE, DUPLICATE_SAME_ACCESS)) return false;
+              &duplicate, 0, FALSE, DUPLICATE_SAME_ACCESS)) return fail(17);
       finalPathHandle = ScopedHandle(duplicate);
     }
   }
 
   if (!finalPathHandle.valid() ||
       !HandlePathIsWithin(finalPathHandle.get(), rootFinalPath)) {
-    return false;
+    return fail(18);
   }
 
   if (fd >= 0) {
     const intptr_t rawHandle = _get_osfhandle(fd);
-    if (rawHandle == -1) return false;
+    if (rawHandle == -1) return fail(19);
     HANDLE nodeHandle = reinterpret_cast<HANDLE>(rawHandle);
 
     FILE_ATTRIBUTE_TAG_INFO nodeTag{};
     if (!GetTagInfo(nodeHandle, &nodeTag) ||
         (nodeTag.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
-      return false;
+      return fail(20);
     }
     const bool nodeIsDirectory =
         (nodeTag.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
@@ -388,7 +392,7 @@ bool Verify(
         !CheckAcl(nodeHandle, currentUser) ||
         !HandlePathIsWithin(nodeHandle, rootFinalPath) ||
         !SameFileId(finalPathHandle.get(), nodeHandle)) {
-      return false;
+      return fail(21);
     }
   }
 
@@ -436,9 +440,17 @@ napi_value VerifyPathSecurity(napi_env env, napi_callback_info info) {
   return result;
 }
 
+napi_value GetLastFailureReason(napi_env env, napi_callback_info) {
+  napi_value result;
+  napi_create_int32(env, gLastFailureReason, &result);
+  return result;
+}
+
 napi_value Init(napi_env env, napi_value exports) {
   napi_property_descriptor properties[] = {
       {"verifyPathSecurity", nullptr, VerifyPathSecurity, nullptr, nullptr, nullptr,
+       napi_default, nullptr},
+      {"getLastFailureReason", nullptr, GetLastFailureReason, nullptr, nullptr, nullptr,
        napi_default, nullptr}
   };
   napi_define_properties(

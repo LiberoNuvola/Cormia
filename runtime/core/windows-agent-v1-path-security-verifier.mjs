@@ -56,11 +56,12 @@ export function createWindowsAgentV1PathSecurityVerifier({ agentRoot } = {}) {
       "The Windows native path security addon is not built. Run node-gyp rebuild in runtime/core/native/windows-path-security-verifier."
     );
   }
-  if (typeof addon?.verifyPathSecurity !== "function") {
+  if (typeof addon?.verifyPathSecurity !== "function" ||
+      typeof addon?.getLastFailureReason !== "function") {
     throw new Error("The Windows native path security addon has an invalid interface.");
   }
 
-  return async function verifyPathSecurity(input) {
+  const verifyPathSecurity = async function verifyPathSecurity(input) {
     if (!isPlainObject(input)) return Object.freeze({ safe: false });
     const keys = Reflect.ownKeys(input);
     if (keys.some(key => !["path", "kind", "phase", "handle"].includes(key)) ||
@@ -105,4 +106,11 @@ export function createWindowsAgentV1PathSecurityVerifier({ agentRoot } = {}) {
       ? Object.freeze({ safe: true })
       : Object.freeze({ safe: false });
   };
+
+  // Numeric diagnostics only; no paths, SIDs or security descriptors escape.
+  Object.defineProperty(verifyPathSecurity, "lastFailureCode", {
+    value: () => addon.getLastFailureReason(),
+    enumerable: false
+  });
+  return verifyPathSecurity;
 }
