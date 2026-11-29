@@ -389,7 +389,9 @@ bool Verify(
     return fail(15);
   }
 
+  Trace("verify:all-path-components-checked");
   if (fd >= 0) {
+    Trace("verify:node-fd-start");
     const intptr_t rawHandle = _get_osfhandle(fd);
     if (rawHandle == -1) return fail(16);
     HANDLE nodeHandle = reinterpret_cast<HANDLE>(rawHandle);
@@ -399,16 +401,19 @@ bool Verify(
         (nodeTag.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
       return fail(17);
     }
+    Trace("verify:node-tag-ok");
     const bool nodeIsDirectory =
         (nodeTag.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
-    if (nodeIsDirectory || kind != L"file" ||
-        !CheckAcl(nodeHandle, currentUser) ||
-        !HandlePathIsWithin(nodeHandle, rootFinalPath) ||
-        !SameFileId(finalPathHandle.get(), nodeHandle)) {
-      return fail(18);
-    }
+    if (nodeIsDirectory || kind != L"file") return fail(18);
+    if (!CheckAcl(nodeHandle, currentUser)) return fail(19);
+    Trace("verify:node-acl-ok");
+    if (!HandlePathIsWithin(nodeHandle, rootFinalPath)) return fail(20);
+    Trace("verify:node-path-ok");
+    if (!SameFileId(finalPathHandle.get(), nodeHandle)) return fail(21);
+    Trace("verify:node-file-id-ok");
   }
 
+  Trace("verify:success");
   return true;
 }
 napi_value VerifyPathSecurity(napi_env env, napi_callback_info info) {

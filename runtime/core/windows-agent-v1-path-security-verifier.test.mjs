@@ -51,30 +51,39 @@ test("Windows verifier pins the configured root and accepts a matching Node file
   const { root } = await makeRoot(t);
   const verify = createWindowsAgentV1PathSecurityVerifier({ agentRoot: root });
   const tasksPath = path.join(root, "data", "tasks.json");
+  console.error("[CORMIA-TEST] configure:start");
   const rootApproval = await verify({ path: root, kind: "directory", phase: "configure" });
+  console.error("[CORMIA-TEST] configure:done");
   assert.deepEqual(rootApproval, { safe: true }, "native failure code " + verify.lastFailureCode());
+  console.error("[CORMIA-TEST] pinned:start");
   const pinnedApproval = await verify({ path: root, kind: "directory", phase: "pinned" });
+  console.error("[CORMIA-TEST] pinned:done");
   assert.deepEqual(pinnedApproval, { safe: true }, "native failure code " + verify.lastFailureCode());
+  console.error("[CORMIA-TEST] data:start");
   assert.deepEqual(await verify({
     path: path.join(root, "data"),
     kind: "directory",
     phase: "before"
   }), { safe: true });
+  console.error("[CORMIA-TEST] data:done");
 
   const handle = await open(tasksPath, "r");
   try {
+    console.error("[CORMIA-TEST] node-file-handle:start");
     assert.deepEqual(await verify({
       path: tasksPath,
       kind: "file",
       phase: "open",
       handle
     }), { safe: true });
+    console.error("[CORMIA-TEST] node-file-handle:done");
     assert.deepEqual(await verify({
       path: tasksPath,
       kind: "file",
       phase: "after-read",
       handle
     }), { safe: true });
+    console.error("[CORMIA-TEST] after-read:done");
   } finally {
     await handle.close();
   }
