@@ -36,7 +36,7 @@ function validReport(evidenceRef = EVIDENCE_REF) {
     }],
     openQuestions: [{
       text: "Quale passaggio di costruzione ha generato il CBOR oltre limite?",
-      evidenceRefs: []
+      evidenceRefs: [evidenceRef]
     }],
     nextChecks: [{
       checkId: "inspect-build-order",
@@ -139,6 +139,9 @@ test("sends a reason-purpose request over the host-pinned local provider and ret
   assert.match(request.input[0].text, /legacyHash=ce7147fe3966b62a1c7b54f785e5bb1aecd57e48e019bbf0e4ec2222/);
   assert.match(request.input[0].text, /evolutionHash=6ce11aaeb1607b5ae8042d06c40388aefc71a6e5195e628a5c25a7b9/);
   assert.match(request.input[0].text, /MUST reproduce both full hash strings exactly/);
+  assert.match(request.input[0].text, /Every item in limitations, openQuestions and nonConclusions MUST contain at least one evidenceRef/);
+  assert.match(request.input[0].text, /cite evidence:jev-registry/);
+  assert.match(request.input[0].text, /cite evidence:integration-lab-job-log and evidence:historical-reveal-source-order/);
   assert.match(request.input[0].text, /exactly 5 findings/);
   assert.match(request.input[0].text, /exact \.complete\(\) call that threw the 18051-byte error is not identified/);
   assert.match(request.input[0].text, /capture-reveal-build-artifacts/);
@@ -161,6 +164,30 @@ test("rejects a model-created evidence reference that is absent from the supplie
     runAnalysis(makeReasoner(model.provider)),
     error => error.code === "MODEL_ANALYSIS_EVIDENCE_BINDING_INVALID"
   );
+});
+
+test("requires evidence references for every limitation, open question and non-conclusion", async () => {
+  for (const section of ["limitations", "openQuestions", "nonConclusions"]) {
+    const report = validReport();
+    report[section][0].evidenceRefs = [];
+    const model = makeProvider({ report });
+    await assert.rejects(
+      runAnalysis(makeReasoner(model.provider)),
+      error => error.code === "MODEL_ANALYSIS_EVIDENCE_BINDING_INVALID" &&
+        error.message === section
+    );
+  }
+
+  for (const section of ["limitations", "openQuestions", "nonConclusions"]) {
+    const report = validReport();
+    report[section][0].evidenceRefs = ["evidence:not-in-snapshot"];
+    const model = makeProvider({ report });
+    await assert.rejects(
+      runAnalysis(makeReasoner(model.provider)),
+      error => error.code === "MODEL_ANALYSIS_EVIDENCE_BINDING_INVALID" &&
+        error.message === section
+    );
+  }
 });
 
 test("requires evidence references for observed and inferred findings", async () => {
