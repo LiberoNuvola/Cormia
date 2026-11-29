@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 
 import {
   createModelEvidenceObserver,
@@ -10,6 +11,32 @@ const TASK_REF = "task:immortal-jev-review";
 const ATTEMPT = 2;
 const NOW = new Date("2026-11-29T06:30:00.000Z");
 const EVIDENCE_CONTENT = "Historical JEV registry records REVEAL.TX.SIZE FAIL.";
+
+function sha256(value) {
+  return "sha256:" + createHash("sha256").update(value, "utf8").digest("hex");
+}
+
+function stableValue(value) {
+  if (Array.isArray(value)) return value.map(stableValue);
+  if (value && typeof value === "object") {
+    const output = {};
+    for (const key of Object.keys(value).sort()) output[key] = stableValue(value[key]);
+    return output;
+  }
+  return value;
+}
+
+function stableStringify(value) {
+  return JSON.stringify(stableValue(value));
+}
+
+const EXPECTED_EVIDENCE_INDEX = [{
+  evidenceRef: "evidence:jev-registry",
+  sourceRef: "github:Immortal-Protocol/audit/jev-reveal-registry-run-1718-attempt-2.json",
+  observedAt: "2026-10-14T18:59:05.000Z",
+  contentDigest: sha256(EVIDENCE_CONTENT)
+}];
+const EXPECTED_EVIDENCE_SET_DIGEST = sha256(stableStringify(EXPECTED_EVIDENCE_INDEX));
 
 function evidenceSnapshot(overrides = {}) {
   return {
@@ -36,13 +63,8 @@ function analysisResult(overrides = {}) {
     analyzedAt: NOW.toISOString(),
     providerInstanceRef: "provider:local-granite:test",
     observedModelId: "granite-test-model",
-    evidenceSetDigest: "sha256:" + "a".repeat(64),
-    evidenceIndex: [{
-      evidenceRef: "evidence:jev-registry",
-      sourceRef: "github:Immortal-Protocol/audit/jev-registry.json",
-      observedAt: "2026-10-14T18:59:05.000Z",
-      contentDigest: "sha256:" + "b".repeat(64)
-    }],
+    evidenceSetDigest: EXPECTED_EVIDENCE_SET_DIGEST,
+    evidenceIndex: structuredClone(EXPECTED_EVIDENCE_INDEX),
     responseDigest: "sha256:" + "c".repeat(64),
     analysisDigest: "sha256:" + "d".repeat(64),
     report: {
@@ -211,6 +233,46 @@ test("a reasoner failure does not persist an advisory artifact or mutate task st
   assert.equal(model.calls.some(x => x.port === "store"), false);
   assert.equal(model.persisted.length, 0);
   assert.equal(model.calls.some(x => x.port === "taskStore"), false);
+});
+
+test("rejects a reasoner result bound to a different evidence snapshot", async () => {
+  const wrongDigest = makeObserver({
+    analysis: analysisResult({ evidenceSetDigest: "sha256:" + "f".repeat(64) })
+  });
+  await assert.rejects(
+    wrongDigest.observer.analyzeTaskAttempt({ taskRef: TASK_REF, attempt: ATTEMPT }),
+    error => error.code === "MODEL_ANALYSIS_RESULT_INVALID"
+  );
+  assert.equal(wrongDigest.persisted.length, 0);
+
+  const wrongIndex = makeObserver({
+    analysis: analysisResult({
+      evidenceIndex: [{
+        ...EXPECTED_EVIDENCE_INDEX[0],
+        contentDigest: "sha256:" + "f".repeat(64)
+      }]
+    })
+  });
+  await assert.rejects(
+    wrongIndex.observer.analyzeTaskAttempt({ taskRef: TASK_REF, attempt: ATTEMPT }),
+    error => error.code === "MODEL_ANALYSIS_EVIDENCE_SNAPSHOT_MISMATCH"
+  );
+  assert.equal(wrongIndex.persisted.length, 0);
+
+  const changedSnapshot = makeObserver({
+    snapshot: evidenceSnapshot({
+      evidence: [{
+        ...evidenceSnapshot().evidence[0],
+        content: "A different source snapshot for the same task and attempt."
+      }]
+    })
+  });
+  await assert.rejects(
+    changedSnapshot.observer.analyzeTaskAttempt({ taskRef: TASK_REF, attempt: ATTEMPT }),
+    error => error.code === "MODEL_ANALYSIS_RESULT_INVALID" ||
+      error.code === "MODEL_ANALYSIS_EVIDENCE_SNAPSHOT_MISMATCH"
+  );
+  assert.equal(changedSnapshot.persisted.length, 0);
 });
 
 test("rejects a reasoner result bound to another attempt", async () => {
