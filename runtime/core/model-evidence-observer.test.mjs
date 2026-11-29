@@ -95,7 +95,10 @@ function makeObserver({
   const advisoryArtifactStore = {
     async writeAdvisoryArtifact(artifact) {
       calls.push({ port: "store" });
-      persisted.push(structuredClone(artifact));
+      persisted.push({
+        artifact: structuredClone(artifact),
+        wasFrozenAtStoreBoundary: Object.isFrozen(artifact)
+      });
       return writeImpl
         ? writeImpl(artifact)
         : {
@@ -128,7 +131,8 @@ test("authorizes and checks opt-in before resolving evidence, then stores only a
   assert.equal(result.attempt, ATTEMPT);
   assert.match(result.artifactDigest, /^sha256:[a-f0-9]{64}$/);
 
-  const artifact = model.persisted[0];
+  const { artifact, wasFrozenAtStoreBoundary } = model.persisted[0];
+  assert.equal(wasFrozenAtStoreBoundary, true);
   assert.equal(artifact.contractVersion, MODEL_EVIDENCE_ADVISORY_ARTIFACT_VERSION);
   assert.equal(artifact.status, "advisory_only");
   assert.equal(artifact.operatorRef, "principal:operator");
@@ -138,7 +142,7 @@ test("authorizes and checks opt-in before resolving evidence, then stores only a
   assert.equal(JSON.stringify(artifact).includes(EVIDENCE_CONTENT), false);
   assert.equal("evidence" in artifact, false);
   assert.equal("taskState" in artifact, false);
-  assert.equal(Object.isFrozen(artifact), true);
+  assert.equal(wasFrozenAtStoreBoundary, true);
 });
 
 test("does not resolve or export evidence without explicit local-analysis opt-in", async () => {
