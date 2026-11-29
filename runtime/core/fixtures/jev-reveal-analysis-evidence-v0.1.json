@@ -2,7 +2,7 @@
   "schema": "cormia.model-evidence-fixture.v0.1",
   "task": {
     "taskRef": "task:immortal-jev-reveal-root-cause",
-    "goal": "Analizza il FAIL JEV #1718 in modo conciso e separa fatti, inferenze e incognite. Riporta: V3.CARRIER.LEDGER=PASS; REVEAL.TX.SIZE=FAIL; 18051/16384 byte; parameterizationDifferential legacyBytes=17954, evolutionBytes=17955, entrambi gli hash e identicalCbor=false. Ricostruisci l'ordine storico delle tre chiamate .complete(); il log non identifica quale abbia fallito. Il diagnostico reference-script-publication-plan compare solo nel sorgente successivo, non è un risultato della run storica. Indica l'assenza dei CBOR nell'artefatto e proponi come next check una nuova run strumentata che conservi valori diagnostici e CBOR. Non attribuire causalità ai delta di un byte, non dichiarare GREEN e non affermare che una nuova verifica sia stata eseguita."
+    "goal": "Analizza il FAIL JEV #1718. Produci cinque rilievi concisi: (1) esito, V3 PASS, Reveal FAIL, 18051/16384 byte e gate saltati; (2) differenziale 17954/17955, entrambi gli hash e identicalCbor=false, senza causalità; (3) ordine delle tre .complete(), hook e Reveal finale; (4) diagnostico presente solo nel sorgente successivo e CBOR assenti dall'artefatto; (5) chiamata .complete() esatta non identificata. Una voce per limiti, domanda aperta, controllo successivo e non-conclusione. Il controllo successivo deve essere una nuova run strumentata che conservi diagnostico e CBOR. Niente GREEN."
   },
   "evidence": [
     {
