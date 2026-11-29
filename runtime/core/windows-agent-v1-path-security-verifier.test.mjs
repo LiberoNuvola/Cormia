@@ -8,9 +8,37 @@ import { createWindowsAgentV1PathSecurityVerifier } from "./windows-agent-v1-pat
 
 const windowsOnly = process.platform !== "win32";
 
+async function applyStrictFixtureAcl(root) {
+  const currentSid = execFileSync(
+    "powershell.exe",
+    ["-NoProfile", "-NonInteractive", "-Command",
+      "[System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value"],
+    { windowsHide: true, encoding: "utf8" }
+  ).trim();
+  if (!/^S-1-[0-9-]+$/.test(currentSid)) {
+    throw new Error("Could not resolve the current Windows test-user SID.");
+  }
+
+  const commands = [
+    [root, "/inheritance:r"],
+    [root, "/setowner", "*" + currentSid],
+    [root, "/grant:r", "*" + currentSid + ":(OI)(CI)F"],
+    [root, "/grant:r", "*S-1-5-18:(OI)(CI)F"],
+    [root, "/grant:r", "*S-1-5-32-544:(OI)(CI)F"]
+  ];
+  for (const args of commands) {
+    execFileSync("icacls.exe", args, {
+      windowsHide: true,
+      stdio: "pipe"
+    });
+  }
+}
+
 async function makeRoot(t) {
   const parent = await mkdtemp(path.join(os.tmpdir(), "cormia-agent-path-verify-"));
   const root = path.join(parent, "agent");
+  await mkdir(root);
+  if (!windowsOnly) await applyStrictFixtureAcl(root);
   await mkdir(path.join(root, "data", "evidence"), { recursive: true });
   await writeFile(path.join(root, "data", "tasks.json"), "{\"version\":1}");
   t.after(async () => rm(parent, { recursive: true, force: true }));
