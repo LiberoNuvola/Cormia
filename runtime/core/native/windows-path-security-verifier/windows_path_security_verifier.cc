@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -17,6 +18,11 @@
 namespace {
 
 int gLastFailureReason = 0;
+
+void Trace(const char* stage) {
+  std::fprintf(stderr, "[CORMIA-WIN-VERIFY] %s\\n", stage);
+  std::fflush(stderr);
+}
 
 class ScopedHandle {
  public:
@@ -214,6 +220,7 @@ constexpr DWORD kUntrustedWriteRights =
     DELETE | WRITE_DAC | WRITE_OWNER | FILE_DELETE_CHILD;
 
 bool CheckAcl(HANDLE handle, PSID currentUser) {
+  Trace("acl:start");
   PSID owner = nullptr;
   PACL dacl = nullptr;
   PSECURITY_DESCRIPTOR descriptor = nullptr;
@@ -223,9 +230,11 @@ bool CheckAcl(HANDLE handle, PSID currentUser) {
       OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
       &owner, nullptr, &dacl, nullptr, &descriptor);
   if (status != ERROR_SUCCESS || descriptor == nullptr) {
+    Trace("acl:get-security-info-failed");
     if (descriptor != nullptr) LocalFree(descriptor);
     return false;
   }
+  Trace("acl:security-info-ok");
 
   bool safe = false;
   BOOL daclPresent = FALSE;
@@ -242,6 +251,7 @@ bool CheckAcl(HANDLE handle, PSID currentUser) {
         break;
       }
       ACE_HEADER* header = reinterpret_cast<ACE_HEADER*>(rawAce);
+      Trace("acl:ace");
       if (header->AceType == ACCESS_DENIED_ACE_TYPE) {
         if (header->AceSize < sizeof(ACCESS_DENIED_ACE)) safe = false;
         if (!safe) break;
@@ -271,7 +281,9 @@ bool CheckAcl(HANDLE handle, PSID currentUser) {
     }
   }
 
+  Trace("acl:before-free");
   LocalFree(descriptor);
+  Trace("acl:done");
   return safe;
 }
 
@@ -313,11 +325,13 @@ bool Verify(
   std::vector<BYTE> userStorage;
   PSID currentUser = nullptr;
   if (!GetCurrentUserSid(&userStorage, &currentUser)) return fail(3);
+  Trace("verify:token-ok");
 
   // The absolute Agent root is host-configured and pinned directly by handle.
   // We do not require ACL access to drive/profile ancestors outside that root.
   ScopedHandle rootHandle = OpenPathComponent(rootPath, true);
   if (!rootHandle.valid()) return fail(4);
+  Trace("verify:root-handle-ok");
 
   FILE_ATTRIBUTE_TAG_INFO rootTag{};
   if (!GetTagInfo(rootHandle.get(), &rootTag) ||
@@ -325,10 +339,13 @@ bool Verify(
       (rootTag.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0) {
     return fail(5);
   }
+  Trace("verify:root-tag-ok");
   if (!CheckAcl(rootHandle.get(), currentUser)) return fail(6);
+  Trace("verify:root-acl-ok");
 
   const std::wstring rootFinalPath = HandleFinalPath(rootHandle.get());
   if (rootFinalPath.empty()) return fail(7);
+  Trace("verify:root-final-path-ok");
 
   // Build only the root and its descendants. Every child component is opened
   // with OPEN_REPARSE_POINT before a later component is considered.
