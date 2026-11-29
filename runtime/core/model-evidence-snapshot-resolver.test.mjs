@@ -42,7 +42,7 @@ function makeResolver({
   }),
   sourceAdapters = null
 } = {}) {
-  const calls = { index: 0, read: [], sanitize: [] };
+  const calls = { index: 0, read: [], sanitize: [], release: 0 };
   const resolver = createModelEvidenceSnapshotResolver({
     taskEvidenceIndexProvider: {
       async resolveTaskAttemptEvidenceIndex(request) {
@@ -50,6 +50,10 @@ function makeResolver({
         calls.indexRequest = request;
         if (indexError) throw indexError;
         return indexValue;
+      },
+      async releaseTaskAttemptEvidenceIndex(request) {
+        calls.release++;
+        calls.releaseRequest = request;
       }
     },
     sourceAdapters: sourceAdapters ?? [{
@@ -91,6 +95,8 @@ test("resolves only indexed evidence through a fixed adapter and sanitizes befor
   assert.equal(calls.index, 1);
   assert.equal(calls.read.length, 1);
   assert.equal(calls.sanitize.length, 1);
+  assert.equal(calls.release, 1);
+  assert.deepEqual(calls.releaseRequest, { taskRef: TASK_REF, attempt: ATTEMPT });
   assert.equal(Object.keys(calls.read[0]).sort().join(","), "attempt,evidenceRef,taskRef");
 });
 
@@ -110,6 +116,7 @@ test("rejects an unregistered source before performing any source read", async (
   );
   assert.equal(calls.read.length, 0);
   assert.equal(calls.sanitize.length, 0);
+  assert.equal(calls.release, 1);
 });
 
 test("rejects an evidence index bound to another task or attempt before reads", async () => {

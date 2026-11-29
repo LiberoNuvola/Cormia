@@ -207,72 +207,87 @@ export function createModelEvidenceSnapshotResolver({
       throw new ModelEvidenceSnapshotResolverError("EVIDENCE_INDEX_PROVIDER_FAILED");
     }
 
-    const index = validateIndex(suppliedIndex, request);
-
-    // Validate the complete source allowlist before the first read. One
-    // unknown source therefore cannot cause a partial set of source reads.
-    for (const reference of index.evidenceRefs) {
-      if (!adaptersBySource.has(reference.sourceRef)) {
-        throw new ModelEvidenceSnapshotResolverError("EVIDENCE_SOURCE_NOT_ALLOWLISTED");
+    async function releaseSnapshotIndex() {
+      if (typeof taskEvidenceIndexProvider.releaseTaskAttemptEvidenceIndex === "function") {
+        try {
+          await taskEvidenceIndexProvider.releaseTaskAttemptEvidenceIndex(request);
+        } catch {
+          // Cleanup must not mask the primary result.
+        }
       }
     }
 
-    const evidence = [];
-    let totalBytes = 0;
+    let index;
+    try {
+      index = validateIndex(suppliedIndex, request);
+    } catch (error) {
+      await releaseSnapshotIndex();
+      throw error;
+    }
 
-    // Sequential resolution preserves index order and keeps source load
-    // bounded. No reader receives a URL, path, endpoint, or adapter selector
-    // supplied by the caller or model.
-    for (const reference of index.evidenceRefs) {
-      const readEvidence = adaptersBySource.get(reference.sourceRef);
-      let rawRecord;
-      try {
-        rawRecord = await readEvidence(Object.freeze({
-          taskRef: request.taskRef,
-          attempt: request.attempt,
-          evidenceRef: reference.evidenceRef
+    try {
+      // Preflight the complete source allowlist before the first read.
+      for (const reference of index.evidenceRefs) {
+        if (!adaptersBySource.has(reference.sourceRef)) {
+          throw new ModelEvidenceSnapshotResolverError("EVIDENCE_SOURCE_NOT_ALLOWLISTED");
+        }
+      }
+
+      const evidence = [];
+      let totalBytes = 0;
+      for (const reference of index.evidenceRefs) {
+        const readEvidence = adaptersBySource.get(reference.sourceRef);
+        let rawRecord;
+        try {
+          rawRecord = await readEvidence(Object.freeze({
+            taskRef: request.taskRef,
+            attempt: request.attempt,
+            evidenceRef: reference.evidenceRef
+          }));
+        } catch {
+          throw new ModelEvidenceSnapshotResolverError("EVIDENCE_SOURCE_READ_FAILED");
+        }
+
+        const sourceRecord = validateSourceRecord(
+          rawRecord,
+          {
+            taskRef: request.taskRef,
+            attempt: request.attempt,
+            evidenceRef: reference.evidenceRef
+          },
+          reference.sourceRef
+        );
+
+        let sanitized;
+        try {
+          sanitized = await contentSanitizer.sanitizeEvidenceContent(sourceRecord);
+        } catch {
+          throw new ModelEvidenceSnapshotResolverError("EVIDENCE_REDACTION_FAILED");
+        }
+
+        const content = validateSanitizedContent(sanitized);
+        totalBytes += Buffer.byteLength(content, "utf8");
+        if (totalBytes > MAX_EVIDENCE_TOTAL_BYTES) {
+          throw new ModelEvidenceSnapshotResolverError("EVIDENCE_SNAPSHOT_TOO_LARGE");
+        }
+
+        evidence.push(Object.freeze({
+          evidenceRef: sourceRecord.evidenceRef,
+          sourceRef: sourceRecord.sourceRef,
+          observedAt: sourceRecord.observedAt,
+          content
         }));
-      } catch {
-        throw new ModelEvidenceSnapshotResolverError("EVIDENCE_SOURCE_READ_FAILED");
       }
 
-      const sourceRecord = validateSourceRecord(
-        rawRecord,
-        {
-          taskRef: request.taskRef,
-          attempt: request.attempt,
-          evidenceRef: reference.evidenceRef
-        },
-        reference.sourceRef
-      );
-
-      let sanitized;
-      try {
-        sanitized = await contentSanitizer.sanitizeEvidenceContent(sourceRecord);
-      } catch {
-        throw new ModelEvidenceSnapshotResolverError("EVIDENCE_REDACTION_FAILED");
-      }
-
-      const content = validateSanitizedContent(sanitized);
-      totalBytes += Buffer.byteLength(content, "utf8");
-      if (totalBytes > MAX_EVIDENCE_TOTAL_BYTES) {
-        throw new ModelEvidenceSnapshotResolverError("EVIDENCE_SNAPSHOT_TOO_LARGE");
-      }
-
-      evidence.push(Object.freeze({
-        evidenceRef: sourceRecord.evidenceRef,
-        sourceRef: sourceRecord.sourceRef,
-        observedAt: sourceRecord.observedAt,
-        content
-      }));
+      return deepFreeze({
+        taskRef: request.taskRef,
+        attempt: request.attempt,
+        goal: index.goal,
+        evidence
+      });
+    } finally {
+      await releaseSnapshotIndex();
     }
-
-    return deepFreeze({
-      taskRef: request.taskRef,
-      attempt: request.attempt,
-      goal: index.goal,
-      evidence
-    });
   }
 
   return Object.freeze({
