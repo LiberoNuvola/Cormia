@@ -19,6 +19,7 @@
 - `project-supervisor.mjs` / `.test.mjs` — local single-instance Supervisor, round-robin scheduling, concurrency caps, task runner boundary and startup recovery.
 - `model-task-planner.mjs` / `.test.mjs` — local-provider Model Task Planner and verifier-gated model-backed executor composition.
 - `model-evidence-reasoner.mjs` / `.test.mjs` — bounded, host-evidence-only advisory analysis; it is separate from task planning, verification, Supervisor state and Broker dispatch.
+- `model-evidence-observer.mjs` / `.test.mjs` — operator-triggered, host-port orchestration that requires authorization/opt-in before evidence resolution and writes only to a separate advisory artifact store; production evidence/store providers and Agent wiring remain unimplemented.
 - `run-jev-reveal-reasoning-smoke.mjs` — opt-in fixture-driven local Granite reasoning smoke harness; it is not an Agent integration.
 - `multi-project-autonomous-path.integration.test.mjs` — full synthetic task→Supervisor→ModelProvider→Registry/Broker→read-only workspace→evidence-verifier regression test.
 
