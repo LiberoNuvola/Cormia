@@ -30,6 +30,10 @@ on:
       - ".github/workflows/core-model-evidence-reasoner.yml"
       - "runtime/core/immortal-agent-v1-filesystem-snapshot-reader.mjs"
       - "runtime/core/immortal-agent-v1-filesystem-snapshot-reader.test.mjs"
+      - "runtime/core/windows-agent-v1-path-security-verifier.mjs"
+      - "runtime/core/windows-agent-v1-path-security-verifier.test.mjs"
+      - "runtime/core/native/windows-path-security-verifier/**"
+      - "runtime/core/WINDOWS_AGENT_V1_PATH_SECURITY_VERIFIER.md"
   pull_request:
     branches:
       - main
@@ -56,6 +60,10 @@ on:
       - "runtime/core/model-evidence-snapshot-resolver.test.mjs"
       - "runtime/core/immortal-agent-v1-filesystem-snapshot-reader.mjs"
       - "runtime/core/immortal-agent-v1-filesystem-snapshot-reader.test.mjs"
+      - "runtime/core/windows-agent-v1-path-security-verifier.mjs"
+      - "runtime/core/windows-agent-v1-path-security-verifier.test.mjs"
+      - "runtime/core/native/windows-path-security-verifier/**"
+      - "runtime/core/WINDOWS_AGENT_V1_PATH_SECURITY_VERIFIER.md"
 
 permissions:
   contents: read
@@ -81,6 +89,7 @@ jobs:
           node --check runtime/core/model-evidence-snapshot-resolver.mjs
           node --check runtime/core/immortal-agent-task-store-v1-evidence-adapter.mjs
           node --check runtime/core/immortal-agent-v1-filesystem-snapshot-reader.mjs
+          node --check runtime/core/windows-agent-v1-path-security-verifier.mjs
           node --check runtime/core/model-evidence-advisory-artifact-store.mjs
           node --check runtime/core/run-jev-reveal-reasoning-smoke.mjs
 
@@ -95,3 +104,37 @@ jobs:
             if (x.schema !== 'cormia.model-evidence-fixture.v0.1' || x.evidence.length !== 5) process.exit(1);
             console.log('JEV reasoning fixture shape valid; no model was invoked.');
           "
+
+  
+  windows-native-path-security:
+    name: Windows native Agent path/reparse-point/ACL verifier
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - name: Checkout exact revision
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install node-gyp
+        shell: pwsh
+        run: npm install --global node-gyp
+
+      - name: Build the read-only Win32 Node-API addon
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          Push-Location runtime/core/native/windows-path-security-verifier
+          try {
+            node-gyp rebuild
+          }
+          finally {
+            Pop-Location
+          }
+
+      - name: Run native Windows security contract tests
+        shell: pwsh
+        run: node --test runtime/core/windows-agent-v1-path-security-verifier.test.mjs

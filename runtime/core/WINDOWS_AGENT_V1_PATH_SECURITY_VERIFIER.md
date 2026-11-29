@@ -1,0 +1,53 @@
+# Windows Agent v1 native path-security verifier
+
+- Status: implemented as an isolated Cormia host component; Windows CI validation required before any live Agent use
+- Scope: read-only path, reparse-point, file-identity and ACL verification
+- Integration target: createImmortalAgentV1FilesystemSnapshotReader()
+- Native source: runtime/core/native/windows-path-security-verifier/
+
+## Purpose
+
+The filesystem snapshot reader's verifyPathSecurity port is now backed by a Windows Node-API native addon. It is not part of the IMMORTAL Agent and is not loaded by the Agent process. The host creates a verifier with one absolute configured Agent root; task IDs, model output and sidecar contents cannot change that root.
+
+The native addon opens path components with CreateFileW using FILE_FLAG_OPEN_REPARSE_POINT and read-only metadata/security access. It checks FILE_ATTRIBUTE_REPARSE_POINT through GetFileInformationByHandleEx(FileAttributeTagInfo), rejects reparse points, verifies the expected file/directory type and checks that final handle paths remain under the configured root.
+
+For file reads, it also receives the Node FileHandle.fd, obtains the corresponding Windows handle with _get_osfhandle, and compares FILE_ID_INFO from the Node-opened handle with the handle opened for the exact path. The two handles must identify the same file. The Node handle's reparse metadata and final path are checked directly; it is not enough that a separate path lookup was safe.
+
+## ACL policy
+
+The verifier checks the owner and DACL for the pinned Agent root and every directory/file beneath it that the reader asks it to inspect.
+
+- Allowed object owners: the current process user, NT AUTHORITY\SYSTEM, or BUILTIN\Administrators.
+- Write-capable allow ACEs are accepted only for those trusted principals, plus CREATOR OWNER and OWNER RIGHTS ACEs (which apply to the already-validated owner).
+- Write-capable grants to Everyone, Authenticated Users, ordinary Users groups or other untrusted SIDs are rejected.
+- A missing/null DACL, untrusted owner, unreadable security descriptor, malformed ACL, or ACE type whose semantics are not explicitly supported is rejected.
+- Deny ACEs do not create write access and are tolerated when structurally valid.
+- The write mask includes generic write/all, file data/append/EA/attribute writes, delete, WRITE_DAC, WRITE_OWNER and directory child deletion/addition rights.
+
+This deliberately conservative policy may reject legitimate enterprise ACL configurations. That is preferable to silently accepting a policy the verifier does not understand. ACL policy changes require code review and Windows tests; callers cannot supply their own SID allowlist.
+
+## Supported paths and operation
+
+Only absolute local drive paths are accepted. UNC/network paths, device paths, paths outside the configured root, failed Win32 metadata/security calls, unsupported ACE types and handle/file-ID mismatches fail closed.
+
+The addon performs no file writes, directory creation, permission changes, ACL repair, task mutation or Agent installation. It does not scan directories. The native build is produced from source on Windows using node-gyp rebuild in runtime/core/native/windows-path-security-verifier.
+
+Host composition:
+
+```js
+const verifyPathSecurity = createWindowsAgentV1PathSecurityVerifier({
+  agentRoot: pinnedAgentRoot
+});
+const reader = await createImmortalAgentV1FilesystemSnapshotReader({
+  agentRoot: pinnedAgentRoot,
+  verifyPathSecurity
+});
+```
+
+## Verification boundary and remaining limits
+
+The Windows workflow compiles the native addon and runs tests against temporary directories. It checks ordinary root/file acceptance, same-handle file identity, junction escape rejection and an Everyone write-grant rejection. These are host CI tests, not a test of the user's real Agent directory or its active writer.
+
+The filesystem reader still uses repeated complete byte reads rather than a cross-file transactional lock. The native verifier narrows path/reparse/ACL and handle substitution risks; it does not prove a transactionally consistent snapshot if an authorized Agent writer updates tasks.json and its sidecar during the read. The reader's repeated-byte equality check remains the consistency guard.
+
+Do not enable live Agent evidence ingestion until the Windows workflow is green and the exact NitroPC Agent root ACL, owner and path layout have been inspected with this verifier. No real Agent task or sidecar is read by these tests. The Agent, its Task Store, /resume, prompts, MCP allowlist, approvals, execution semantics and Dagu workflows remain untouched.

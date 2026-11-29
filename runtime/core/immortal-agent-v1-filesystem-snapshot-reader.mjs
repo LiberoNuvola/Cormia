@@ -5,9 +5,8 @@
  * derives only data/tasks.json and the exact task-attempt sidecar path, and
  * returns a paired snapshot only after two identical read passes.
  *
- * A trusted host verifier is mandatory. On Windows it must inspect reparse
- * points using native handle metadata (not only path-string checks), and
- * enforce the configured ACL policy for the pinned Agent root.
+ * A trusted host verifier is mandatory. On Windows, inject the isolated
+ * Cormia native verifier from windows-agent-v1-path-security-verifier.mjs.
  */
 import { open, lstat, realpath } from "node:fs/promises";
 import path from "node:path";

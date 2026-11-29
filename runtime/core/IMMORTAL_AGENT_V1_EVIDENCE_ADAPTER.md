@@ -1,6 +1,6 @@
 # IMMORTAL Agent Task Store v1 → Cormia Model Evidence adapter
 
-- Status: Cormia-side adapter and pinned-root filesystem reader implemented; no production Windows reparse-point/ACL verifier, sanitizer or Agent UI wiring
+- Status: Cormia-side adapter, pinned-root reader and isolated Windows native reparse-point/ACL verifier implemented; no source sanitizer or Agent UI wiring
 - Runtime: Cormia Core, read-only, local evidence analysis only
 - Source: IMMORTAL Local Agent Task Store v1 and data/evidence/<task-id>-attempt-<n>.json
 - Implementation: `immortal-agent-task-store-v1-evidence-adapter.mjs`, `immortal-agent-v1-filesystem-snapshot-reader.mjs`
@@ -62,3 +62,10 @@ rawResultText and arguments may contain credentials, personal data, local paths,
 The Node adapter tests use synthetic in-memory Task Store/sidecar snapshots. The filesystem-reader tests use temporary directories and synthetic files to verify root pinning, exact filenames, bounded reads, symlink and hard-link rejection, running/stale-attempt refusal, changed-snapshot rejection and fail-closed path-security attestations. They do not read the user's live Agent files and do not implement the native Windows reparse-point/ACL verifier.
 
 Before live Windows Agent data is enabled, the native verifier must be implemented and tested against junctions, symbolic links, other reparse tags, ACL changes, root replacement and file replacement during read; the full composition must also be tested with the actual Agent writer active.
+
+
+## Windows-native path security verifier
+
+The Cormia host can now construct verifyPathSecurity with createWindowsAgentV1PathSecurityVerifier({ agentRoot }) from windows-agent-v1-path-security-verifier.mjs. The implementation lives in native/windows-path-security-verifier/ and uses Win32 handle metadata, file IDs and a conservative DACL policy. It is Windows-only; build it with node-gyp rebuild in that directory. See WINDOWS_AGENT_V1_PATH_SECURITY_VERIFIER.md for the exact owner/ACE policy and failure conditions.
+
+The verifier and its tests are separate from the IMMORTAL Agent. A green Windows CI run is necessary but not sufficient for live use: the exact NitroPC Agent root ACL and path layout must still be inspected before reading any real task/sidecar. No live Agent data is read by the test suite.
