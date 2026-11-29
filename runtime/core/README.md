@@ -22,6 +22,7 @@
 - `model-evidence-observer.mjs` / `.test.mjs` — operator-triggered, host-port orchestration that requires authorization/opt-in before evidence resolution and writes only to a separate advisory artifact store.
 - `model-evidence-snapshot-resolver.mjs` / `.test.mjs` — fixed-source allowlist, task/attempt-bound evidence reads and mandatory host sanitizer; production index/read/sanitizer providers remain unimplemented.
 - `model-evidence-advisory-artifact-store.mjs` / `.test.mjs` — separate append-only NDJSON journal for strict advisory artifacts, hash chain, exclusive local lock, task/attempt reads and explicit torn-tail repair; host path, retention and Agent UI remain unconfigured.
+- `model-evidence-observer-persistence.integration.test.mjs` — synthetic end-to-end composition of authorization, source allowlist resolver, mandatory sanitizer, observer and persistent advisory journal; does not wire the Windows Agent.
 - `run-jev-reveal-reasoning-smoke.mjs` — opt-in fixture-driven local Granite reasoning smoke harness; it is not an Agent integration.
 - `multi-project-autonomous-path.integration.test.mjs` — full synthetic task→Supervisor→ModelProvider→Registry/Broker→read-only workspace→evidence-verifier regression test.
 

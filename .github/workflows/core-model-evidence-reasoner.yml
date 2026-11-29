@@ -13,6 +13,7 @@ on:
       - "runtime/core/model-evidence-snapshot-resolver.test.mjs"
       - "runtime/core/model-evidence-advisory-artifact-store.mjs"
       - "runtime/core/model-evidence-advisory-artifact-store.test.mjs"
+      - "runtime/core/model-evidence-observer-persistence.integration.test.mjs"
       - "runtime/core/model-provider-contract.mjs"
       - "runtime/core/model-task-planner.mjs"
       - "runtime/core/llama-cpp-model-provider.mjs"
