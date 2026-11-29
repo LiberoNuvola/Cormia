@@ -221,7 +221,7 @@ test("rejects a reasoner result bound to another attempt", async () => {
   assert.equal(model.persisted.length, 0);
 });
 
-test("does not publish an artifact when the separate advisory store returns an invalid receipt", async () => {
+test("rejects an invalid receipt returned by the separate advisory store", async () => {
   const model = makeObserver({
     writeImpl: async () => ({
       artifactRef: "advisory:other",
