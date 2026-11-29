@@ -135,7 +135,10 @@ test("sends a reason-purpose request over the host-pinned local provider and ret
   assert.match(request.input[0].text, /Use inference only for derived conclusions/);
   assert.match(request.input[0].text, /Code in a later source revision is not evidence that it ran during the earlier run/);
   assert.match(request.input[0].text, /A later diagnostic cannot be applied retroactively/);
-  assert.match(request.input[0].text, /legacyBytes 17954, evolutionBytes 17955/);
+  assert.match(request.input[0].text, /legacyBytes=17954, evolutionBytes=17955/);
+  assert.match(request.input[0].text, /legacyHash=ce7147fe3966b62a1c7b54f785e5bb1aecd57e48e019bbf0e4ec2222/);
+  assert.match(request.input[0].text, /evolutionHash=6ce11aaeb1607b5ae8042d06c40388aefc71a6e5195e628a5c25a7b9/);
+  assert.match(request.input[0].text, /MUST reproduce both full hash strings exactly/);
   assert.match(request.input[0].text, /exactly 5 findings/);
   assert.match(request.input[0].text, /exact \.complete\(\) call that threw the 18051-byte error is not identified/);
   assert.match(request.input[0].text, /capture-reveal-build-artifacts/);
