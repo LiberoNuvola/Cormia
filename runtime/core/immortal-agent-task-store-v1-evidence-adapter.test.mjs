@@ -307,7 +307,7 @@ test("reserves an attempt while the host reader is pending and fences duplicate 
       return paired();
     }
   });
-  const request = { taskRef: REF, attempt: ATTEMPT };
+  const request = { taskRef: TASK_REF, attempt: ATTEMPT };
   const first = adapter.taskEvidenceIndexProvider.resolveTaskAttemptEvidenceIndex(request);
   await startedReading;
 
