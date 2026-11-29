@@ -122,6 +122,39 @@ async function readBoundedRegularFile({
 }) {
   await requirePathApproval(verifier, filePath, "file", "before");
 
+  // A Windows native verifier may own the Win32 file handle and perform the
+  // bounded read itself. This keeps path/ACL/file identity checks and ReadFile
+  // on the same native handle; Node/libuv descriptors are never cast to HANDLE.
+  if (typeof verifier.readFile === "function") {
+    let bytes;
+    try {
+      bytes = await verifier.readFile(filePath, maxBytes);
+    } catch (error) {
+      if (error?.code === "EVIDENCE_FILE_TOO_LARGE") {
+        throw new ImmortalAgentV1FilesystemSnapshotReaderError("EVIDENCE_FILE_TOO_LARGE");
+      }
+      if (error?.code === "PATH_SECURITY_NOT_CONFIRMED" ||
+          error?.code === "UNSAFE_EVIDENCE_FILE") {
+        throw new ImmortalAgentV1FilesystemSnapshotReaderError(
+          error.code === "UNSAFE_EVIDENCE_FILE"
+            ? "UNSAFE_EVIDENCE_FILE"
+            : "PATH_SECURITY_NOT_CONFIRMED"
+        );
+      }
+      if (error?.code === "EVIDENCE_FILE_CHANGED") {
+        throw new ImmortalAgentV1FilesystemSnapshotReaderError("EVIDENCE_FILE_CHANGED");
+      }
+      throw new ImmortalAgentV1FilesystemSnapshotReaderError("EVIDENCE_FILE_READ_FAILED");
+    }
+    if (!Buffer.isBuffer(bytes) || bytes.length > maxBytes) {
+      throw new ImmortalAgentV1FilesystemSnapshotReaderError(
+        bytes?.length > maxBytes ? "EVIDENCE_FILE_TOO_LARGE" : "EVIDENCE_FILE_READ_FAILED"
+      );
+    }
+    await requirePathApproval(verifier, filePath, "file", "after");
+    return Buffer.from(bytes);
+  }
+
   let beforePathStat;
   let resolvedBefore;
   try {

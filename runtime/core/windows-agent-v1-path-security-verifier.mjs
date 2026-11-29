@@ -1,10 +1,10 @@
 /**
- * Windows-native, read-only path security verifier for the IMMORTAL Agent v1
- * evidence reader. The native addon checks reparse metadata and ACLs, and
- * compares the Node-opened file handle with the path-resolved file identity.
+ * Windows-native, read-only path security verifier and bounded file reader.
+ * The native addon owns both the verified Win32 file handle and the bytes read
+ * from it; it never interprets Node/libuv FileHandle.fd as a CRT descriptor.
  *
- * Build the addon from runtime/core/native/windows-path-security-verifier
- * with: node-gyp rebuild
+ * Build from runtime/core/native/windows-path-security-verifier with:
+ * node-gyp rebuild
  */
 import { createRequire } from "node:module";
 import path from "node:path";
@@ -15,9 +15,7 @@ const ADDON_PATH = fileURLToPath(new URL(
   "./native/windows-path-security-verifier/build/Release/cormia_windows_path_security_verifier.node",
   import.meta.url
 ));
-const PHASES = new Set([
-  "configure", "pinned", "before", "after", "open", "after-read"
-]);
+const PHASES = new Set(["configure", "pinned", "before", "after"]);
 
 function isPlainObject(value) {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
@@ -25,19 +23,18 @@ function isPlainObject(value) {
   return prototype === Object.prototype || prototype === null;
 }
 
+function isWithinRelative(relative) {
+  return relative === "" ||
+    (relative !== ".." &&
+     !relative.startsWith(".." + path.sep) &&
+     !path.isAbsolute(relative));
+}
+
 function sameWindowsPath(left, right) {
   return path.normalize(left).replaceAll("/", "\\").toLowerCase() ===
     path.normalize(right).replaceAll("/", "\\").toLowerCase();
 }
 
-/**
- * Create a host-pinned verifier. Its configured root is never taken from a
- * task, model, evidence sidecar or per-call request.
- *
- * The native implementation is Windows-only and fails closed for UNC paths,
- * unsupported ACL ACE types, unknown owners, untrusted write grants, reparse
- * points, failed handle metadata and mismatched file IDs.
- */
 export function createWindowsAgentV1PathSecurityVerifier({ agentRoot } = {}) {
   if (process.platform !== "win32") {
     throw new TypeError("The native Agent path security verifier requires Windows.");
@@ -47,7 +44,7 @@ export function createWindowsAgentV1PathSecurityVerifier({ agentRoot } = {}) {
     throw new TypeError("agentRoot must be an absolute host-configured Windows path.");
   }
 
-  const pinnedRoot = path.resolve(agentRoot);
+  const configuredRoot = path.resolve(agentRoot);
   let addon;
   try {
     addon = require(ADDON_PATH);
@@ -56,16 +53,54 @@ export function createWindowsAgentV1PathSecurityVerifier({ agentRoot } = {}) {
       "The Windows native path security addon is not built. Run node-gyp rebuild in runtime/core/native/windows-path-security-verifier."
     );
   }
-  if (typeof addon?.verifyPathSecurity !== "function" ||
-      typeof addon?.getLastFailureReason !== "function") {
+  if (typeof addon?.createPinnedRoot !== "function" ||
+      typeof addon?.verifyPathSecurity !== "function" ||
+      typeof addon?.readVerifiedFile !== "function") {
     throw new Error("The Windows native path security addon has an invalid interface.");
+  }
+
+  let pinned;
+  try {
+    pinned = addon.createPinnedRoot(configuredRoot);
+  } catch {
+    throw new Error("The configured Windows Agent root could not be pinned securely.");
+  }
+  if (!pinned || !pinned.token || typeof pinned.path !== "string" ||
+      !path.isAbsolute(pinned.path)) {
+    throw new Error("The Windows native path security addon returned an invalid root pin.");
+  }
+
+  const rootToken = pinned.token;
+  const canonicalRoot = path.resolve(pinned.path);
+
+  function mapPathToPinnedRoot(targetPath) {
+    if (typeof targetPath !== "string" || !path.isAbsolute(targetPath)) {
+      throw new TypeError("The path must be absolute.");
+    }
+    const absolute = path.resolve(targetPath);
+    if (sameWindowsPath(absolute, configuredRoot)) return canonicalRoot;
+    if (sameWindowsPath(absolute, canonicalRoot)) return canonicalRoot;
+
+    let relative = path.relative(configuredRoot, absolute);
+    if (!isWithinRelative(relative)) {
+      relative = path.relative(canonicalRoot, absolute);
+    }
+    if (!isWithinRelative(relative)) {
+      throw new TypeError("The path is outside the pinned Agent root.");
+    }
+    const mapped = path.resolve(canonicalRoot, relative);
+    const mappedRelative = path.relative(canonicalRoot, mapped);
+    if (!isWithinRelative(mappedRelative)) {
+      throw new TypeError("The mapped path is outside the pinned Agent root.");
+    }
+    return mapped;
   }
 
   const verifyPathSecurity = async function verifyPathSecurity(input) {
     if (!isPlainObject(input)) return Object.freeze({ safe: false });
     const keys = Reflect.ownKeys(input);
-    if (keys.some(key => !["path", "kind", "phase", "handle"].includes(key)) ||
-        keys.length < 3 || keys.length > 4) {
+    if (keys.length !== 3 ||
+        keys.some(key => !["path", "kind", "phase"].includes(key))) {
       return Object.freeze({ safe: false });
     }
 
@@ -75,41 +110,43 @@ export function createWindowsAgentV1PathSecurityVerifier({ agentRoot } = {}) {
       return Object.freeze({ safe: false });
     }
 
-    const hasHandle = Object.hasOwn(input, "handle");
-    if (hasHandle !== (phase === "open" || phase === "after-read") ||
-        (hasHandle && kind !== "file")) {
+    let nativePath;
+    try {
+      nativePath = mapPathToPinnedRoot(targetPath);
+    } catch {
       return Object.freeze({ safe: false });
     }
 
     if ((phase === "configure" || phase === "pinned") &&
-        (kind !== "directory" || !sameWindowsPath(targetPath, pinnedRoot))) {
+        (kind !== "directory" || !sameWindowsPath(nativePath, canonicalRoot))) {
       return Object.freeze({ safe: false });
     }
 
-    let fd = -1;
-    if (hasHandle) {
-      const handle = input.handle;
-      if (handle === null || typeof handle !== "object" ||
-          !Number.isSafeInteger(handle.fd) || handle.fd < 0) {
-        return Object.freeze({ safe: false });
-      }
-      fd = handle.fd;
-    }
-
-    let safe = false;
     try {
-      safe = addon.verifyPathSecurity(targetPath, pinnedRoot, kind, fd >= 0 ? fd : null) === true;
+      return Object.freeze({
+        safe: addon.verifyPathSecurity(nativePath, rootToken, kind) === true
+      });
     } catch {
-      safe = false;
+      return Object.freeze({ safe: false });
     }
-    return safe
-      ? Object.freeze({ safe: true })
-      : Object.freeze({ safe: false });
   };
 
-  // Numeric diagnostics only; no paths, SIDs or security descriptors escape.
-  Object.defineProperty(verifyPathSecurity, "lastFailureCode", {
-    value: () => addon.getLastFailureReason(),
+  Object.defineProperty(verifyPathSecurity, "readFile", {
+    enumerable: false,
+    value: async function readFile(targetPath, maxBytes) {
+      if (!Number.isSafeInteger(maxBytes) || maxBytes < 1 ||
+          maxBytes > 8 * 1024 * 1024) {
+        throw Object.assign(new Error("Invalid bounded read size."), {
+          code: "EVIDENCE_FILE_READ_FAILED"
+        });
+      }
+      const nativePath = mapPathToPinnedRoot(targetPath);
+      return addon.readVerifiedFile(nativePath, rootToken, maxBytes);
+    }
+  });
+
+  Object.defineProperty(verifyPathSecurity, "pinnedRootPath", {
+    value: canonicalRoot,
     enumerable: false
   });
   return verifyPathSecurity;

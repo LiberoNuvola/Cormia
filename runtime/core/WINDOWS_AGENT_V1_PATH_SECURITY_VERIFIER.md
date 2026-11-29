@@ -44,10 +44,12 @@ const reader = await createImmortalAgentV1FilesystemSnapshotReader({
 });
 ```
 
+On Windows the verifier exposes an internal bounded `readFile(path, maxBytes)` capability. The filesystem reader detects this host capability and routes file reads through it; Linux and other hosts without that capability retain the existing Node file-handle implementation and its injected path verifier.
+
 ## Verification boundary and remaining limits
 
-The Windows workflow compiles the native addon and runs tests against temporary directories. It checks ordinary root/file acceptance, same-handle file identity, junction escape rejection and an Everyone write-grant rejection. These are host CI tests, not a test of the user's real Agent directory or its active writer.
+The Windows workflow compiles the native addon and runs tests against temporary directories. It checks ordinary root/file reading, hard-link rejection, junction escape rejection, an Everyone write-grant rejection and outside-root rejection. These are host CI tests, not a test of the user's real Agent directory or its active writer.
 
-The filesystem reader still uses repeated complete byte reads rather than a cross-file transactional lock. The native verifier narrows path/reparse/ACL and handle substitution risks; it does not prove a transactionally consistent snapshot if an authorized Agent writer updates tasks.json and its sidecar during the read. The reader's repeated-byte equality check remains the consistency guard.
+The filesystem reader still uses repeated complete byte reads rather than a cross-file transactional lock. The native reader narrows path/reparse/ACL and pathname substitution risks by checking and reading through the same native file handle; it does not prove a transactionally consistent snapshot if an authorized Agent writer updates tasks.json and its sidecar during the read. The reader's repeated-byte equality check remains the consistency guard.
 
 Do not enable live Agent evidence ingestion until the Windows workflow is green and the exact NitroPC Agent root ACL, owner and path layout have been inspected with this verifier. No real Agent task or sidecar is read by these tests. The Agent, its Task Store, /resume, prompts, MCP allowlist, approvals, execution semantics and Dagu workflows remain untouched.

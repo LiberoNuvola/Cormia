@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, open, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, link, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
@@ -27,10 +27,7 @@ async function applyStrictFixtureAcl(root) {
     [root, "/grant:r", "*S-1-5-32-544:(OI)(CI)F"]
   ];
   for (const args of commands) {
-    execFileSync("icacls.exe", args, {
-      windowsHide: true,
-      stdio: "pipe"
-    });
+    execFileSync("icacls.exe", args, { windowsHide: true, stdio: "pipe" });
   }
 }
 
@@ -45,69 +42,40 @@ async function makeRoot(t) {
   return { parent, root };
 }
 
-test("Windows verifier pins the configured root and accepts a matching Node file handle", {
+test("Windows verifier pins the root and reads through its own verified Win32 handle", {
   skip: windowsOnly
 }, async t => {
   const { root } = await makeRoot(t);
   const verify = createWindowsAgentV1PathSecurityVerifier({ agentRoot: root });
   const tasksPath = path.join(root, "data", "tasks.json");
-  console.error("[CORMIA-TEST] configure:start");
-  const rootApproval = await verify({ path: root, kind: "directory", phase: "configure" });
-  console.error("[CORMIA-TEST] configure:done");
-  assert.deepEqual(rootApproval, { safe: true }, "native failure code " + verify.lastFailureCode());
-  console.error("[CORMIA-TEST] pinned:start");
-  const pinnedApproval = await verify({ path: root, kind: "directory", phase: "pinned" });
-  console.error("[CORMIA-TEST] pinned:done");
-  assert.deepEqual(pinnedApproval, { safe: true }, "native failure code " + verify.lastFailureCode());
-  console.error("[CORMIA-TEST] data:start");
-  assert.deepEqual(await verify({
-    path: path.join(root, "data"),
-    kind: "directory",
-    phase: "before"
-  }), { safe: true });
-  console.error("[CORMIA-TEST] data:done");
 
-  const handle = await open(tasksPath, "r");
-  try {
-    console.error("[CORMIA-TEST] node-file-handle:start");
-    assert.deepEqual(await verify({
-      path: tasksPath,
-      kind: "file",
-      phase: "open",
-      handle
-    }), { safe: true });
-    console.error("[CORMIA-TEST] node-file-handle:done");
-    assert.deepEqual(await verify({
-      path: tasksPath,
-      kind: "file",
-      phase: "after-read",
-      handle
-    }), { safe: true });
-    console.error("[CORMIA-TEST] after-read:done");
-  } finally {
-    await handle.close();
-  }
+  assert.deepEqual(await verify({
+    path: root, kind: "directory", phase: "configure"
+  }), { safe: true });
+  assert.deepEqual(await verify({
+    path: root, kind: "directory", phase: "pinned"
+  }), { safe: true });
+  assert.deepEqual(await verify({
+    path: path.join(root, "data"), kind: "directory", phase: "before"
+  }), { safe: true });
+
+  const bytes = await verify.readFile(tasksPath, 64 * 1024);
+  assert.equal(bytes.toString("utf8"), "{\"version\":1}");
 });
 
-test("Windows verifier rejects a handle that does not identify the requested path", {
+test("Windows verifier rejects hard-linked evidence files", {
   skip: windowsOnly
 }, async t => {
   const { root } = await makeRoot(t);
-  const one = path.join(root, "data", "tasks.json");
-  const two = path.join(root, "data", "other.json");
-  await writeFile(two, "{\"other\":true}");
+  const source = path.join(root, "data", "tasks.json");
+  const hardLink = path.join(root, "data", "hardlink.json");
+  await link(source, hardLink);
+
   const verify = createWindowsAgentV1PathSecurityVerifier({ agentRoot: root });
-  const handle = await open(two, "r");
-  try {
-    assert.deepEqual(await verify({
-      path: one,
-      kind: "file",
-      phase: "open",
-      handle
-    }), { safe: false });
-  } finally {
-    await handle.close();
-  }
+  await assert.rejects(
+    verify.readFile(hardLink, 64 * 1024),
+    error => error?.code === "UNSAFE_EVIDENCE_FILE"
+  );
 });
 
 test("Windows verifier rejects an in-root junction that resolves outside the pinned root", {
@@ -121,47 +89,37 @@ test("Windows verifier rejects an in-root junction that resolves outside the pin
 
   const verify = createWindowsAgentV1PathSecurityVerifier({ agentRoot: root });
   assert.deepEqual(await verify({
-    path: junction,
-    kind: "directory",
-    phase: "before"
+    path: junction, kind: "directory", phase: "before"
   }), { safe: false });
 });
 
-test("Windows verifier rejects an untrusted Everyone write grant on the Agent root", {
+test("Windows verifier rejects an untrusted Everyone write grant on the pinned root", {
   skip: windowsOnly
 }, async t => {
   const { root } = await makeRoot(t);
   execFileSync("icacls.exe", [
-    root,
-    "/grant",
-    "*S-1-1-0:(OI)(CI)M",
-    "/T",
-    "/C"
+    root, "/grant", "*S-1-1-0:(OI)(CI)M", "/T", "/C"
   ], { windowsHide: true, stdio: "pipe" });
 
   const verify = createWindowsAgentV1PathSecurityVerifier({ agentRoot: root });
-  assert.deepEqual(await verify({
-    path: root,
-    kind: "directory",
-    phase: "configure"
-  }), { safe: false });
+  assert.throws(
+    () => createWindowsAgentV1PathSecurityVerifier({ agentRoot: root }),
+    /could not be pinned securely/i
+  );
 });
 
-test("Windows verifier rejects unsupported request phases and extra selectors without native access", {
+test("Windows verifier rejects unsupported phases, forged handles and paths outside the pinned root", {
   skip: windowsOnly
 }, async t => {
-  const { root } = await makeRoot(t);
+  const { parent, root } = await makeRoot(t);
   const verify = createWindowsAgentV1PathSecurityVerifier({ agentRoot: root });
   assert.deepEqual(await verify({
-    path: root,
-    kind: "directory",
-    phase: "write",
-    extra: true
+    path: root, kind: "directory", phase: "write"
   }), { safe: false });
   assert.deepEqual(await verify({
-    path: root,
-    kind: "directory",
-    phase: "configure",
-    handle: { fd: 1 }
+    path: path.join(parent, "outside.json"), kind: "file", phase: "before"
+  }), { safe: false });
+  assert.deepEqual(await verify({
+    path: root, kind: "directory", phase: "configure", handle: { fd: 1 }
   }), { safe: false });
 });
