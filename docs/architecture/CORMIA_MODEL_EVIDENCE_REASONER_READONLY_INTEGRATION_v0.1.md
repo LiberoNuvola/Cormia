@@ -155,7 +155,7 @@ The tests must assert observable dispatch count, task-store revision and verifie
 | Host Evidence Snapshot Resolver | Port consumed; production source registry, allowlist and redaction implementation not implemented |
 | Separate Advisory Analysis Artifact Store | Port consumed; production persistent store implementation not implemented |
 | Explicit host trigger/API | Observer method exists; UI/API authorization and Windows host route not implemented |
-| Observer contract tests | Implemented with synthetic host ports; [reasoner CI run](https://github.com/LiberoNuvola/Cormia/actions/runs/46232608916) predates observer, a new run is pending |
+| Observer contract tests | 8 synthetic host-port tests included in [GitHub Actions run #46233387576](https://github.com/LiberoNuvola/Cormia/actions/runs/46233387576); full Core suite 175 PASS / 0 FAIL |
 | IMMORTAL Local Agent v0.7 adapter / read-only UI panel | Not implemented |
 | End-to-end read-only integration tests against Windows Agent | Not run |
 
