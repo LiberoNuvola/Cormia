@@ -7,6 +7,7 @@
 - **Host orchestration:** [Local Project Supervisor v0.1](./CORMIA_PROJECT_SUPERVISOR_v0.1.md)
 - **Plan authorization:** [Plan–Execute Capability Broker v0.1](./CORMIA_PLAN_EXECUTE_CAPABILITY_BROKER_v0.1.md)
 - **Workspace capability proposal:** [ADR-0007](../adr/0007-proposed-task-capabilities-and-workspace-scope.md)
+- **Separate advisory analysis:** [Model Evidence Reasoner — Read-only Integration v0.1](./CORMIA_MODEL_EVIDENCE_REASONER_READONLY_INTEGRATION_v0.1.md)
 
 ## 1. Purpose
 
@@ -141,3 +142,18 @@ The user's Windows `E:\AI\Immortal-Agent-v0.7`, local data, existing task store,
 ## 9. Scope and architecture
 
 This is the first usable bridge between Cormia's generic ModelProvider boundary, project-scoped authority and the existing read-only workspace compatibility surface. It is an implementation priority under the general Cormia architecture, not a new or narrower architecture. All final architecture goals, collaboration planes, community/resource/economic support layers, AEP/CRC/Cardano/Materios options and governed evolution remain as previously defined.
+
+## 10. Separate Model Evidence Reasoner — advisory only
+
+The Core's `runtime/core/model-evidence-reasoner.mjs` is a separate, bounded analysis component. It consumes a host-acquired evidence snapshot and returns a report with evidence references and digests. It is **not** called by `createModelBackedTaskExecutor()`, `resultVerifier.verifyTaskResult()`, the Project Supervisor, the Capability Broker or the execution path described above.
+
+The reasoner must not:
+- decide whether a task is completed, failed, blocked or recoverable;
+- contribute verifier-issued task-completion evidence;
+- authorize, prepare, enqueue or execute a `nextChecks` suggestion;
+- read the workspace, resolve URLs or acquire evidence itself;
+- mutate the task store or affect the legacy Agent's `/resume` behavior.
+
+The intended integration is an optional host-side observer invoked explicitly by an operator after deterministic evidence has been persisted. The observer will need a host-only allowlisted Evidence Snapshot Resolver and a separate Advisory Analysis Artifact Store. Neither component nor an IMMORTAL Local Agent v0.7 adapter is implemented yet. The exact boundary, failure isolation and acceptance tests are specified in [Model Evidence Reasoner — Read-only Integration v0.1](./CORMIA_MODEL_EVIDENCE_REASONER_READONLY_INTEGRATION_v0.1.md).
+
+This observer is not a task-completion prerequisite. Analysis failures must not change the task's authoritative state or trigger a retry of side effects. The existing independent result verifier and Broker authorization path remain authoritative.
