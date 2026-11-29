@@ -310,7 +310,7 @@ export function createModelEvidenceReasoner({
       "Do not infer causality from the one-byte parameterization difference. Code in a later source revision is not evidence that it ran during the earlier run. A failed workflow step does not identify which internal call threw.",
       "Return a compact report with exactly 5 findings and exactly 1 item in each of limitations, openQuestions, nextChecks and nonConclusions. Keep summary to one sentence; each finding statement and basis to one short sentence; do not repeat the same fact in multiple findings.",
       "Finding 1 (observed): run step and outcome; V3.CARRIER.LEDGER PASS; REVEAL.TX.SIZE FAIL; 18051 bytes vs 16384; later gates skipped.",
-      "Finding 2 (observed): legacyBytes 17954, evolutionBytes 17955, both exact hashes and identicalCbor=false; state that causality is not established.",
+      "Finding 2 (observed): legacyBytes=17954, evolutionBytes=17955, legacyHash=ce7147fe3966b62a1c7b54f785e5bb1aecd57e48e019bbf0e4ec2222, evolutionHash=6ce11aaeb1607b5ae8042d06c40388aefc71a6e5195e628a5c25a7b9, identicalCbor=false. The finding2 statement MUST reproduce both full hash strings exactly; do not replace them with wording such as 'both hashes are present'. State that causality is not established.",
       "Finding 3 (observed): historical order of all three .complete() calls: PrizeValidator publication, B1PrizePool publication, reference-witness hook, then final revealBuilder.",
       "Finding 4 (observed): later revision adds reference-script-publication-plan but no values from historical run; artifact inventory has no reveal-tx-prebuilt.cbor or reveal-tx.cbor.",
       "Finding 5 (unknown): exact .complete() call that threw the 18051-byte error is not identified by the supplied log/source.",
