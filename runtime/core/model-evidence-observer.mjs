@@ -79,7 +79,7 @@ function stableStringify(value) {
 }
 
 function isIsoTimestamp(value) {
-  return isText(value, 64) && /^\\d{4}-\\d{2}-\\d{2}T/.test(value) &&
+  return isText(value, 64) && /^\d{4}-\d{2}-\d{2}T/.test(value) &&
     Number.isFinite(Date.parse(value));
 }
 
