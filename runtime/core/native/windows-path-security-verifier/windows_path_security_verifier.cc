@@ -73,19 +73,9 @@ std::wstring FullPath(const std::wstring& input) {
   if (count == 0 || count >= buffer.size()) return {};
   std::wstring result(buffer.data(), count);
   std::replace(result.begin(), result.end(), L'/', L'\\');
-
-  // Normalize 8.3 short names (for example RUNNER~1) to the long path spelling
-  // returned by GetFinalPathNameByHandleW, so containment is compared consistently.
-  std::vector<wchar_t> longBuffer(32768, L'\\0');
-  const DWORD longCount = GetLongPathNameW(
-      result.c_str(), longBuffer.data(), static_cast<DWORD>(longBuffer.size()));
-  if (longCount == 0 || longCount >= longBuffer.size()) return {};
-  result.assign(longBuffer.data(), longCount);
-
   while (result.size() > 3 && result.back() == L'\\') result.pop_back();
   return result;
 }
-
 bool IsLocalDrivePath(const std::wstring& value) {
   return value.size() >= 3 &&
       ((value[0] >= L'A' && value[0] <= L'Z') ||
@@ -148,21 +138,25 @@ bool SameFileId(HANDLE left, HANDLE right) {
       std::memcmp(a.FileId.Identifier, b.FileId.Identifier, sizeof(a.FileId.Identifier)) == 0;
 }
 
-bool HandlePathIsWithin(HANDLE handle, const std::wstring& root) {
+std::wstring HandleFinalPath(HANDLE handle) {
   std::vector<wchar_t> buffer(32768, L'\0');
   const DWORD count = GetFinalPathNameByHandleW(
       handle, buffer.data(), static_cast<DWORD>(buffer.size()),
       FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
-  if (count == 0 || count >= buffer.size()) return false;
+  if (count == 0 || count >= buffer.size()) return {};
 
   std::wstring finalPath(buffer.data(), count);
-  if (finalPath.rfind(L"\\\\?\\UNC\\", 0) == 0) return false;
+  if (finalPath.rfind(L"\\\\?\\UNC\\", 0) == 0) return {};
   if (finalPath.rfind(L"\\\\?\\", 0) == 0) finalPath.erase(0, 4);
   std::replace(finalPath.begin(), finalPath.end(), L'/', L'\\');
   while (finalPath.size() > 3 && finalPath.back() == L'\\') finalPath.pop_back();
-  return IsLocalDrivePath(finalPath) && IsWithin(root, finalPath);
+  return IsLocalDrivePath(finalPath) ? finalPath : std::wstring{};
 }
 
+bool HandlePathIsWithin(HANDLE handle, const std::wstring& root) {
+  const std::wstring finalPath = HandleFinalPath(handle);
+  return !finalPath.empty() && IsWithin(root, finalPath);
+}
 bool IsTrustedOwner(PSID sid, PSID currentUser) {
   return sid != nullptr && IsValidSid(sid) &&
       (EqualSid(sid, currentUser) ||
@@ -291,26 +285,56 @@ bool Verify(
     int fd) {
   if (kind != L"file" && kind != L"directory") return false;
 
-  const std::wstring root = FullPath(rawRoot);
-  const std::wstring target = FullPath(rawPath);
-  if (!IsLocalDrivePath(root) || root.size() <= 3 ||
-      !IsLocalDrivePath(target) ||
-      !EqualPath(root.substr(0, 2), target.substr(0, 2)) ||
-      !IsWithin(root, target)) {
+  const std::wstring rootPath = FullPath(rawRoot);
+  const std::wstring targetPath = FullPath(rawPath);
+  if (!IsLocalDrivePath(rootPath) || rootPath.size() <= 3 ||
+      !IsLocalDrivePath(targetPath) ||
+      !EqualPath(rootPath.substr(0, 2), targetPath.substr(0, 2))) {
     return false;
   }
-
-  const std::vector<std::wstring> prefixes = PathPrefixes(target);
-  if (prefixes.empty()) return false;
 
   std::vector<BYTE> userStorage;
   PSID currentUser = nullptr;
   if (!GetCurrentUserSid(&userStorage, &currentUser)) return false;
 
+  // First open and validate the configured root itself. The canonical
+  // comparison path comes from this handle, not from GetLongPathNameW,
+  // which could resolve a junction and hide the reparse point being checked.
+  const std::vector<std::wstring> rootPrefixes = PathPrefixes(rootPath);
+  if (rootPrefixes.empty()) return false;
+
+  ScopedHandle rootHandle;
+  for (size_t index = 0; index < rootPrefixes.size(); ++index) {
+    ScopedHandle handle = OpenPathComponent(rootPrefixes[index]);
+    if (!handle.valid()) return false;
+
+    FILE_ATTRIBUTE_TAG_INFO tag{};
+    if (!GetTagInfo(handle.get(), &tag) ||
+        (tag.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 ||
+        (tag.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+      return false;
+    }
+
+    if (index + 1 == rootPrefixes.size()) {
+      if (!CheckAcl(handle.get(), currentUser)) return false;
+      HANDLE duplicate = INVALID_HANDLE_VALUE;
+      if (!DuplicateHandle(
+              GetCurrentProcess(), handle.get(), GetCurrentProcess(),
+              &duplicate, 0, FALSE, DUPLICATE_SAME_ACCESS)) return false;
+      rootHandle = ScopedHandle(duplicate);
+    }
+  }
+
+  if (!rootHandle.valid()) return false;
+  const std::wstring rootFinalPath = HandleFinalPath(rootHandle.get());
+  if (rootFinalPath.empty()) return false;
+
+  const std::vector<std::wstring> targetPrefixes = PathPrefixes(targetPath);
+  if (targetPrefixes.empty()) return false;
+
   ScopedHandle finalPathHandle;
-  for (size_t index = 0; index < prefixes.size(); ++index) {
-    const std::wstring& component = prefixes[index];
-    ScopedHandle handle = OpenPathComponent(component);
+  for (size_t index = 0; index < targetPrefixes.size(); ++index) {
+    ScopedHandle handle = OpenPathComponent(targetPrefixes[index]);
     if (!handle.valid()) return false;
 
     FILE_ATTRIBUTE_TAG_INFO tag{};
@@ -319,14 +343,18 @@ bool Verify(
       return false;
     }
 
-    const bool isFinal = index + 1 == prefixes.size();
+    const bool isFinal = index + 1 == targetPrefixes.size();
     const bool isDirectory = (tag.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
     if ((!isFinal && !isDirectory) ||
         (isFinal && ((kind == L"directory") != isDirectory))) {
       return false;
     }
 
-    if (IsWithin(root, component) && !CheckAcl(handle.get(), currentUser)) {
+    // Every object whose handle path is under the pinned root must satisfy
+    // the ACL policy. Ancestors above the root are checked for reparse points
+    // but do not inherit the Agent-root ACL policy.
+    if (HandlePathIsWithin(handle.get(), rootFinalPath) &&
+        !CheckAcl(handle.get(), currentUser)) {
       return false;
     }
 
@@ -340,7 +368,7 @@ bool Verify(
   }
 
   if (!finalPathHandle.valid() ||
-      !HandlePathIsWithin(finalPathHandle.get(), root)) {
+      !HandlePathIsWithin(finalPathHandle.get(), rootFinalPath)) {
     return false;
   }
 
@@ -358,7 +386,7 @@ bool Verify(
         (nodeTag.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
     if (nodeIsDirectory || kind != L"file" ||
         !CheckAcl(nodeHandle, currentUser) ||
-        !HandlePathIsWithin(nodeHandle, root) ||
+        !HandlePathIsWithin(nodeHandle, rootFinalPath) ||
         !SameFileId(finalPathHandle.get(), nodeHandle)) {
       return false;
     }
@@ -366,7 +394,6 @@ bool Verify(
 
   return true;
 }
-
 napi_value VerifyPathSecurity(napi_env env, napi_callback_info info) {
   napi_value argv[4];
   size_t argc = 4;
