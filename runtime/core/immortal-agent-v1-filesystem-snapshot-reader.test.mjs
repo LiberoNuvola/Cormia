@@ -90,6 +90,41 @@ test("reads only the pinned Task Store and exact task-attempt sidecar, returning
   assert.equal(verifier.calls.every(x => !("url" in x)), true);
 });
 
+test("uses a host-owned bounded reader when the verifier provides readFile", async t => {
+  const root = await createRoot(t);
+  const calls = [];
+  const verifier = async input => {
+    calls.push({ phase: input.phase, path: input.path, hasHandle: Object.hasOwn(input, "handle") });
+    return { safe: true };
+  };
+  verifier.readFile = async (filePath, maxBytes) => {
+    calls.push({ readFile: filePath, maxBytes });
+    if (filePath.endsWith("tasks.json")) {
+      return Buffer.from(JSON.stringify(taskStore()));
+    }
+    if (filePath.endsWith(TASK_ID + "-attempt-" + ATTEMPT + ".json")) {
+      return Buffer.from(JSON.stringify(sidecar()));
+    }
+    throw new Error("Unexpected host read path.");
+  };
+
+  const reader = await createImmortalAgentV1FilesystemSnapshotReader({
+    agentRoot: root,
+    verifyPathSecurity: verifier
+  });
+  const result = await reader.readTaskAttemptSnapshot(request);
+  assert.equal(result.taskStore.tasks[0].id, TASK_ID);
+  assert.equal(result.attemptEvidence.taskId, TASK_ID);
+  const reads = calls.filter(item => Object.hasOwn(item, "readFile"));
+  assert.equal(reads.length, 4);
+  assert.equal(reads.filter(item => item.readFile.endsWith("tasks.json"))
+    .every(item => item.maxBytes === 4 * 1024 * 1024), true);
+  assert.equal(reads.filter(item => item.readFile.endsWith("-attempt-2.json"))
+    .every(item => item.maxBytes === 8 * 1024 * 1024), true);
+  assert.equal(calls.filter(item => item.phase === "before" || item.phase === "after")
+    .every(item => !item.hasHandle), true);
+});
+
 test("requires an absolute pinned Agent root and a trusted path security verifier", async () => {
   await assert.rejects(
     createImmortalAgentV1FilesystemSnapshotReader({

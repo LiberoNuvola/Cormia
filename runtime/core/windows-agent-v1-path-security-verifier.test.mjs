@@ -101,7 +101,6 @@ test("Windows verifier rejects an untrusted Everyone write grant on the pinned r
     root, "/grant", "*S-1-1-0:(OI)(CI)M", "/T", "/C"
   ], { windowsHide: true, stdio: "pipe" });
 
-  const verify = createWindowsAgentV1PathSecurityVerifier({ agentRoot: root });
   assert.throws(
     () => createWindowsAgentV1PathSecurityVerifier({ agentRoot: root }),
     /could not be pinned securely/i
