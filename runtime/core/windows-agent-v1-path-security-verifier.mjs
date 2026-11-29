@@ -98,7 +98,7 @@ export function createWindowsAgentV1PathSecurityVerifier({ agentRoot } = {}) {
 
     let safe = false;
     try {
-      safe = addon.verifyPathSecurity(targetPath, pinnedRoot, kind, fd) === true;
+      safe = addon.verifyPathSecurity(targetPath, pinnedRoot, kind, fd >= 0 ? fd : null) === true;
     } catch {
       safe = false;
     }
