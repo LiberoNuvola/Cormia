@@ -24,12 +24,16 @@ on:
     paths:
       - "runtime/core/model-evidence-reasoner.mjs"
       - "runtime/core/model-evidence-reasoner.test.mjs"
+      - "runtime/core/model-evidence-observer.mjs"
+      - "runtime/core/model-evidence-observer.test.mjs"
       - "runtime/core/model-provider-contract.mjs"
       - "runtime/core/model-task-planner.mjs"
       - "runtime/core/llama-cpp-model-provider.mjs"
       - "runtime/core/run-jev-reveal-reasoning-smoke.mjs"
       - "runtime/core/fixtures/**"
       - "runtime/core/README.md"
+      - "docs/architecture/CORMIA_MODEL_EVIDENCE_REASONER_READONLY_INTEGRATION_v0.1.md"
+      - "docs/architecture/CORMIA_MODEL_TASK_PLANNER_AND_READONLY_EXECUTION_v0.1.md"
       - ".github/workflows/core-model-evidence-reasoner.yml"
 
 permissions:
