@@ -6,13 +6,15 @@
  * explicit opted-in request, resolve an allowlisted evidence snapshot and
  * persist a separate advisory artifact.
  */
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 
 export const MODEL_EVIDENCE_ADVISORY_ARTIFACT_VERSION =
   "cormia.model-evidence-advisory-artifact/0.1";
 
 const DIGEST_PATTERN = /^sha256:[a-f0-9]{64}$/;
 const MAX_EVIDENCE_ITEMS = 16;
+const MAX_EVIDENCE_ITEM_BYTES = 64_000;
+const MAX_EVIDENCE_TOTAL_BYTES = 160_000;
 
 export class ModelEvidenceObserverError extends Error {
   constructor(code, message = code) {
@@ -56,6 +58,29 @@ function hostTime(clock) {
     throw new ModelEvidenceObserverError("HOST_CLOCK_INVALID");
   }
   return new Date(milliseconds);
+}
+
+function sha256(value) {
+  return "sha256:" + createHash("sha256").update(value, "utf8").digest("hex");
+}
+
+function stableValue(value) {
+  if (Array.isArray(value)) return value.map(stableValue);
+  if (value && typeof value === "object") {
+    const output = {};
+    for (const key of Object.keys(value).sort()) output[key] = stableValue(value[key]);
+    return output;
+  }
+  return value;
+}
+
+function stableStringify(value) {
+  return JSON.stringify(stableValue(value));
+}
+
+function isIsoTimestamp(value) {
+  return isText(value, 64) && /^\\d{4}-\\d{2}-\\d{2}T/.test(value) &&
+    Number.isFinite(Date.parse(value));
 }
 
 function deepFreeze(value) {
@@ -106,24 +131,80 @@ function validateSnapshot(value, request) {
       value.evidence.length > MAX_EVIDENCE_ITEMS) {
     throw new ModelEvidenceObserverError("EVIDENCE_SNAPSHOT_INVALID");
   }
-  // The reasoner performs the complete evidence-item validation, content
-  // digesting, duplicate-reference check and byte-size bounds.
-  return value;
+
+  const evidenceRefs = new Set();
+  let totalBytes = 0;
+  const evidenceIndex = value.evidence.map(item => {
+    if (!hasOnlyDataKeys(item, ["evidenceRef", "sourceRef", "observedAt", "content"]) ||
+        !isText(item.evidenceRef, 256) ||
+        !isText(item.sourceRef, 512) ||
+        !isIsoTimestamp(item.observedAt) ||
+        typeof item.content !== "string" ||
+        item.content.length === 0 ||
+        evidenceRefs.has(item.evidenceRef)) {
+      throw new ModelEvidenceObserverError("EVIDENCE_SNAPSHOT_INVALID");
+    }
+    evidenceRefs.add(item.evidenceRef);
+    const contentBytes = Buffer.byteLength(item.content, "utf8");
+    if (contentBytes > MAX_EVIDENCE_ITEM_BYTES) {
+      throw new ModelEvidenceObserverError("EVIDENCE_SNAPSHOT_INVALID");
+    }
+    totalBytes += contentBytes;
+    if (totalBytes > MAX_EVIDENCE_TOTAL_BYTES) {
+      throw new ModelEvidenceObserverError("EVIDENCE_SNAPSHOT_INVALID");
+    }
+    return {
+      evidenceRef: item.evidenceRef,
+      sourceRef: item.sourceRef,
+      observedAt: item.observedAt,
+      contentDigest: sha256(item.content)
+    };
+  });
+  return {
+    taskRef: value.taskRef,
+    attempt: value.attempt,
+    goal: value.goal,
+    evidence: value.evidence,
+    evidenceIndex,
+    evidenceSetDigest: sha256(stableStringify(evidenceIndex))
+  };
 }
 
-function validateReasonerResult(value, request) {
+function validateReasonerResult(value, request, expectedSnapshot) {
   if (!isPlainObject(value) ||
       value.taskRef !== request.taskRef ||
       value.attempt !== request.attempt ||
+      !isText(value.requestRef, 256) ||
+      !isText(value.attemptRef, 256) ||
+      !isIsoTimestamp(value.analyzedAt) ||
       !isText(value.providerInstanceRef, 256) ||
       !isText(value.observedModelId, 256) ||
-      !DIGEST_PATTERN.test(value.evidenceSetDigest) ||
+      value.evidenceSetDigest !== expectedSnapshot.evidenceSetDigest ||
       !DIGEST_PATTERN.test(value.responseDigest) ||
       !DIGEST_PATTERN.test(value.analysisDigest) ||
       !Array.isArray(value.evidenceIndex) ||
       !isPlainObject(value.report) ||
       value.report.contractVersion !== "cormia.model-evidence-analysis/0.1") {
     throw new ModelEvidenceObserverError("MODEL_ANALYSIS_RESULT_INVALID");
+  }
+
+  const normalizedIndex = value.evidenceIndex.map(item => {
+    if (!hasOnlyDataKeys(item, ["evidenceRef", "sourceRef", "observedAt", "contentDigest"]) ||
+        !isText(item.evidenceRef, 256) ||
+        !isText(item.sourceRef, 512) ||
+        !isIsoTimestamp(item.observedAt) ||
+        !DIGEST_PATTERN.test(item.contentDigest)) {
+      throw new ModelEvidenceObserverError("MODEL_ANALYSIS_RESULT_INVALID");
+    }
+    return {
+      evidenceRef: item.evidenceRef,
+      sourceRef: item.sourceRef,
+      observedAt: item.observedAt,
+      contentDigest: item.contentDigest
+    };
+  });
+  if (stableStringify(normalizedIndex) !== stableStringify(expectedSnapshot.evidenceIndex)) {
+    throw new ModelEvidenceObserverError("MODEL_ANALYSIS_EVIDENCE_SNAPSHOT_MISMATCH");
   }
   return value;
 }
@@ -209,7 +290,8 @@ export function createModelEvidenceObserver({
             goal: snapshot.goal,
             evidence: snapshot.evidence
           }),
-          request
+          request,
+          snapshot
         );
       } catch (error) {
         if (error instanceof ModelEvidenceObserverError) throw error;
@@ -237,8 +319,8 @@ export function createModelEvidenceObserver({
         completedAt: hostTime(clock).toISOString(),
         providerInstanceRef: analysis.providerInstanceRef,
         observedModelId: analysis.observedModelId,
-        evidenceSetDigest: analysis.evidenceSetDigest,
-        evidenceIndex: structuredClone(analysis.evidenceIndex),
+        evidenceSetDigest: snapshot.evidenceSetDigest,
+        evidenceIndex: structuredClone(snapshot.evidenceIndex),
         responseDigest: analysis.responseDigest,
         analysisDigest: analysis.analysisDigest,
         report: structuredClone(analysis.report)
