@@ -191,13 +191,28 @@ function validateAnalysis(value, evidenceIndex) {
     throw new ModelEvidenceReasonerError("MODEL_ANALYSIS_SHAPE_INVALID", "nextChecks");
   }
   const checkIds = new Set();
-  const nextChecks = value.nextChecks.map(check => {
-    if (!hasOnlyDataKeys(check, ["checkId", "description", "requiredInputs"]) ||
-        !isText(check.checkId, 64) || !/^[a-z][a-z0-9._-]{0,63}$/.test(check.checkId) ||
-        checkIds.has(check.checkId) || !isText(check.description, 2_000) ||
-        !Array.isArray(check.requiredInputs) || check.requiredInputs.length > 8 ||
-        check.requiredInputs.some(item => !isText(item, 512))) {
-      throw new ModelEvidenceReasonerError("MODEL_ANALYSIS_CHECK_INVALID");
+  const nextChecks = value.nextChecks.map((check, index) => {
+    const label = `nextChecks[${index}]`;
+    if (!hasOnlyDataKeys(check, ["checkId", "description", "requiredInputs"])) {
+      throw new ModelEvidenceReasonerError("MODEL_ANALYSIS_CHECK_INVALID", `${label}:shape`);
+    }
+    if (!isText(check.checkId, 64) || !/^[a-z][a-z0-9._-]{0,63}$/.test(check.checkId)) {
+      throw new ModelEvidenceReasonerError("MODEL_ANALYSIS_CHECK_INVALID", `${label}:checkId_format`);
+    }
+    if (checkIds.has(check.checkId)) {
+      throw new ModelEvidenceReasonerError("MODEL_ANALYSIS_CHECK_INVALID", `${label}:checkId_duplicate`);
+    }
+    if (!isText(check.description, 2_000)) {
+      throw new ModelEvidenceReasonerError("MODEL_ANALYSIS_CHECK_INVALID", `${label}:description`);
+    }
+    if (!Array.isArray(check.requiredInputs)) {
+      throw new ModelEvidenceReasonerError("MODEL_ANALYSIS_CHECK_INVALID", `${label}:requiredInputs_not_array`);
+    }
+    if (check.requiredInputs.length > 8) {
+      throw new ModelEvidenceReasonerError("MODEL_ANALYSIS_CHECK_INVALID", `${label}:requiredInputs_too_many`);
+    }
+    if (check.requiredInputs.some(item => !isText(item, 512))) {
+      throw new ModelEvidenceReasonerError("MODEL_ANALYSIS_CHECK_INVALID", `${label}:requiredInputs_item`);
     }
     checkIds.add(check.checkId);
     return { checkId: check.checkId, description: check.description, requiredInputs: [...check.requiredInputs] };
@@ -297,6 +312,7 @@ export function createModelEvidenceReasoner({
       "Finding 4 (observed): later revision adds reference-script-publication-plan but no values from historical run; artifact inventory has no reveal-tx-prebuilt.cbor or reveal-tx.cbor.",
       "Finding 5 (unknown): exact .complete() call that threw the 18051-byte error is not identified by the supplied log/source.",
       "The sole limitation must state devnet only, not Preprod/mainnet, and root cause not established. The sole open question must ask which build/serialization stage produced the oversized transaction. The sole nextCheck must request a new controlled run that preserves diagnostic values and serialized CBOR. A later diagnostic cannot be applied retroactively. The sole nonConclusion must reject GREEN and causal attribution to the one-byte differential.",
+      "For nextChecks, return exactly one object with exactly these three keys and this shape; keep checkId lowercase and provide 1-4 non-empty requiredInputs strings: {checkId: capture-reveal-build-artifacts, description: Run a new controlled attempt and preserve the publication-plan diagnostics and exact serialized Reveal CBOR., requiredInputs: [complete workflow log, reference-script publication plan values, prebuilt Reveal CBOR, final Reveal CBOR]}.",
       "Every finding must use exact supplied evidenceRef values. Unknown may cite the source/log establishing the gap. Never invent a reference.",
       "Use contract " + MODEL_EVIDENCE_ANALYSIS_CONTRACT_VERSION + " with keys contractVersion, summary, findings, limitations, openQuestions, nextChecks, nonConclusions. summary={text,evidenceRefs}; finding={findingId,classification,statement,evidenceRefs,basis}; note={text,evidenceRefs}; nextCheck={checkId,description,requiredInputs}.",
       "Do not claim certification, solvency, approval, protocol GREEN or execution of any new check."
