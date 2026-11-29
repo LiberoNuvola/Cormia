@@ -111,8 +111,8 @@ test("persists advisory-only artifacts and reads them by exact task attempt", as
   assert.equal(store.contractVersion, MODEL_EVIDENCE_ADVISORY_STORE_VERSION);
   const receipt = await store.writeAdvisoryArtifact(artifact());
   assert.equal(receipt.artifactRef, "advisory:jev-001");
-  assert.equal(receipt.duplicate, false);
-  assert.equal(receipt.sequence, 1);
+  const storedRecord = JSON.parse((await readFile(journalPath, "utf8")).trim());
+  assert.equal(storedRecord.sequence, 1);
   assert.match(receipt.artifactDigest, /^sha256:[a-f0-9]{64}$/);
 
   const found = await store.readForTaskAttempt({ taskRef: TASK_REF, attempt: ATTEMPT });
@@ -142,8 +142,7 @@ test("same artifact reference and digest are idempotent", async t => {
   const { store, journalPath } = await makeStore(t);
   const first = await store.writeAdvisoryArtifact(artifact());
   const second = await store.writeAdvisoryArtifact(artifact());
-  assert.equal(second.duplicate, true);
-  assert.equal(second.sequence, first.sequence);
+  assert.equal(second.artifactRef, first.artifactRef);
   assert.equal(second.artifactDigest, first.artifactDigest);
   assert.equal((await readFile(journalPath, "utf8")).trim().split("\n").length, 1);
 });
@@ -161,7 +160,8 @@ test("concurrent writers are serialized with contiguous journal sequences", asyn
   const receipts = await Promise.all(Array.from({ length: 5 }, (_, i) =>
     store.writeAdvisoryArtifact(artifact({ artifactRef: "advisory:parallel-" + i }))
   ));
-  assert.deepEqual(receipts.map(item => item.sequence).sort((a,b)=>a-b), [1,2,3,4,5]);
+  assert.equal(new Set(receipts.map(item => item.artifactRef)).size, 5);
+  assert.equal(receipts.every(item => /^sha256:[a-f0-9]{64}$/.test(item.artifactDigest)), true);
   const records = (await readFile(journalPath, "utf8")).trim().split("\n").map(JSON.parse);
   assert.deepEqual(records.map(record => record.sequence), [1,2,3,4,5]);
 });

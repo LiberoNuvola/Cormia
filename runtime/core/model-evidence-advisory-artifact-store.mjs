@@ -2,7 +2,7 @@
  * Separate append-only persistence for Model Evidence Observer advisory reports.
  * Independent from ProjectTaskStore and verifier evidence.
  */
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import { open, lstat, mkdir, readFile, unlink } from "node:fs/promises";
 import path from "node:path";
 import { TextDecoder } from "node:util";
@@ -451,9 +451,7 @@ export function createModelEvidenceAdvisoryArtifactStore({
           }
           return deepFreeze({
             artifactRef: existing.artifactRef,
-            artifactDigest: existing.artifactDigest,
-            duplicate: true,
-            sequence: existing.sequence
+            artifactDigest: existing.artifactDigest
           });
         }
         if (loaded.records.length >= MAX_JOURNAL_RECORDS) {
@@ -492,9 +490,7 @@ export function createModelEvidenceAdvisoryArtifactStore({
 
         return deepFreeze({
           artifactRef: artifact.artifactRef,
-          artifactDigest,
-          duplicate: false,
-          sequence
+          artifactDigest
         });
       });
     },
