@@ -2,7 +2,7 @@
   "schema": "cormia.model-evidence-fixture.v0.1",
   "task": {
     "taskRef": "task:immortal-jev-reveal-root-cause",
-    "goal": "Analizza il FAIL JEV della run #1718. Distingui osservazioni, inferenze e incognite; valuta dove il flusso si è probabilmente arrestato; specifica quali prove mancano per confermare la causa. Non dichiarare il protocollo GREEN e non affermare che una nuova verifica sia stata eseguita."
+    "goal": "Analizza il FAIL JEV della run #1718. Distingui osservazioni, inferenze e incognite; valuta dove il flusso si è probabilmente arrestato e specifica quali prove mancano. Riporta anche il confronto parameterizationDifferential (legacyBytes=17954, evolutionBytes=17955), i due hash e identicalCbor=false, senza attribuire loro una causalità non dimostrata. Riporta separatamente V3.CARRIER.LEDGER=PASS e REVEAL.TX.SIZE=FAIL. Classifica come osservazioni i fatti direttamente presenti nei log e negli estratti di sorgente. Esplicita come incognita quale specifica chiamata complete() abbia generato l'errore: il log non la identifica. Distingui il diagnostico aggiunto nella revisione successiva dai risultati effettivamente osservati nella run storica. Nei nextChecks non proporre di applicare retroattivamente quel diagnostico al vecchio artefatto: richiedi, se necessario, una nuova run strumentata che conservi i valori del diagnostico e il CBOR serializzato. Non dichiarare il protocollo GREEN e non affermare che una nuova verifica sia già stata eseguita."
   },
   "evidence": [
     {
