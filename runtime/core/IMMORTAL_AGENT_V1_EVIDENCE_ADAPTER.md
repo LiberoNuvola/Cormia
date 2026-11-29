@@ -1,8 +1,9 @@
 # IMMORTAL Agent Task Store v1 → Cormia Model Evidence adapter
 
-- Status: implemented host-port adapter contract; no production filesystem reader or Agent wiring
+- Status: Cormia-side adapter and pinned-root filesystem reader implemented; no production Windows reparse-point/ACL verifier, sanitizer or Agent UI wiring
 - Runtime: Cormia Core, read-only, local evidence analysis only
 - Source: IMMORTAL Local Agent Task Store v1 and data/evidence/<task-id>-attempt-<n>.json
+- Implementation: `immortal-agent-task-store-v1-evidence-adapter.mjs`, `immortal-agent-v1-filesystem-snapshot-reader.mjs`
 
 ## Purpose
 
@@ -32,10 +33,12 @@ The host supplies readTaskAttemptSnapshot({ taskId, attempt }) -> { taskStore, a
 - derive the exact data/tasks.json and exact task-bound sidecar filenames itself;
 - reject symlinks, reparse-point/path escapes and unsafe file types;
 - enforce the adapter's 4 MiB Task Store and 8 MiB sidecar bounds before parsing;
-- avoid a time-of-check/time-of-use gap, for example through stable file-handle reads and revalidation of task/attempt binding;
+- reduce time-of-check/time-of-use risk through read-only file handles, file identity/version checks and two identical complete byte-read passes; the trusted native Windows verifier must inspect reparse metadata through the opened handle;
 - expose no generic path argument, directory listing, write operation or task mutation.
 
-The repository does not yet provide this host filesystem reader. The old aggregate probe remains unchanged and continues to emit only counts/summary metadata; this bridge does not repurpose it or export its output as evidence.
+The repository now provides `createImmortalAgentV1FilesystemSnapshotReader()`. It pins an absolute configured root, opens only the exact tasks.json and sidecar file through bounded read-only handles, checks path and file identity around reads, and returns a pair only after two identical complete byte-read passes. It does not scan directories, create files, mutate the Agent or accept caller paths.
+
+A trusted `verifyPathSecurity({ path, kind, phase, handle? })` host port is mandatory and must return exactly `{ safe: true }`. On Windows, its native implementation must inspect the `FILE_ATTRIBUTE_REPARSE_POINT` bit through directory/file handles, reject reparse points, and verify the configured Agent root ACL. The repository includes this port contract but not the native Windows verifier; the reader is therefore not yet approved for live Windows Agent data until that verifier is supplied and tested. The old aggregate probe remains unchanged and continues to emit only counts/summary metadata; this bridge does not repurpose it or export its output as evidence.
 
 ## Resolver and sanitization
 
@@ -56,6 +59,6 @@ rawResultText and arguments may contain credentials, personal data, local paths,
 
 ## Verification boundary
 
-The Node contract tests use synthetic in-memory Task Store/sidecar snapshots. They verify exact task/attempt/path binding, non-running status, bounded content, fixed evidence references, release behavior and sanitizer ordering through the generic resolver. They are not a Windows filesystem integration test and do not read the user's live Agent files.
+The Node adapter tests use synthetic in-memory Task Store/sidecar snapshots. The filesystem-reader tests use temporary directories and synthetic files to verify root pinning, exact filenames, bounded reads, symlink and hard-link rejection, running/stale-attempt refusal, changed-snapshot rejection and fail-closed path-security attestations. They do not read the user's live Agent files and do not implement the native Windows reparse-point/ACL verifier.
 
-A later host implementation must add Windows tests for root pinning, reparse points/symlinks, atomic replacement, concurrent Agent writes, snapshot consistency, ACLs and failure recovery before any live Agent UI wiring is enabled.
+Before live Windows Agent data is enabled, the native verifier must be implemented and tested against junctions, symbolic links, other reparse tags, ACL changes, root replacement and file replacement during read; the full composition must also be tested with the actual Agent writer active.
