@@ -103,19 +103,26 @@ bool IsWithin(const std::wstring& root, const std::wstring& candidate) {
   return candidate[root.size()] == L'\\';
 }
 
-std::vector<std::wstring> PathPrefixes(const std::wstring& value) {
+std::vector<std::wstring> PathComponentsWithinRoot(
+    const std::wstring& root,
+    const std::wstring& candidate) {
   std::vector<std::wstring> result;
-  if (!IsLocalDrivePath(value)) return result;
+  if (!IsWithin(root, candidate)) return result;
+  result.push_back(root);
+  if (EqualPath(root, candidate)) return result;
 
-  std::wstring current = value.substr(0, 3);
-  result.push_back(current);
-  size_t position = 3;
-  while (position < value.size()) {
-    while (position < value.size() && value[position] == L'\\') ++position;
-    if (position >= value.size()) break;
-    const size_t end = value.find(L'\\', position);
-    const size_t next = end == std::wstring::npos ? value.size() : end;
-    current += value.substr(position, next - position);
+  if (candidate.size() <= root.size() || candidate[root.size()] != L'\\') {
+    return {};
+  }
+
+  std::wstring current = root;
+  size_t position = root.size() + 1;
+  while (position < candidate.size()) {
+    const size_t end = candidate.find(L'\\', position);
+    const size_t next = end == std::wstring::npos ? candidate.size() : end;
+    if (next == position) return {};
+    current += L'\\';
+    current += candidate.substr(position, next - position);
     result.push_back(current);
     position = next + 1;
   }
@@ -291,110 +298,89 @@ bool Verify(
     int fd) {
   gLastFailureReason = 0;
   const auto fail = [](int reason) { gLastFailureReason = reason; return false; };
-  if (kind != L"file" && kind != L"directory") return fail(2);
+
+  if (kind != L"file" && kind != L"directory") return fail(1);
 
   const std::wstring rootPath = FullPath(rawRoot);
   const std::wstring targetPath = FullPath(rawPath);
   if (!IsLocalDrivePath(rootPath) || rootPath.size() <= 3 ||
       !IsLocalDrivePath(targetPath) ||
-      !EqualPath(rootPath.substr(0, 2), targetPath.substr(0, 2))) {
-    return fail(3);
+      !EqualPath(rootPath.substr(0, 2), targetPath.substr(0, 2)) ||
+      !IsWithin(rootPath, targetPath)) {
+    return fail(2);
   }
 
   std::vector<BYTE> userStorage;
   PSID currentUser = nullptr;
-  if (!GetCurrentUserSid(&userStorage, &currentUser)) return fail(4);
+  if (!GetCurrentUserSid(&userStorage, &currentUser)) return fail(3);
 
-  // First open and validate the configured root itself. The canonical
-  // comparison path comes from this handle, not from GetLongPathNameW,
-  // which could resolve a junction and hide the reparse point being checked.
-  const std::vector<std::wstring> rootPrefixes = PathPrefixes(rootPath);
-  if (rootPrefixes.empty()) return fail(5);
+  // The absolute Agent root is host-configured and pinned directly by handle.
+  // We do not require ACL access to drive/profile ancestors outside that root.
+  ScopedHandle rootHandle = OpenPathComponent(rootPath, true);
+  if (!rootHandle.valid()) return fail(4);
 
-  ScopedHandle rootHandle;
-  for (size_t index = 0; index < rootPrefixes.size(); ++index) {
-    const bool isRootObject = index + 1 == rootPrefixes.size();
-    ScopedHandle handle = OpenPathComponent(rootPrefixes[index], isRootObject);
-    if (!handle.valid()) return fail(6);
-
-    FILE_ATTRIBUTE_TAG_INFO tag{};
-    if (!GetTagInfo(handle.get(), &tag) ||
-        (tag.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 ||
-        (tag.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0) {
-      return fail(7);
-    }
-
-    if (isRootObject) {
-      if (!CheckAcl(handle.get(), currentUser)) return fail(8);
-      HANDLE duplicate = INVALID_HANDLE_VALUE;
-      if (!DuplicateHandle(
-              GetCurrentProcess(), handle.get(), GetCurrentProcess(),
-              &duplicate, 0, FALSE, DUPLICATE_SAME_ACCESS)) return fail(9);
-      rootHandle = ScopedHandle(duplicate);
-    }
+  FILE_ATTRIBUTE_TAG_INFO rootTag{};
+  if (!GetTagInfo(rootHandle.get(), &rootTag) ||
+      (rootTag.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 ||
+      (rootTag.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+    return fail(5);
   }
+  if (!CheckAcl(rootHandle.get(), currentUser)) return fail(6);
 
-  if (!rootHandle.valid()) return fail(10);
   const std::wstring rootFinalPath = HandleFinalPath(rootHandle.get());
-  if (rootFinalPath.empty()) return fail(11);
+  if (rootFinalPath.empty()) return fail(7);
 
-  const std::vector<std::wstring> targetPrefixes = PathPrefixes(targetPath);
-  if (targetPrefixes.empty()) return fail(12);
+  // Build only the root and its descendants. Every child component is opened
+  // with OPEN_REPARSE_POINT before a later component is considered.
+  const std::vector<std::wstring> targetComponents =
+      PathComponentsWithinRoot(rootPath, targetPath);
+  if (targetComponents.empty()) return fail(8);
 
   ScopedHandle finalPathHandle;
-  for (size_t index = 0; index < targetPrefixes.size(); ++index) {
-    // The configured path is host-pinned and target paths are derived from it.
-    // Ancestors above that root need metadata access only; objects at or
-    // below the root also require READ_CONTROL for the DACL policy check.
-    const bool insideConfiguredRoot = IsWithin(rootPath, targetPrefixes[index]);
-    ScopedHandle handle = OpenPathComponent(
-        targetPrefixes[index], insideConfiguredRoot);
-    if (!handle.valid()) return fail(13);
+  for (size_t index = 0; index < targetComponents.size(); ++index) {
+    ScopedHandle handle = OpenPathComponent(targetComponents[index], true);
+    if (!handle.valid()) return fail(9);
 
     FILE_ATTRIBUTE_TAG_INFO tag{};
     if (!GetTagInfo(handle.get(), &tag) ||
         (tag.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
-      return fail(14);
+      return fail(10);
     }
 
-    const bool isFinal = index + 1 == targetPrefixes.size();
+    const bool isFinal = index + 1 == targetComponents.size();
     const bool isDirectory = (tag.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
     if ((!isFinal && !isDirectory) ||
         (isFinal && ((kind == L"directory") != isDirectory))) {
-      return fail(15);
+      return fail(11);
     }
 
-    // Every object whose handle path is under the pinned root must satisfy
-    // the ACL policy. Ancestors above the root are checked for reparse points
-    // but do not inherit the Agent-root ACL policy.
-    if (HandlePathIsWithin(handle.get(), rootFinalPath) &&
-        !CheckAcl(handle.get(), currentUser)) {
-      return fail(16);
-    }
+    // The root itself and all descendants must resolve under the pinned root.
+    if (!HandlePathIsWithin(handle.get(), rootFinalPath)) return fail(12);
+    if (!CheckAcl(handle.get(), currentUser)) return fail(13);
 
     if (isFinal) {
       HANDLE duplicate = INVALID_HANDLE_VALUE;
       if (!DuplicateHandle(
               GetCurrentProcess(), handle.get(), GetCurrentProcess(),
-              &duplicate, 0, FALSE, DUPLICATE_SAME_ACCESS)) return fail(17);
+              &duplicate, 0, FALSE, DUPLICATE_SAME_ACCESS)) return fail(14);
       finalPathHandle = ScopedHandle(duplicate);
     }
   }
 
   if (!finalPathHandle.valid() ||
       !HandlePathIsWithin(finalPathHandle.get(), rootFinalPath)) {
-    return fail(18);
+    return fail(15);
   }
 
   if (fd >= 0) {
     const intptr_t rawHandle = _get_osfhandle(fd);
-    if (rawHandle == -1) return fail(19);
+    if (rawHandle == -1) return fail(16);
     HANDLE nodeHandle = reinterpret_cast<HANDLE>(rawHandle);
 
     FILE_ATTRIBUTE_TAG_INFO nodeTag{};
     if (!GetTagInfo(nodeHandle, &nodeTag) ||
         (nodeTag.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
-      return fail(20);
+      return fail(17);
     }
     const bool nodeIsDirectory =
         (nodeTag.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
@@ -402,7 +388,7 @@ bool Verify(
         !CheckAcl(nodeHandle, currentUser) ||
         !HandlePathIsWithin(nodeHandle, rootFinalPath) ||
         !SameFileId(finalPathHandle.get(), nodeHandle)) {
-      return fail(21);
+      return fail(18);
     }
   }
 
