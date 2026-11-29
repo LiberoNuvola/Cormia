@@ -268,10 +268,14 @@ bool CheckAcl(HANDLE handle, PSID currentUser) {
   return safe;
 }
 
-ScopedHandle OpenPathComponent(const std::wstring& value) {
+ScopedHandle OpenPathComponent(
+    const std::wstring& value,
+    bool requireAclAccess) {
+  const DWORD desiredAccess =
+      FILE_READ_ATTRIBUTES | (requireAclAccess ? READ_CONTROL : 0);
   HANDLE handle = CreateFileW(
       value.c_str(),
-      READ_CONTROL | FILE_READ_ATTRIBUTES,
+      desiredAccess,
       FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
       nullptr,
       OPEN_EXISTING,
@@ -309,7 +313,8 @@ bool Verify(
 
   ScopedHandle rootHandle;
   for (size_t index = 0; index < rootPrefixes.size(); ++index) {
-    ScopedHandle handle = OpenPathComponent(rootPrefixes[index]);
+    const bool isRootObject = index + 1 == rootPrefixes.size();
+    ScopedHandle handle = OpenPathComponent(rootPrefixes[index], isRootObject);
     if (!handle.valid()) return fail(6);
 
     FILE_ATTRIBUTE_TAG_INFO tag{};
@@ -319,7 +324,7 @@ bool Verify(
       return fail(7);
     }
 
-    if (index + 1 == rootPrefixes.size()) {
+    if (isRootObject) {
       if (!CheckAcl(handle.get(), currentUser)) return fail(8);
       HANDLE duplicate = INVALID_HANDLE_VALUE;
       if (!DuplicateHandle(
@@ -338,7 +343,12 @@ bool Verify(
 
   ScopedHandle finalPathHandle;
   for (size_t index = 0; index < targetPrefixes.size(); ++index) {
-    ScopedHandle handle = OpenPathComponent(targetPrefixes[index]);
+    // The configured path is host-pinned and target paths are derived from it.
+    // Ancestors above that root need metadata access only; objects at or
+    // below the root also require READ_CONTROL for the DACL policy check.
+    const bool insideConfiguredRoot = IsWithin(rootPath, targetPrefixes[index]);
+    ScopedHandle handle = OpenPathComponent(
+        targetPrefixes[index], insideConfiguredRoot);
     if (!handle.valid()) return fail(13);
 
     FILE_ATTRIBUTE_TAG_INFO tag{};
