@@ -88,7 +88,7 @@ The host resolver must:
 3. Preserve the source's stable reference, observation timestamp and exact content identity. If content is transformed or redacted, record that as a distinct derived snapshot and do not present it as the original source bytes.
 4. Remove credentials, bearer tokens, private keys, personal data and unrelated project content before inference. If safe redaction cannot be established, reject the source.
 5. Enforce the existing item-count, per-item and total-snapshot bounds before calling the provider.
-6. Bind the snapshot to taskRef, attempt and a host-generated snapshot/evidence-set digest. A late result for a different attempt or changed snapshot must not be attached to the current attempt.
+6. Bind the snapshot to taskRef and attempt. The observer independently calculates every content digest, the evidence index and the evidence-set digest, then requires an exact match with the reasoner's result before storing an artifact. A late result for a different attempt or changed snapshot must not be attached to the current attempt.
 
 The reasoner checks that each returned `evidenceRef` exists in the supplied snapshot. This is a deterministic membership check only; it does not establish semantic entailment, source authenticity, truth, completeness or correctness. The model must not be able to mint a new source reference.
 
@@ -140,6 +140,7 @@ The adapter and Agent/UI composition must prove:
 | MER-10 | Provider is replaced under the same host policy | Task authority, task state, broker dispatch and verifier acceptance remain invariant |
 | MER-11 | User has not opted into model analysis | No evidence snapshot is exported to the model |
 | MER-12 | Operator opens the report | Source evidence, model-authored analysis, unknowns and non-conclusions are clearly distinguished |
+| MER-13 | Reasoner returns an evidence-set digest/index from a different snapshot for the same task/attempt | Observer rejects it before advisory persistence |
 
 The tests must assert observable dispatch count, task-store revision and verifier evidence references. Prompt wording alone is not a security control.
 
