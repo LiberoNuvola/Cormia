@@ -80,9 +80,10 @@ function validateRequest(value) {
 }
 
 function validateIndex(value, request) {
-  if (!hasOnlyDataKeys(value, ["taskRef", "attempt", "goal", "evidenceRefs"]) ||
-      value.taskRef !== request.taskRef ||
-      value.attempt !== request.attempt) {
+  if (!hasOnlyDataKeys(value, ["taskRef", "attempt", "goal", "evidenceRefs"])) {
+    throw new ModelEvidenceSnapshotResolverError("EVIDENCE_INDEX_INVALID");
+  }
+  if (value.taskRef !== request.taskRef || value.attempt !== request.attempt) {
     throw new ModelEvidenceSnapshotResolverError("EVIDENCE_INDEX_BINDING_MISMATCH");
   }
   if (!isText(value.goal, 8_192) ||
