@@ -32,7 +32,7 @@ function stableStringify(value) {
 
 const EXPECTED_EVIDENCE_INDEX = [{
   evidenceRef: "evidence:jev-registry",
-  sourceRef: "github:Immortal-Protocol/audit/jev-reveal-registry-run-1718-attempt-2.json",
+  sourceRef: "github:Immortal-Protocol/audit/jev/registry-run-1718-attempt-2.json",
   observedAt: "2026-10-14T18:59:05.000Z",
   contentDigest: sha256(EVIDENCE_CONTENT)
 }];
