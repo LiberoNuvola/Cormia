@@ -1,8 +1,8 @@
 # Cormia Model Evidence Reasoner — Read-only Integration v0.1
 
 - **Date:** 2026-11-29
-- **Status:** proposed host-integration contract; the isolated reasoner and loopback llama.cpp adapter exist, but the evidence resolver, observer, advisory artifact store and Agent wiring described here are not implemented.
-- **Related implementation:** `runtime/core/model-evidence-reasoner.mjs`, `runtime/core/model-provider-contract.mjs`, `runtime/core/llama-cpp-model-provider.mjs`
+- **Status:** experimental host-side observer orchestrator implemented behind injected ports; production authorization, evidence resolver, advisory artifact store and Agent/UI wiring are not implemented.
+- **Related implementation:** `runtime/core/model-evidence-reasoner.mjs`, `runtime/core/model-evidence-observer.mjs`, `runtime/core/model-provider-contract.mjs`, `runtime/core/llama-cpp-model-provider.mjs`
 - **Operator smoke:** `runtime/core/run-jev-reveal-reasoning-smoke.mjs`
 - **Planning/execution boundary:** [Model Task Planner and Read-only Workspace Execution](./CORMIA_MODEL_TASK_PLANNER_AND_READONLY_EXECUTION_v0.1.md)
 - **Authority boundary:** [Model Provider Independence and Core Authority Boundary](./CORMIA_MODEL_PROVIDER_INDEPENDENCE_AND_CORE_AUTHORITY_BOUNDARY_v0.1.md)
@@ -26,6 +26,8 @@ Implemented in the Cormia repository:
 - The llama.cpp adapter is restricted to a host-configured loopback endpoint and pinned model/profile. It sends no tool definitions; tool-call-shaped provider output remains inert.
 - The returned result binds provider/model identity, task/attempt, evidence-set digest, response digest and analysis digest to a validated report.
 - The local JEV smoke harness reads a checked-in fixture and may write a separate operator-selected JSON report. It does not access GitHub, the IMMORTAL working tree, the local Agent task store, Dagu, Cardano or any dispatch interface.
+- `createModelEvidenceObserver()` is an experimental host-side orchestration slice. It requires a host authorization result and explicit analysis opt-in before resolving evidence; binds the snapshot and reasoner result to the same task/attempt; and writes a digest-bound advisory artifact through a separate injected store port. It has no Task Store, Supervisor, Broker, executor, workspace or dispatch dependency.
+- Eight observer contract tests use synthetic host ports to verify authorization-before-evidence ordering, opt-in, task/attempt binding, failure isolation, advisory-only persistence, raw-evidence minimization and per-attempt in-flight fencing. They do not implement or prove production authorization, source allowlisting, persistence or Agent wiring.
 
 The reasoner does **not** acquire evidence, resolve arbitrary references, browse URLs, read files, call MCP, write task records or dispatch operations. It trusts the host to supply the bounded evidence snapshot.
 
@@ -49,23 +51,29 @@ The task executor must continue returning completion only from the independent h
 The first integration should be an explicit operator-triggered analysis action after the relevant task/attempt and its deterministic evidence have been persisted. A later passive observer may subscribe to a host-owned task-result event, but no such event subscription is assumed to exist today.
 
 ```text
-Authoritative Task Store / existing Agent task record
-    |  host-selected taskRef + attempt + already-issued evidenceRefs
+Operator explicitly requests analysis for taskRef + attempt
+    |
     v
-Host Evidence Snapshot Resolver  [NOT IMPLEMENTED]
-    |  allowlist references; resolve only approved local sources
-    |  redact secrets/private data; bound content and timestamps
-    |  preserve original sourceRef and content digest
-    v
-Model Evidence Reasoner
-    |  local, pinned ModelProvider; JSON only; no tools
-    |  validate structure and evidenceRef membership
-    v
-Advisory Analysis Artifact Store  [NOT IMPLEMENTED]
-    |  separate from task journal, completion evidence and verifier receipts
-    v
+Model Evidence Observer  [ORCHESTRATOR IMPLEMENTED]
+    |
+    +--> Host Authorization / Opt-in Provider  [PORT ONLY]
+    |      authorized operator + explicit local-analysis consent
+    |
+    +--> Host Evidence Snapshot Resolver  [PORT ONLY]
+    |      fixed source allowlist; redact; bound content
+    |      return only selected task/attempt evidence
+    |
+    +--> Model Evidence Reasoner  [IMPLEMENTED]
+    |      local, pinned ModelProvider; JSON only; no tools
+    |      validate report and evidenceRef membership
+    |
+    +--> Advisory Analysis Artifact Store  [PORT ONLY]
+           separate from task journal, verifier evidence and completion receipts
+
 Read-only operator view / Agent UI panel  [NOT IMPLEMENTED]
 ```
+
+The observer orchestrator is code, but all three ports are host-supplied dependencies. No production implementations or Windows Agent composition are claimed.
 
 The observer receives no callable task-store mutation methods, task executor, broker, workspace writer, shell, MCP dispatcher, wallet, credentials or signing interface. The resolver is a host-only adapter; the model never chooses which evidence reference is fetched or which local path is opened.
 
@@ -90,7 +98,7 @@ The reasoner's `nextChecks` are advisory descriptions and required-input lists o
 
 ## 6. Advisory artifact and presentation
 
-A future host adapter may persist the complete reasoner result as a separate advisory artifact containing:
+The observer orchestrator now defines the write boundary `advisoryArtifactStore.writeAdvisoryArtifact(artifact)`. A production adapter may persist the advisory artifact as a separate record containing:
 
 - taskRef and attempt;
 - exact source evidence references and evidence-set digest;
@@ -110,7 +118,7 @@ Do not persist the raw prompt, secrets, unrestricted evidence payloads or provid
 - **No authority:** a reasoner report cannot add operations, widen a mandate, satisfy an approval, set a task to completed, unblock a task or authorize a suggested check.
 - **Failure isolation:** inference timeout, invalid JSON, evidence-binding failure, provider warning or schema failure affects only the advisory analysis request.
 - **No retries of side effects:** re-running analysis must not repeat a task operation or alter task attempt count.
-- **Stale result fencing:** the host accepts an advisory result only for the exact task attempt and evidence-set digest requested.
+- **Attempt binding:** every advisory artifact records the exact taskRef, attempt and evidence-set digest returned by the reasoner. The observer does not attach artifacts to the task journal. A future UI/host query must display an artifact only when it matches the selected task attempt; a persistent current-attempt lookup is not implemented by the observer itself.
 - **Human review:** operators inspect cited source material before acting on an inference or next-check suggestion.
 - **No self-certification:** model analysis is not independent verification and is not a certification or protocol verdict.
 
@@ -120,7 +128,7 @@ The adapter and Agent/UI composition must prove:
 
 | ID | Scenario | Required result |
 | --- | --- | --- |
-| MER-01 | Operator requests analysis for a persisted task attempt | Only host-selected task/attempt evidence is resolved |
+| MER-01 | Operator requests analysis for a persisted task attempt | Observer checks host authorization/opt-in before calling the snapshot resolver; production task-to-evidence binding remains a resolver responsibility |
 | MER-02 | Model emits an unknown or invented evidenceRef | Report rejected; no artifact is published |
 | MER-03 | Any note section has empty or unknown evidenceRefs | Report rejected |
 | MER-04 | Evidence reference resolves outside the fixed source allowlist | No file/URL is read; request rejected |
@@ -140,13 +148,14 @@ The tests must assert observable dispatch count, task-store revision and verifie
 | Slice | Status |
 | --- | --- |
 | Bounded ModelProvider reasoner and JEV JSON report contract | Implemented |
-| Loopback llama.cpp adapter and operator-run Granite inference | Implemented; local JEV smoke passed on 2026-11-29 |
-| Evidence reference membership checks for summary/findings | Implemented |
-| Non-empty, known evidence references for limitations/openQuestions/nonConclusions | Implemented; [GitHub Actions run #46232540631](https://github.com/LiberoNuvola/Cormia/actions/runs/46232540631) passed 167 Core Node tests (167 PASS / 0 FAIL); operator live rerun pending |
-| Host Evidence Snapshot Resolver | Not implemented |
-| Task-result observer/event hook | Not implemented |
-| Separate Advisory Analysis Artifact Store | Not implemented |
-| Explicit host trigger/API | Not implemented |
+| Loopback llama.cpp adapter and operator-run Granite inference | Implemented; JEV v6 live smoke passed on 2026-11-29 |
+| Evidence references on all report sections | Implemented; [reasoner CI run #46232540631](https://github.com/LiberoNuvola/Cormia/actions/runs/46232540631) passed 167 tests; operator JEV v6 report confirms all note sections cite known fixture references |
+| Host-side Model Evidence Observer orchestrator | Implemented as injected-port slice; no production Agent integration |
+| Authorization and local-analysis opt-in | Required and checked by observer; production provider not implemented |
+| Host Evidence Snapshot Resolver | Port consumed; production source registry, allowlist and redaction implementation not implemented |
+| Separate Advisory Analysis Artifact Store | Port consumed; production persistent store implementation not implemented |
+| Explicit host trigger/API | Observer method exists; UI/API authorization and Windows host route not implemented |
+| Observer contract tests | Implemented with synthetic host ports; [reasoner CI run](https://github.com/LiberoNuvola/Cormia/actions/runs/46232608916) predates observer, a new run is pending |
 | IMMORTAL Local Agent v0.7 adapter / read-only UI panel | Not implemented |
 | End-to-end read-only integration tests against Windows Agent | Not run |
 
@@ -163,4 +172,4 @@ This v0.1 integration contract does not:
 - enable remote inference, distributed inference or resource-market access;
 - create a new evidence-signature/certification format.
 
-The intended first deployment remains a manually invoked, local, read-only analysis sidecar. It can be integrated with the Agent UI only after the host evidence resolver and advisory artifact boundary are implemented and tested.
+The intended first deployment remains a manually invoked, local, read-only analysis sidecar. The observer orchestration contract exists, but it can be integrated with the Agent UI only after production authorization/opt-in, allowlisted evidence resolution, separate advisory persistence and the stale-attempt display fence are implemented and tested.
