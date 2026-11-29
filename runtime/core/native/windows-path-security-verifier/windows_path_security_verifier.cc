@@ -1,7 +1,7 @@
 #define WIN32_LEAN_AND_MEAN
-#define NOMINMAX
 #include <windows.h>
 #include <aclapi.h>
+#include <sddl.h>
 #include <node_api.h>
 #include <io.h>
 
@@ -161,12 +161,21 @@ bool IsTrustedOwner(PSID sid, PSID currentUser) {
        IsWellKnownSid(sid, WinBuiltinAdministratorsSid));
 }
 
+bool IsSidString(PSID sid, const wchar_t* sidText) {
+  PSID expected = nullptr;
+  if (sid == nullptr || !IsValidSid(sid) ||
+      !ConvertStringSidToSidW(sidText, &expected)) return false;
+  const bool matches = EqualSid(sid, expected) != FALSE;
+  LocalFree(expected);
+  return matches;
+}
+
 bool IsTrustedWriteAce(PSID sid, PSID currentUser) {
   if (IsTrustedOwner(sid, currentUser)) return true;
   if (sid == nullptr || !IsValidSid(sid)) return false;
   // CREATOR OWNER and OWNER RIGHTS apply to the already-validated owner.
   return IsWellKnownSid(sid, WinCreatorOwnerSid) ||
-      IsWellKnownSid(sid, WinOwnerRightsSid);
+      IsSidString(sid, L"S-1-3-4");
 }
 
 bool GetCurrentUserSid(std::vector<BYTE>* storage, PSID* sid) {
