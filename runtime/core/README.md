@@ -18,9 +18,13 @@
 - `project-task-store.mjs` / `.test.mjs` — per-project durable task journal, queue, attempts, checkpoints and explicit restart reconciliation.
 - `project-supervisor.mjs` / `.test.mjs` — local single-instance Supervisor, round-robin scheduling, concurrency caps, task runner boundary and startup recovery.
 - `model-task-planner.mjs` / `.test.mjs` — local-provider Model Task Planner and verifier-gated model-backed executor composition.
+- `model-evidence-reasoner.mjs` / `.test.mjs` — bounded, host-evidence-only advisory analysis; it is separate from task planning, verification, Supervisor state and Broker dispatch.
+- `run-jev-reveal-reasoning-smoke.mjs` — opt-in fixture-driven local Granite reasoning smoke harness; it is not an Agent integration.
 - `multi-project-autonomous-path.integration.test.mjs` — full synthetic task→Supervisor→ModelProvider→Registry/Broker→read-only workspace→evidence-verifier regression test.
 
 The Project Lifecycle component is deliberately separated from `runtime/reference-worker/`. It does not replace, read or write the existing Local Agent Task Store v1 and does not change the IMMORTAL Agent's /resume behavior.
+
+The Model Evidence Reasoner is an isolated advisory component. It is not wired to the Project Supervisor, task store, verifier, Capability Broker or the Windows IMMORTAL Agent. Its proposed read-only observer integration is documented in `docs/architecture/CORMIA_MODEL_EVIDENCE_REASONER_READONLY_INTEGRATION_v0.1.md`.
 
 ## 2. Lifecycle state machine
 
