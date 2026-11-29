@@ -286,7 +286,7 @@ bool Verify(
     const std::wstring& kind,
     int fd) {
   gLastFailureReason = 0;
-  const auto fail = [](int reason) { gLastFailureReason = reason; return fail(1); };
+  const auto fail = [](int reason) { gLastFailureReason = reason; return false; };
   if (kind != L"file" && kind != L"directory") return fail(2);
 
   const std::wstring rootPath = FullPath(rawRoot);
