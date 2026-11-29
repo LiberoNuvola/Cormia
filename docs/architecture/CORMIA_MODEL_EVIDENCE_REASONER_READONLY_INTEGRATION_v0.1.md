@@ -142,7 +142,7 @@ The tests must assert observable dispatch count, task-store revision and verifie
 | Bounded ModelProvider reasoner and JEV JSON report contract | Implemented |
 | Loopback llama.cpp adapter and operator-run Granite inference | Implemented; local JEV smoke passed on 2026-11-29 |
 | Evidence reference membership checks for summary/findings | Implemented |
-| Non-empty, known evidence references for limitations/openQuestions/nonConclusions | Implemented in the current development branch; CI and operator rerun pending |
+| Non-empty, known evidence references for limitations/openQuestions/nonConclusions | Implemented; [GitHub Actions run #46232540631](https://github.com/LiberoNuvola/Cormia/actions/runs/46232540631) passed 167 Core Node tests (167 PASS / 0 FAIL); operator live rerun pending |
 | Host Evidence Snapshot Resolver | Not implemented |
 | Task-result observer/event hook | Not implemented |
 | Separate Advisory Analysis Artifact Store | Not implemented |
