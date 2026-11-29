@@ -69,7 +69,7 @@ async function main() {
     descriptor,
     apiKey: process.env.CORMIA_LOCAL_MODEL_API_KEY,
     enableThinking: process.env.CORMIA_GRANITE_ENABLE_THINKING === "true",
-    timeoutMs: 120_000,
+    timeoutMs: 300_000,
     maxResponseBytes: 2_000_000,
     maxInputCharacters: 190_000,
     maxOutputTokens: 2_048,
@@ -79,7 +79,7 @@ async function main() {
   const reasoner = createModelEvidenceReasoner({
     modelProvider,
     generationProfileRef: GENERATION_PROFILE_REF,
-    deadlineMs: 120_000,
+    deadlineMs: 300_000,
     requireLocalProvider: true
   });
 
