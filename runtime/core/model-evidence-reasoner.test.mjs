@@ -138,6 +138,8 @@ test("sends a reason-purpose request over the host-pinned local provider and ret
   assert.match(request.input[0].text, /legacyBytes 17954, evolutionBytes 17955/);
   assert.match(request.input[0].text, /exactly 5 findings/);
   assert.match(request.input[0].text, /exact \.complete\(\) call that threw the 18051-byte error is not identified/);
+  assert.match(request.input[0].text, /capture-reveal-build-artifacts/);
+  assert.match(request.input[0].text, /1-4 non-empty requiredInputs strings/);
   assert.equal(JSON.parse(request.input[1].text).evidence[0].evidenceRef, EVIDENCE_REF);
   assert.equal(result.providerInstanceRef, model.descriptor.providerInstanceRef);
   assert.equal(result.observedModelId, model.descriptor.observedModelId);
@@ -176,6 +178,32 @@ test("rejects unknown output fields and malformed JSON", async () => {
   await assert.rejects(
     runAnalysis(makeReasoner(makeProvider({ outputContent: "not-json" }).provider)),
     error => error.code === "MODEL_ANALYSIS_JSON_INVALID"
+  );
+});
+
+test("reports the exact next-check field that violates the report contract", async () => {
+  const invalidId = validReport();
+  invalidId.nextChecks[0].checkId = "Capture-Reveal-Build-Artifacts";
+  await assert.rejects(
+    runAnalysis(makeReasoner(makeProvider({ report: invalidId }).provider)),
+    error => error.code === "MODEL_ANALYSIS_CHECK_INVALID" &&
+      error.message === "nextChecks[0]:checkId_format"
+  );
+
+  const invalidRequiredInput = validReport();
+  invalidRequiredInput.nextChecks[0].requiredInputs[0] = "  ";
+  await assert.rejects(
+    runAnalysis(makeReasoner(makeProvider({ report: invalidRequiredInput }).provider)),
+    error => error.code === "MODEL_ANALYSIS_CHECK_INVALID" &&
+      error.message === "nextChecks[0]:requiredInputs_item"
+  );
+
+  const invalidDescription = validReport();
+  invalidDescription.nextChecks[0].description = "";
+  await assert.rejects(
+    runAnalysis(makeReasoner(makeProvider({ report: invalidDescription }).provider)),
+    error => error.code === "MODEL_ANALYSIS_CHECK_INVALID" &&
+      error.message === "nextChecks[0]:description"
   );
 });
 
