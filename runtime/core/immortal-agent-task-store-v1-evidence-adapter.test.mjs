@@ -293,3 +293,31 @@ test("composes with the generic resolver and sanitizes raw sidecar output before
   assert.equal(snapshot.evidence[0].content.includes("[REDACTED]"), true);
   assert.equal(snapshot.evidence[0].sourceRef, IMMORTAL_AGENT_V1_EVIDENCE_SOURCE_REF);
 });
+test("reserves an attempt while the host reader is pending and fences duplicate concurrent reads", async () => {
+  let started;
+  const startedReading = new Promise(resolve => { started = resolve; });
+  let release;
+  const readerGate = new Promise(resolve => { release = resolve; });
+  let readCount = 0;
+  const adapter = createImmortalAgentV1EvidenceAdapter({
+    async readTaskAttemptSnapshot() {
+      readCount++;
+      started();
+      await readerGate;
+      return paired();
+    }
+  });
+  const request = { taskRef: REF, attempt: ATTEMPT };
+  const first = adapter.taskEvidenceIndexProvider.resolveTaskAttemptEvidenceIndex(request);
+  await startedReading;
+
+  await assert.rejects(
+    adapter.taskEvidenceIndexProvider.resolveTaskAttemptEvidenceIndex(request),
+    error => error.code === "ATTEMPT_SNAPSHOT_ALREADY_ACTIVE"
+  );
+  assert.equal(readCount, 1);
+
+  release();
+  await first;
+  assert.equal(readCount, 1);
+});

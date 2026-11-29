@@ -117,16 +117,28 @@ export function createImmortalAgentV1EvidenceAdapter({
   }
 
   const snapshots = new Map();
+  const pendingSnapshots = new Set();
 
   async function resolveTaskAttemptEvidenceIndex(input) {
     const request = validateRequest(input);
-    if (snapshots.has(request.cacheKey)) {
+    if (snapshots.has(request.cacheKey) || pendingSnapshots.has(request.cacheKey)) {
       throw new ImmortalAgentV1EvidenceAdapterError("ATTEMPT_SNAPSHOT_ALREADY_ACTIVE");
     }
-    if (snapshots.size >= MAX_ACTIVE_SNAPSHOTS) {
+    if (snapshots.size + pendingSnapshots.size >= MAX_ACTIVE_SNAPSHOTS) {
       throw new ImmortalAgentV1EvidenceAdapterError("ATTEMPT_SNAPSHOT_CAPACITY");
     }
 
+    // Reserve before awaiting the host reader. This fences duplicate concurrent
+    // requests and counts in-flight reads against the same memory bound.
+    pendingSnapshots.add(request.cacheKey);
+    try {
+      return await buildTaskAttemptEvidenceIndex(request);
+    } finally {
+      pendingSnapshots.delete(request.cacheKey);
+    }
+  }
+
+  async function buildTaskAttemptEvidenceIndex(request) {
     let supplied;
     try {
       supplied = await readTaskAttemptSnapshot(Object.freeze({
