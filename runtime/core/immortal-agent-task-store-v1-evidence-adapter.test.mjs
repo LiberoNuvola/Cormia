@@ -304,7 +304,7 @@ test("reserves an attempt while the host reader is pending and fences duplicate 
       readCount++;
       started();
       await readerGate;
-      return paired();
+      return fixture();
     }
   });
   const request = { taskRef: TASK_REF, attempt: ATTEMPT };
