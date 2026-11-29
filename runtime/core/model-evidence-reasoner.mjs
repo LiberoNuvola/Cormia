@@ -140,7 +140,8 @@ function validateNotes(value, label, evidenceRefs, { max = MAX_NOTES } = {}) {
   }
   return value.map(item => {
     if (!hasOnlyDataKeys(item, ["text", "evidenceRefs"]) || !isText(item.text, 4_000) ||
-        !Array.isArray(item.evidenceRefs) || item.evidenceRefs.length > evidenceRefs.size ||
+        !Array.isArray(item.evidenceRefs) || item.evidenceRefs.length < 1 ||
+        item.evidenceRefs.length > evidenceRefs.size ||
         item.evidenceRefs.some(ref => !evidenceRefs.has(ref)) ||
         new Set(item.evidenceRefs).size !== item.evidenceRefs.length) {
       throw new ModelEvidenceReasonerError("MODEL_ANALYSIS_EVIDENCE_BINDING_INVALID", label);
@@ -314,7 +315,11 @@ export function createModelEvidenceReasoner({
       "Finding 3 (observed): historical order of all three .complete() calls: PrizeValidator publication, B1PrizePool publication, reference-witness hook, then final revealBuilder.",
       "Finding 4 (observed): later revision adds reference-script-publication-plan but no values from historical run; artifact inventory has no reveal-tx-prebuilt.cbor or reveal-tx.cbor.",
       "Finding 5 (unknown): exact .complete() call that threw the 18051-byte error is not identified by the supplied log/source.",
-      "The sole limitation must state devnet only, not Preprod/mainnet, and root cause not established. The sole open question must ask which build/serialization stage produced the oversized transaction. The sole nextCheck must request a new controlled run that preserves diagnostic values and serialized CBOR. A later diagnostic cannot be applied retroactively. The sole nonConclusion must reject GREEN and causal attribution to the one-byte differential.",
+      "The sole limitation must state devnet only, not Preprod/mainnet, and root cause not established; cite evidence:jev-registry.",
+      "The sole open question must ask which build/serialization stage produced the oversized transaction; cite evidence:integration-lab-job-log and evidence:historical-reveal-source-order because they establish the failure and the unresolved call boundary.",
+      "The sole nextCheck must request a new controlled run that preserves diagnostic values and serialized CBOR. A later diagnostic cannot be applied retroactively.",
+      "The sole nonConclusion must reject GREEN and causal attribution to the one-byte differential; cite evidence:jev-registry and evidence:integration-lab-job-log.",
+      "Every item in limitations, openQuestions and nonConclusions MUST contain at least one evidenceRef that exists in the supplied snapshot and supports the statement; empty evidenceRefs arrays are invalid. Do not invent references.",
       "nextChecks MUST be an array containing exactly one object. Do not return an object directly for nextChecks. The object has exactly these three keys; keep checkId lowercase and provide 1-4 non-empty requiredInputs strings. Exact JSON example for the nextChecks value: [{\"checkId\":\"capture-reveal-build-artifacts\",\"description\":\"Run a new controlled attempt and preserve the publication-plan diagnostics and exact serialized Reveal CBOR.\",\"requiredInputs\":[\"complete workflow log\",\"reference-script publication plan values\",\"prebuilt Reveal CBOR\",\"final Reveal CBOR\"]}].",
       "Every finding must use exact supplied evidenceRef values. Unknown may cite the source/log establishing the gap. Never invent a reference.",
       "Use contract " + MODEL_EVIDENCE_ANALYSIS_CONTRACT_VERSION + " with keys contractVersion, summary, findings, limitations, openQuestions, nextChecks, nonConclusions. summary={text,evidenceRefs}; finding={findingId,classification,statement,evidenceRefs,basis}; note={text,evidenceRefs}; nextCheck={checkId,description,requiredInputs}.",
