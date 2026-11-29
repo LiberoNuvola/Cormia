@@ -187,8 +187,11 @@ function validateAnalysis(value, evidenceIndex) {
     };
   });
 
-  if (!Array.isArray(value.nextChecks) || value.nextChecks.length > MAX_NEXT_CHECKS) {
-    throw new ModelEvidenceReasonerError("MODEL_ANALYSIS_SHAPE_INVALID", "nextChecks");
+  if (!Array.isArray(value.nextChecks)) {
+    throw new ModelEvidenceReasonerError("MODEL_ANALYSIS_SHAPE_INVALID", "nextChecks:not_array");
+  }
+  if (value.nextChecks.length > MAX_NEXT_CHECKS) {
+    throw new ModelEvidenceReasonerError("MODEL_ANALYSIS_SHAPE_INVALID", "nextChecks:too_many");
   }
   const checkIds = new Set();
   const nextChecks = value.nextChecks.map((check, index) => {
@@ -312,7 +315,7 @@ export function createModelEvidenceReasoner({
       "Finding 4 (observed): later revision adds reference-script-publication-plan but no values from historical run; artifact inventory has no reveal-tx-prebuilt.cbor or reveal-tx.cbor.",
       "Finding 5 (unknown): exact .complete() call that threw the 18051-byte error is not identified by the supplied log/source.",
       "The sole limitation must state devnet only, not Preprod/mainnet, and root cause not established. The sole open question must ask which build/serialization stage produced the oversized transaction. The sole nextCheck must request a new controlled run that preserves diagnostic values and serialized CBOR. A later diagnostic cannot be applied retroactively. The sole nonConclusion must reject GREEN and causal attribution to the one-byte differential.",
-      "For nextChecks, return exactly one object with exactly these three keys and this exact JSON shape; keep checkId lowercase and provide 1-4 non-empty requiredInputs strings: {\"checkId\":\"capture-reveal-build-artifacts\",\"description\":\"Run a new controlled attempt and preserve the publication-plan diagnostics and exact serialized Reveal CBOR.\",\"requiredInputs\":[\"complete workflow log\",\"reference-script publication plan values\",\"prebuilt Reveal CBOR\",\"final Reveal CBOR\"]}.",
+      "nextChecks MUST be an array containing exactly one object. Do not return an object directly for nextChecks. The object has exactly these three keys; keep checkId lowercase and provide 1-4 non-empty requiredInputs strings. Exact JSON example for the nextChecks value: [{\"checkId\":\"capture-reveal-build-artifacts\",\"description\":\"Run a new controlled attempt and preserve the publication-plan diagnostics and exact serialized Reveal CBOR.\",\"requiredInputs\":[\"complete workflow log\",\"reference-script publication plan values\",\"prebuilt Reveal CBOR\",\"final Reveal CBOR\"]}].",
       "Every finding must use exact supplied evidenceRef values. Unknown may cite the source/log establishing the gap. Never invent a reference.",
       "Use contract " + MODEL_EVIDENCE_ANALYSIS_CONTRACT_VERSION + " with keys contractVersion, summary, findings, limitations, openQuestions, nextChecks, nonConclusions. summary={text,evidenceRefs}; finding={findingId,classification,statement,evidenceRefs,basis}; note={text,evidenceRefs}; nextCheck={checkId,description,requiredInputs}.",
       "Do not claim certification, solvency, approval, protocol GREEN or execution of any new check."
