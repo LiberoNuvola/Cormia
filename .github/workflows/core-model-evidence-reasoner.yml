@@ -11,6 +11,8 @@ on:
       - "runtime/core/model-evidence-observer.test.mjs"
       - "runtime/core/model-evidence-snapshot-resolver.mjs"
       - "runtime/core/model-evidence-snapshot-resolver.test.mjs"
+      - "runtime/core/model-evidence-advisory-artifact-store.mjs"
+      - "runtime/core/model-evidence-advisory-artifact-store.test.mjs"
       - "runtime/core/model-provider-contract.mjs"
       - "runtime/core/model-task-planner.mjs"
       - "runtime/core/llama-cpp-model-provider.mjs"
@@ -60,6 +62,7 @@ jobs:
           node --check runtime/core/model-evidence-reasoner.mjs
           node --check runtime/core/model-evidence-observer.mjs
           node --check runtime/core/model-evidence-snapshot-resolver.mjs
+          node --check runtime/core/model-evidence-advisory-artifact-store.mjs
           node --check runtime/core/run-jev-reveal-reasoning-smoke.mjs
 
       - name: Run all Core Node contract tests

@@ -21,6 +21,7 @@
 - `model-evidence-reasoner.mjs` / `.test.mjs` — bounded, host-evidence-only advisory analysis; it is separate from task planning, verification, Supervisor state and Broker dispatch.
 - `model-evidence-observer.mjs` / `.test.mjs` — operator-triggered, host-port orchestration that requires authorization/opt-in before evidence resolution and writes only to a separate advisory artifact store.
 - `model-evidence-snapshot-resolver.mjs` / `.test.mjs` — fixed-source allowlist, task/attempt-bound evidence reads and mandatory host sanitizer; production index/read/sanitizer providers remain unimplemented.
+- `model-evidence-advisory-artifact-store.mjs` / `.test.mjs` — separate append-only NDJSON journal for strict advisory artifacts, hash chain, exclusive local lock, task/attempt reads and explicit torn-tail repair; host path, retention and Agent UI remain unconfigured.
 - `run-jev-reveal-reasoning-smoke.mjs` — opt-in fixture-driven local Granite reasoning smoke harness; it is not an Agent integration.
 - `multi-project-autonomous-path.integration.test.mjs` — full synthetic task→Supervisor→ModelProvider→Registry/Broker→read-only workspace→evidence-verifier regression test.
 
@@ -642,6 +643,14 @@ The smoke harness uses the checked-in sanitized fixture and contacts only the co
 This is a reusable Core reasoning component and an opt-in live model smoke. It is **not yet wired** into the separate IMMORTAL Local Agent v0.7/v0.8 HTTP service, its `/v1/tasks/read-only-audit` endpoint, its `tasks.json` store, the Control Room button or the Dagu audit workflow. Those existing paths continue to produce the deterministic audit report unless a host integration explicitly invokes this reasoner and stores its output as a separate analysis artifact.
 
 The next integration step is to adapt the existing host runtime so that it passes the completed task's immutable evidence payload to this module and durably stores the returned analysis alongside—but never in place of—the deterministic evidence report. That host adapter must not widen the current MCP allowlist or create a generic model-to-tools execution path.
+### Separate Advisory Analysis Artifact Store
+
+`createModelEvidenceAdvisoryArtifactStore({ journalPath })` is a host-configured local persistence adapter for observer artifacts. It must be given a dedicated absolute path that is separate from task journals and verifier evidence. The adapter accepts only `cormia.model-evidence-advisory-artifact/0.1` records with `status: advisory_only`, a digest-matched evidence index and report references that all belong to that index.
+
+The store writes append-only NDJSON records with contiguous sequence numbers, per-artifact SHA-256 digests and a previous-record hash chain. A local exclusive lock serializes cooperating readers and writers; duplicate artifact references are idempotent only when the exact artifact digest matches. `readForTaskAttempt({ taskRef, attempt })` exposes only that exact task/attempt pair. An incomplete final line blocks reads; only explicit `recover({ repairTornTail: true })` may remove the incomplete suffix, and complete corruption remains a hard failure.
+
+Bounds are 10,000 records, 64 MiB total journal size and 512 KiB per record. The store stops accepting writes when a bound is reached. It does not update or delete artifacts, compact history, encrypt data at rest, define retention/backup policy or expose an Agent HTTP/UI route. The host must configure the path and OS access controls accordingly. A hash chain detects accidental or partial edits; it is not a signature or protection against a privileged host attacker rewriting the entire file.
+
 #### Local Granite execution profile
 
 The opt-in live smoke harness uses a five-minute provider timeout and reasoner deadline (`300000` ms), because complete evidence analysis can take longer than a short chat response on a local 8B model. For bounded final-JSON generation, set `CORMIA_GRANITE_ENABLE_THINKING=false`; thinking is enabled only when this variable is exactly `true`. This is a host execution profile, not a guarantee of model performance. The hosted CI workflow remains deterministic and does not invoke a live model.
