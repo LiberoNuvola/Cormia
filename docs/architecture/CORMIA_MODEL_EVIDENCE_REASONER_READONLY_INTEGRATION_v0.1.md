@@ -1,8 +1,8 @@
 # Cormia Model Evidence Reasoner — Read-only Integration v0.1
 
 - **Date:** 2026-11-29
-- **Status:** experimental host-side observer orchestrator implemented behind injected ports; production authorization, evidence resolver, advisory artifact store and Agent/UI wiring are not implemented.
-- **Related implementation:** `runtime/core/model-evidence-reasoner.mjs`, `runtime/core/model-evidence-observer.mjs`, `runtime/core/model-provider-contract.mjs`, `runtime/core/llama-cpp-model-provider.mjs`
+- **Status:** experimental observer and bounded evidence-resolver orchestration implemented behind injected ports; production authorization, task-evidence index/source adapters, persistent advisory artifact store and Agent/UI wiring are not implemented.
+- **Related implementation:** `runtime/core/model-evidence-reasoner.mjs`, `runtime/core/model-evidence-observer.mjs`, `runtime/core/model-evidence-snapshot-resolver.mjs`, `runtime/core/model-provider-contract.mjs`, `runtime/core/llama-cpp-model-provider.mjs`
 - **Operator smoke:** `runtime/core/run-jev-reveal-reasoning-smoke.mjs`
 - **Planning/execution boundary:** [Model Task Planner and Read-only Workspace Execution](./CORMIA_MODEL_TASK_PLANNER_AND_READONLY_EXECUTION_v0.1.md)
 - **Authority boundary:** [Model Provider Independence and Core Authority Boundary](./CORMIA_MODEL_PROVIDER_INDEPENDENCE_AND_CORE_AUTHORITY_BOUNDARY_v0.1.md)
@@ -27,7 +27,8 @@ Implemented in the Cormia repository:
 - The returned result binds provider/model identity, task/attempt, evidence-set digest, response digest and analysis digest to a validated report.
 - The local JEV smoke harness reads a checked-in fixture and may write a separate operator-selected JSON report. It does not access GitHub, the IMMORTAL working tree, the local Agent task store, Dagu, Cardano or any dispatch interface.
 - `createModelEvidenceObserver()` is an experimental host-side orchestration slice. It requires a host authorization result and explicit analysis opt-in before resolving evidence; binds the snapshot and reasoner result to the same task/attempt; and writes a digest-bound advisory artifact through a separate injected store port. It has no Task Store, Supervisor, Broker, executor, workspace or dispatch dependency.
-- Nine observer contract tests use synthetic host ports to verify authorization-before-evidence ordering, opt-in, task/attempt binding, independent evidence-index/digest recomputation, failure isolation, advisory-only persistence, raw-evidence minimization and per-attempt in-flight fencing. They do not implement or prove production authorization, source allowlisting, persistence or Agent wiring.
+- Nine observer contract tests use synthetic host ports to verify authorization-before-evidence ordering, opt-in, task/attempt binding, independent evidence-index/digest recomputation, failure isolation, advisory-only persistence, raw-evidence minimization and per-attempt in-flight fencing.
+- `createModelEvidenceSnapshotResolver()` validates a trusted task-attempt evidence index, preflights every source against a constructor-fixed allowlist, reads only through the selected host adapter, and requires a positive sanitizer decision for every source payload before it returns bounded content. Its tests use synthetic ports; production task-index, source-reader and source-specific sanitization providers remain unimplemented.
 
 The reasoner does **not** acquire evidence, resolve arbitrary references, browse URLs, read files, call MCP, write task records or dispatch operations. It trusts the host to supply the bounded evidence snapshot.
 
@@ -59,9 +60,9 @@ Model Evidence Observer  [ORCHESTRATOR IMPLEMENTED]
     +--> Host Authorization / Opt-in Provider  [PORT ONLY]
     |      authorized operator + explicit local-analysis consent
     |
-    +--> Host Evidence Snapshot Resolver  [PORT ONLY]
-    |      fixed source allowlist; redact; bound content
-    |      return only selected task/attempt evidence
+    +--> Host Evidence Snapshot Resolver  [ORCHESTRATION IMPLEMENTED]
+    |      trusted attempt index + fixed source allowlist
+    |      host reader ports + mandatory content sanitizer
     |
     +--> Model Evidence Reasoner  [IMPLEMENTED]
     |      local, pinned ModelProvider; JSON only; no tools
@@ -73,7 +74,7 @@ Model Evidence Observer  [ORCHESTRATOR IMPLEMENTED]
 Read-only operator view / Agent UI panel  [NOT IMPLEMENTED]
 ```
 
-The observer orchestrator is code, but all three ports are host-supplied dependencies. No production implementations or Windows Agent composition are claimed.
+The observer and resolver orchestration are code, but their upstream/downstream trust ports remain host-supplied. The task-attempt index provider must derive references from the authoritative persisted task attempt; the source adapters must be fixed read-only readers; and the sanitizer must apply a source-appropriate privacy policy. No production providers or Windows Agent composition are claimed.
 
 The observer receives no callable task-store mutation methods, task executor, broker, workspace writer, shell, MCP dispatcher, wallet, credentials or signing interface. The resolver is a host-only adapter; the model never chooses which evidence reference is fetched or which local path is opened.
 
@@ -84,9 +85,9 @@ The first trigger should be explicit and local. Do not automatically run analysi
 The host resolver must:
 
 1. Accept only evidence references already attached to the selected task/attempt by the trusted host or verifier. It must not accept model-generated URLs, paths or reference names.
-2. Resolve each reference using a fixed source registry/allowlist. Arbitrary URL fetching and arbitrary filesystem reads are out of scope.
+2. Resolve each reference using a fixed source registry/allowlist. The resolver passes only taskRef, attempt and an opaque evidenceRef to the selected adapter; it never accepts or forwards a caller/model path, URL, endpoint or adapter selector. Arbitrary URL fetching and arbitrary filesystem reads are out of scope.
 3. Preserve the source's stable reference, observation timestamp and exact content identity. If content is transformed or redacted, record that as a distinct derived snapshot and do not present it as the original source bytes.
-4. Remove credentials, bearer tokens, private keys, personal data and unrelated project content before inference. If safe redaction cannot be established, reject the source.
+4. Pass source content through a mandatory host-configured sanitizer. It must remove credentials, bearer tokens, private keys, personal data and unrelated project content; it must return safeForModel=true only when its source-specific policy has completed. If safe redaction cannot be established, the resolver rejects the source.
 5. Enforce the existing item-count, per-item and total-snapshot bounds before calling the provider.
 6. Bind the snapshot to taskRef and attempt. The observer independently calculates every content digest, the evidence index and the evidence-set digest, then requires an exact match with the reasoner's result before storing an artifact. A late result for a different attempt or changed snapshot must not be attached to the current attempt.
 
@@ -153,10 +154,11 @@ The tests must assert observable dispatch count, task-store revision and verifie
 | Evidence references on all report sections | Implemented; [reasoner CI run #46232540631](https://github.com/LiberoNuvola/Cormia/actions/runs/46232540631) passed 167 tests; operator JEV v6 report confirms all note sections cite known fixture references |
 | Host-side Model Evidence Observer orchestrator | Implemented as injected-port slice; no production Agent integration |
 | Authorization and local-analysis opt-in | Required and checked by observer; production provider not implemented |
-| Host Evidence Snapshot Resolver | Port consumed; production source registry, allowlist and redaction implementation not implemented |
+| Host Evidence Snapshot Resolver | Generic fixed-allowlist/read/sanitize orchestration implemented behind injected ports; production task-attempt index provider, source readers and source-specific sanitizer policies not implemented |
 | Separate Advisory Analysis Artifact Store | Port consumed; production persistent store implementation not implemented |
 | Explicit host trigger/API | Observer method exists; UI/API authorization and Windows host route not implemented |
-| Observer contract tests | 8 synthetic host-port tests included in [GitHub Actions run #46233387576](https://github.com/LiberoNuvola/Cormia/actions/runs/46233387576); full Core suite 175 PASS / 0 FAIL |
+| Observer contract tests | 9 synthetic host-port tests included in [GitHub Actions run #46233611246](https://github.com/LiberoNuvola/Cormia/actions/runs/46233611246); full Core suite 176 PASS / 0 FAIL |
+| Snapshot resolver contract tests | Synthetic task-index, allowlist, source-binding, sanitization and size-bound tests; CI pending for this new slice |
 | IMMORTAL Local Agent v0.7 adapter / read-only UI panel | Not implemented |
 | End-to-end read-only integration tests against Windows Agent | Not run |
 
@@ -173,4 +175,4 @@ This v0.1 integration contract does not:
 - enable remote inference, distributed inference or resource-market access;
 - create a new evidence-signature/certification format.
 
-The intended first deployment remains a manually invoked, local, read-only analysis sidecar. The observer orchestration contract exists, but it can be integrated with the Agent UI only after production authorization/opt-in, allowlisted evidence resolution, separate advisory persistence and the stale-attempt display fence are implemented and tested.
+The intended first deployment remains a manually invoked, local, read-only analysis sidecar. The observer/resolver orchestration contracts exist, but integration with an Agent UI still requires production authorization/opt-in, a task-attempt index provider, fixed source readers with safe path/reference handling, source-specific sanitization, separate advisory persistence and the stale-attempt display fence.
