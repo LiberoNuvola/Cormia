@@ -140,6 +140,8 @@ test("sends a reason-purpose request over the host-pinned local provider and ret
   assert.match(request.input[0].text, /exact \.complete\(\) call that threw the 18051-byte error is not identified/);
   assert.match(request.input[0].text, /capture-reveal-build-artifacts/);
   assert.match(request.input[0].text, /1-4 non-empty requiredInputs strings/);
+  assert.match(request.input[0].text, /nextChecks MUST be an array containing exactly one object/);
+  assert.match(request.input[0].text, /Exact JSON example for the nextChecks value: \[\{/);
   assert.equal(JSON.parse(request.input[1].text).evidence[0].evidenceRef, EVIDENCE_REF);
   assert.equal(result.providerInstanceRef, model.descriptor.providerInstanceRef);
   assert.equal(result.observedModelId, model.descriptor.observedModelId);
@@ -178,6 +180,28 @@ test("rejects unknown output fields and malformed JSON", async () => {
   await assert.rejects(
     runAnalysis(makeReasoner(makeProvider({ outputContent: "not-json" }).provider)),
     error => error.code === "MODEL_ANALYSIS_JSON_INVALID"
+  );
+});
+
+test("requires nextChecks to be an array and reports array-shape violations", async () => {
+  const objectInsteadOfArray = validReport();
+  objectInsteadOfArray.nextChecks = objectInsteadOfArray.nextChecks[0];
+  await assert.rejects(
+    runAnalysis(makeReasoner(makeProvider({ report: objectInsteadOfArray }).provider)),
+    error => error.code === "MODEL_ANALYSIS_SHAPE_INVALID" &&
+      error.message === "nextChecks:not_array"
+  );
+
+  const tooManyChecks = validReport();
+  tooManyChecks.nextChecks = Array.from({ length: 17 }, (_, index) => ({
+    checkId: `check-${index}`,
+    description: "Valid check description.",
+    requiredInputs: ["source"]
+  }));
+  await assert.rejects(
+    runAnalysis(makeReasoner(makeProvider({ report: tooManyChecks }).provider)),
+    error => error.code === "MODEL_ANALYSIS_SHAPE_INVALID" &&
+      error.message === "nextChecks:too_many"
   );
 });
 
