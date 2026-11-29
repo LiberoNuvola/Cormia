@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, open, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, open, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
@@ -78,11 +78,7 @@ test("Windows verifier rejects an in-root junction that resolves outside the pin
   const outside = path.join(parent, "outside");
   const junction = path.join(root, "junction");
   await mkdir(outside);
-  const command = "mklink /J \"" + junction + "\" \"" + outside + "\"";
-  execFileSync("cmd.exe", ["/d", "/c", command], {
-    windowsHide: true,
-    stdio: "pipe"
-  });
+  await symlink(outside, junction, "junction");
 
   const verify = createWindowsAgentV1PathSecurityVerifier({ agentRoot: root });
   assert.deepEqual(await verify({

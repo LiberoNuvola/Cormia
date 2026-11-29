@@ -73,6 +73,15 @@ std::wstring FullPath(const std::wstring& input) {
   if (count == 0 || count >= buffer.size()) return {};
   std::wstring result(buffer.data(), count);
   std::replace(result.begin(), result.end(), L'/', L'\\');
+
+  // Normalize 8.3 short names (for example RUNNER~1) to the long path spelling
+  // returned by GetFinalPathNameByHandleW, so containment is compared consistently.
+  std::vector<wchar_t> longBuffer(32768, L'\\0');
+  const DWORD longCount = GetLongPathNameW(
+      result.c_str(), longBuffer.data(), static_cast<DWORD>(longBuffer.size()));
+  if (longCount == 0 || longCount >= longBuffer.size()) return {};
+  result.assign(longBuffer.data(), longCount);
+
   while (result.size() > 3 && result.back() == L'\\') result.pop_back();
   return result;
 }
