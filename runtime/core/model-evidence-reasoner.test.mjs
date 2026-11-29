@@ -136,8 +136,8 @@ test("sends a reason-purpose request over the host-pinned local provider and ret
   assert.match(request.input[0].text, /Code added in a later revision was not thereby executed in an earlier run/);
   assert.match(request.input[0].text, /diagnostic cannot be applied retroactively/);
   assert.match(request.input[0].text, /legacyBytes 17954 vs evolutionBytes 17955/);
-  assert.match(request.input[0].text, /at most 7 findings/);
-  assert.match(request.input[0].text, /exact failing \.complete\(\) call as unresolved/);
+  assert.match(request.input[0].text, /exactly 5 findings/);
+  assert.match(request.input[0].text, /exact \.complete\(\) call that threw the 18051-byte error is not identified/);
   assert.equal(JSON.parse(request.input[1].text).evidence[0].evidenceRef, EVIDENCE_REF);
   assert.equal(result.providerInstanceRef, model.descriptor.providerInstanceRef);
   assert.equal(result.observedModelId, model.descriptor.observedModelId);
