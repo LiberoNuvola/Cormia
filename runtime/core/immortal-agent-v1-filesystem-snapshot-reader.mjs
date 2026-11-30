@@ -359,6 +359,16 @@ export async function createImmortalAgentV1FilesystemSnapshotReader({
   }
   if (!rootStat.isDirectory() || rootStat.isSymbolicLink() ||
       (!nativePinnedRootPath && !samePath(rootRealPath, configuredRoot))) {
+    if (process.platform === "win32" && !nativePinnedRootPath) {
+      console.error("Cormia reader root canonicality diagnostic", JSON.stringify({
+        configuredRoot,
+        rootRealPath,
+        normalizedConfiguredRoot: normalizeHostPathForComparison(configuredRoot),
+        normalizedRootRealPath: normalizeHostPathForComparison(rootRealPath),
+        isDirectory: rootStat.isDirectory(),
+        isSymbolicLink: rootStat.isSymbolicLink()
+      }));
+    }
     throw new ImmortalAgentV1FilesystemSnapshotReaderError("AGENT_ROOT_NOT_CANONICAL");
   }
   await requirePathApproval(verifyPathSecurity, rootRealPath, "directory", "pinned");
