@@ -1,7 +1,6 @@
 name: Cormia Core Model Evidence Reasoner
 
 on:
-  workflow_dispatch:
   push:
     branches:
       - work/exp-generalization-crosswalk
