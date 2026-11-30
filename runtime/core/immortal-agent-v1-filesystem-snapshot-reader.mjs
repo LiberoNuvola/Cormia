@@ -112,19 +112,30 @@ async function requirePathApproval(verifier, filePath, kind, phase, handle) {
   }
 }
 
-async function assertSafeDirectory(directoryPath, rootRealPath, verifier, rootIdentity) {
+async function assertSafeDirectory(
+  directoryPath,
+  rootRealPath,
+  verifier,
+  rootIdentity,
+  nativeRootPinned = false
+) {
   await requirePathApproval(verifier, directoryPath, "directory", "before");
   let stat;
   let resolved;
   try {
     stat = await lstat(directoryPath);
-    resolved = await realpath(directoryPath);
+    // The native Win32 verifier resolves and checks every path component via
+    // no-follow handles against its pinned root. Avoid comparing its DOS
+    // handle path with Node realpath's potentially different Win32 spelling.
+    resolved = nativeRootPinned ? directoryPath : await realpath(directoryPath);
   } catch {
     throw new ImmortalAgentV1FilesystemSnapshotReaderError("DIRECTORY_UNAVAILABLE");
   }
   if (!stat.isDirectory() || stat.isSymbolicLink() ||
-      !samePath(resolved, directoryPath) ||
-      (directoryPath !== rootRealPath && !isWithin(rootRealPath, resolved))) {
+      (!nativeRootPinned && (
+        !samePath(resolved, directoryPath) ||
+        (directoryPath !== rootRealPath && !isWithin(rootRealPath, resolved))
+      ))) {
     throw new ImmortalAgentV1FilesystemSnapshotReaderError("UNSAFE_DIRECTORY");
   }
   if (directoryPath === rootRealPath && rootIdentity &&
@@ -327,16 +338,27 @@ export async function createImmortalAgentV1FilesystemSnapshotReader({
   const configuredRoot = path.resolve(agentRoot);
   await requirePathApproval(verifyPathSecurity, configuredRoot, "directory", "configure");
 
+  // The native Windows port exposes the canonical DOS path obtained from the
+  // pinned Win32 directory handle. It is authoritative for path spelling,
+  // reparse-point rejection and containment; Node's realpath may use a
+  // different extended-length/8.3 spelling for the same directory.
+  const nativePinnedRootPath =
+    process.platform === "win32" &&
+    typeof verifyPathSecurity.pinnedRootPath === "string" &&
+    path.isAbsolute(verifyPathSecurity.pinnedRootPath)
+      ? path.resolve(verifyPathSecurity.pinnedRootPath)
+      : null;
+
   let rootStat;
   let rootRealPath;
   try {
-    rootStat = await lstat(configuredRoot);
-    rootRealPath = await realpath(configuredRoot);
+    rootStat = await lstat(nativePinnedRootPath ?? configuredRoot);
+    rootRealPath = nativePinnedRootPath ?? await realpath(configuredRoot);
   } catch {
     throw new ImmortalAgentV1FilesystemSnapshotReaderError("AGENT_ROOT_UNAVAILABLE");
   }
   if (!rootStat.isDirectory() || rootStat.isSymbolicLink() ||
-      !samePath(rootRealPath, configuredRoot)) {
+      (!nativePinnedRootPath && !samePath(rootRealPath, configuredRoot))) {
     throw new ImmortalAgentV1FilesystemSnapshotReaderError("AGENT_ROOT_NOT_CANONICAL");
   }
   await requirePathApproval(verifyPathSecurity, rootRealPath, "directory", "pinned");
@@ -348,9 +370,18 @@ export async function createImmortalAgentV1FilesystemSnapshotReader({
 
   async function readTaskAttemptSnapshot(input) {
     const request = validateRequest(input);
-    await assertSafeDirectory(rootRealPath, rootRealPath, verifyPathSecurity, rootIdentity);
-    await assertSafeDirectory(dataPath, rootRealPath, verifyPathSecurity);
-    await assertSafeDirectory(evidenceDirectory, rootRealPath, verifyPathSecurity);
+    await assertSafeDirectory(
+      rootRealPath, rootRealPath, verifyPathSecurity, rootIdentity,
+      Boolean(nativePinnedRootPath)
+    );
+    await assertSafeDirectory(
+      dataPath, rootRealPath, verifyPathSecurity, undefined,
+      Boolean(nativePinnedRootPath)
+    );
+    await assertSafeDirectory(
+      evidenceDirectory, rootRealPath, verifyPathSecurity, undefined,
+      Boolean(nativePinnedRootPath)
+    );
 
     const sidecarPath = path.join(
       evidenceDirectory,
