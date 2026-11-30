@@ -560,6 +560,26 @@ bool ReadFileBytes(
 
   ScopedHandle fileHandle;
   if (!OpenVerifiedTarget(root, target, L"file", true, currentUser, &fileHandle)) {
+    // Diagnose hard-link aliases with a no-follow metadata handle. This
+    // preserves fail-closed behavior and never reads content from that handle.
+    const std::wstring canonicalTarget = FullPath(target);
+    if (IsLocalDrivePath(canonicalTarget) &&
+        IsWithin(root->canonicalPath, canonicalTarget)) {
+      ScopedHandle metadataHandle = OpenPathComponent(
+          canonicalTarget, READ_CONTROL | FILE_READ_ATTRIBUTES);
+      if (metadataHandle.valid()) {
+        FILE_ATTRIBUTE_TAG_INFO tag{};
+        FILE_STANDARD_INFO standard{};
+        if (GetTagInfo(metadataHandle.get(), &tag) &&
+            (tag.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0 &&
+            (tag.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0 &&
+            GetFileInformationByHandleEx(
+                metadataHandle.get(), FileStandardInfo, &standard, sizeof(standard)) &&
+            standard.NumberOfLinks > 1) {
+          *errorCode = "UNSAFE_EVIDENCE_FILE";
+        }
+      }
+    }
     return false;
   }
 
