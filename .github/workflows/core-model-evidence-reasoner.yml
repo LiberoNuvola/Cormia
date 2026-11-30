@@ -37,6 +37,7 @@ on:
   pull_request:
     branches:
       - main
+      - work/exp-generalization-crosswalk
     paths:
       - "runtime/core/model-evidence-reasoner.mjs"
       - "runtime/core/model-evidence-reasoner.test.mjs"
