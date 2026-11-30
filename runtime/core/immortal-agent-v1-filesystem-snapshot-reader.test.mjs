@@ -71,6 +71,26 @@ function safeVerifier() {
   };
 }
 
+async function createDirectoryLink(target, linkPath) {
+  // Directory junctions are reparse points and do not require the per-user
+  // symbolic-link privilege on Windows.
+  await symlink(target, linkPath, process.platform === "win32" ? "junction" : "dir");
+}
+
+async function createFileSymlinkOrSkip(t, target, linkPath) {
+  try {
+    await symlink(target, linkPath, "file");
+    return true;
+  } catch (error) {
+    if (process.platform === "win32" &&
+        ["EPERM", "EACCES", "ENOTSUP"].includes(error?.code)) {
+      t.skip("File-symlink test requires Windows symbolic-link privilege or Developer Mode.");
+      return false;
+    }
+    throw error;
+  }
+}
+
 test("reads only the pinned Task Store and exact task-attempt sidecar, returning a paired snapshot", async t => {
   const root = await createRoot(t);
   const verifier = safeVerifier();
@@ -144,7 +164,7 @@ test("rejects a symlinked Agent root", async t => {
   const realRoot = path.join(parent, "real");
   const linkRoot = path.join(parent, "linked");
   await mkdir(path.join(realRoot, "data", "evidence"), { recursive: true });
-  await symlink(realRoot, linkRoot, "dir");
+  await createDirectoryLink(realRoot, linkRoot);
   t.after(async () => rm(parent, { recursive: true, force: true }));
   await assert.rejects(
     createImmortalAgentV1FilesystemSnapshotReader({
@@ -160,7 +180,7 @@ test("rejects a symlinked evidence directory and never reads through it", async 
   const outside = await mkdtemp(path.join(os.tmpdir(), "cormia-agent-outside-"));
   const evidencePath = path.join(root, "data", "evidence");
   await rm(evidencePath, { recursive: true });
-  await symlink(outside, evidencePath, "dir");
+  await createDirectoryLink(outside, evidencePath);
   t.after(async () => rm(outside, { recursive: true, force: true }));
 
   const reader = await createImmortalAgentV1FilesystemSnapshotReader({
@@ -179,7 +199,7 @@ test("rejects a symlinked sidecar file and does not follow it", async t => {
   const outside = path.join(root, "outside.json");
   await writeFile(outside, JSON.stringify(sidecar()));
   await rm(sidecarPath);
-  await symlink(outside, sidecarPath, "file");
+  if (!(await createFileSymlinkOrSkip(t, outside, sidecarPath))) return;
   const reader = await createImmortalAgentV1FilesystemSnapshotReader({
     agentRoot: root,
     verifyPathSecurity: async () => ({ safe: true })
