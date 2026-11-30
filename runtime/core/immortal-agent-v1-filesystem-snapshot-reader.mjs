@@ -28,16 +28,29 @@ export class ImmortalAgentV1FilesystemSnapshotReaderError extends Error {
   }
 }
 
+function normalizeHostPathForComparison(value) {
+  let normalized = path.normalize(value);
+  if (process.platform === "win32") {
+    // Node/libuv realpath may return the Win32 extended-length prefix while
+    // the native verifier exposes the equivalent DOS drive path. Compare
+    // these two local-drive spellings consistently; do not rewrite UNC paths.
+    normalized = normalized.replace(/^\\\\\\\\\\?\\\\(?=[a-z]:\\\\)/i, "");
+  }
+  return normalized;
+}
+
 function samePath(left, right) {
-  const a = path.normalize(left);
-  const b = path.normalize(right);
+  const a = normalizeHostPathForComparison(left);
+  const b = normalizeHostPathForComparison(right);
   return process.platform === "win32"
     ? a.toLowerCase() === b.toLowerCase()
     : a === b;
 }
 
 function isWithin(parent, target) {
-  const relative = path.relative(parent, target);
+  const normalizedParent = normalizeHostPathForComparison(parent);
+  const normalizedTarget = normalizeHostPathForComparison(target);
+  const relative = path.relative(normalizedParent, normalizedTarget);
   return relative !== "" &&
     relative !== ".." &&
     !relative.startsWith(".." + path.sep) &&
