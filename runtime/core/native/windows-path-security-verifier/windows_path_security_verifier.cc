@@ -564,15 +564,21 @@ bool ReadFileBytes(
     // preserves fail-closed behavior and never reads content from that handle.
     const std::wstring canonicalTarget = FullPath(target);
     if (IsLocalDrivePath(canonicalTarget) &&
-        IsWithin(root->canonicalPath, canonicalTarget)) {
+        IsWithin(root->canonicalPath, canonicalTarget) &&
+        RootStillPinned(root, currentUser)) {
       ScopedHandle metadataHandle = OpenPathComponent(
           canonicalTarget, READ_CONTROL | FILE_READ_ATTRIBUTES);
       if (metadataHandle.valid()) {
         FILE_ATTRIBUTE_TAG_INFO tag{};
         FILE_STANDARD_INFO standard{};
+        const std::wstring finalPath = HandleFinalPath(metadataHandle.get());
         if (GetTagInfo(metadataHandle.get(), &tag) &&
             (tag.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0 &&
             (tag.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0 &&
+            !finalPath.empty() &&
+            EqualPath(finalPath, canonicalTarget) &&
+            IsWithin(root->canonicalPath, finalPath) &&
+            CheckAcl(metadataHandle.get(), currentUser) &&
             GetFileInformationByHandleEx(
                 metadataHandle.get(), FileStandardInfo, &standard, sizeof(standard)) &&
             standard.NumberOfLinks > 1) {
