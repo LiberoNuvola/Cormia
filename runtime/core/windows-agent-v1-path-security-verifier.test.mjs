@@ -176,3 +176,62 @@ test("Windows verifier rejects file reparse points and UNC roots", {
     /could not be pinned securely/i
   );
 });
+
+
+test("Windows native verifier composes with the bounded Agent snapshot reader on a temporary fixture", {
+  skip: windowsOnly
+}, async t => {
+  const { root } = await makeRoot(t);
+  const taskId = "TASK-20261130010000-c0a1b2c3";
+  const attempt = 1;
+  const observedAt = "2026-11-30T01:00:00.000Z";
+  const taskStore = {
+    version: 1,
+    updatedAt: observedAt,
+    tasks: [{
+      id: taskId,
+      goal: "Verify isolated Windows native reader composition.",
+      status: "completed",
+      attempts: attempt,
+      createdAt: observedAt,
+      updatedAt: observedAt,
+      evidencePath: "data/evidence/" + taskId + "-attempt-" + attempt + ".json"
+    }]
+  };
+  const sidecar = {
+    version: 1,
+    taskId,
+    attempt,
+    updatedAt: observedAt,
+    evidence: [{
+      observedAt,
+      tool: "isolated_windows_preflight",
+      arguments: { fixture: true },
+      isError: false,
+      rawResultText: "synthetic temporary fixture only"
+    }]
+  };
+  await writeFile(
+    path.join(root, "data", "tasks.json"),
+    JSON.stringify(taskStore)
+  );
+  await writeFile(
+    path.join(root, "data", "evidence", taskId + "-attempt-" + attempt + ".json"),
+    JSON.stringify(sidecar)
+  );
+
+  const { createImmortalAgentV1FilesystemSnapshotReader } =
+    await import("./immortal-agent-v1-filesystem-snapshot-reader.mjs");
+  const verifyPathSecurity = createWindowsAgentV1PathSecurityVerifier({ agentRoot: root });
+  const reader = await createImmortalAgentV1FilesystemSnapshotReader({
+    agentRoot: root,
+    verifyPathSecurity
+  });
+  const snapshot = await reader.readTaskAttemptSnapshot({ taskId, attempt });
+
+  assert.equal(snapshot.taskStore.tasks[0].id, taskId);
+  assert.equal(snapshot.attemptEvidence.taskId, taskId);
+  assert.equal(snapshot.attemptEvidence.attempt, attempt);
+  assert.equal(snapshot.attemptEvidence.evidence[0].rawResultText,
+    "synthetic temporary fixture only");
+});
