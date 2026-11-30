@@ -1,6 +1,6 @@
 # Windows Agent v1 native path-security verifier
 
-- Status: implemented as an isolated Cormia host component; Windows CI validation required before any live Agent use
+- Status: implemented as an isolated Cormia host component; Windows CI currently exposes one hard-link error-classification mismatch; live Agent use remains blocked
 - Scope: read-only path, reparse-point, file-identity and ACL verification
 - Integration target: createImmortalAgentV1FilesystemSnapshotReader()
 - Native source: runtime/core/native/windows-path-security-verifier/
@@ -48,7 +48,7 @@ On Windows the verifier exposes an internal bounded `readFile(path, maxBytes)` c
 
 ## Verification boundary and remaining limits
 
-The Windows workflow compiles the native addon and runs tests against temporary directories. It checks ordinary root/file reading, hard-link rejection, junction escape rejection, an Everyone write-grant rejection and outside-root rejection. These are host CI tests, not a test of the user's real Agent directory or its active writer.
+The Windows workflow compiles the native addon and runs tests against temporary directories. Its initial run compiled successfully and passed ordinary root/file reading, junction escape rejection, an Everyone write-grant rejection and outside-root rejection. The hard-link rejection test exposed an error-code classification mismatch; the native path remains fail-closed, and a narrow diagnostic classification fix plus additional ACL/reparse/UNC tests have since been committed but are awaiting a fresh Windows execution. These are host CI tests, not a test of the user's real Agent directory or its active writer.
 
 The filesystem reader still uses repeated complete byte reads rather than a cross-file transactional lock. The native reader narrows path/reparse/ACL and pathname substitution risks by checking and reading through the same native file handle; it does not prove a transactionally consistent snapshot if an authorized Agent writer updates tasks.json and its sidecar during the read. The reader's repeated-byte equality check remains the consistency guard.
 
