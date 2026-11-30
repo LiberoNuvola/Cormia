@@ -4,6 +4,7 @@ import {
   mkdtemp,
   mkdir,
   rm,
+  realpath,
   writeFile,
   symlink,
   link
@@ -58,7 +59,10 @@ async function createRoot(t) {
     JSON.stringify(sidecar())
   );
   t.after(async () => rm(root, { recursive: true, force: true }));
-  return root;
+  // Some Windows runners expose %TEMP% through a path alias/junction.
+  // Pass the canonical fixture path to the reader so the test exercises its
+  // normal configured-root contract rather than the runner's temp alias.
+  return await realpath(root);
 }
 function safeVerifier() {
   const calls = [];
@@ -303,8 +307,9 @@ test("requires an existing exact evidence directory and never creates missing ro
   const root = path.join(parent, "agent");
   await mkdir(root);
   t.after(async () => rm(parent, { recursive: true, force: true }));
+  const canonicalRoot = await realpath(root);
   const reader = await createImmortalAgentV1FilesystemSnapshotReader({
-    agentRoot: root,
+    agentRoot: canonicalRoot,
     verifyPathSecurity: async () => ({ safe: true })
   });
   await assert.rejects(
