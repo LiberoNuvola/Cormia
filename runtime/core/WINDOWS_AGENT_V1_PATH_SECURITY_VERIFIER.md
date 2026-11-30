@@ -11,7 +11,7 @@ The filesystem snapshot reader's verifyPathSecurity port is now backed by a Wind
 
 The native addon opens path components with CreateFileW using FILE_FLAG_OPEN_REPARSE_POINT and read-only metadata/security access. It checks FILE_ATTRIBUTE_REPARSE_POINT through GetFileInformationByHandleEx(FileAttributeTagInfo), rejects reparse points, verifies the expected file/directory type and checks that final handle paths remain under the configured root.
 
-For file reads, it also receives the Node FileHandle.fd, obtains the corresponding Windows handle with _get_osfhandle, and compares FILE_ID_INFO from the Node-opened handle with the handle opened for the exact path. The two handles must identify the same file. The Node handle's reparse metadata and final path are checked directly; it is not enough that a separate path lookup was safe.
+For file reads, the Windows host adapter uses its private bounded readFile capability. The native addon opens the exact target with a no-follow Win32 handle, checks FILE_ATTRIBUTE_TAG_INFO, final path, FILE_ID_INFO, link count and DACL, reads through that same verified handle with ReadFile, then rechecks identity, size and timestamps and reopens the path to ensure it still names the same file. It does not reinterpret Node's FileHandle.fd or cast a CRT descriptor to HANDLE. The bytes returned are from the verified native handle; a separate path-only approval is not the authority for the read.
 
 ## ACL policy
 
