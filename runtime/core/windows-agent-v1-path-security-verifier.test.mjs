@@ -19,9 +19,11 @@ async function applyStrictFixtureAcl(root) {
     throw new Error("Could not resolve the current Windows test-user SID.");
   }
 
+  // The fixture directory is created by the current user and is already
+  // owned by that SID. Avoid /setowner: non-elevated users may lack
+  // WRITE_OWNER even though they own the fixture and can update its DACL.
   const commands = [
     [root, "/inheritance:r"],
-    [root, "/setowner", "*" + currentSid],
     [root, "/grant:r", "*" + currentSid + ":(OI)(CI)F"],
     [root, "/grant:r", "*S-1-5-18:(OI)(CI)F"],
     [root, "/grant:r", "*S-1-5-32-544:(OI)(CI)F"]
@@ -162,13 +164,27 @@ test("Windows verifier rejects file reparse points and UNC roots", {
   const outside = path.join(parent, "outside.json");
   const linkPath = path.join(root, "data", "linked.json");
   await writeFile(outside, "{\"outside\":true}");
-  await symlink(outside, linkPath, "file");
+  let fileSymlinkAvailable = true;
+  try {
+    await symlink(outside, linkPath, "file");
+  } catch (error) {
+    if (["EPERM", "EACCES", "ENOTSUP"].includes(error?.code)) {
+      fileSymlinkAvailable = false;
+      t.diagnostic(
+        "File-symlink reparse-point assertion not run: this Windows account lacks symbolic-link creation privilege."
+      );
+    } else {
+      throw error;
+    }
+  }
 
   const verify = createWindowsAgentV1PathSecurityVerifier({ agentRoot: root });
-  await assert.rejects(
-    verify.readFile(linkPath, 64 * 1024),
-    error => error?.code === "PATH_SECURITY_NOT_CONFIRMED"
-  );
+  if (fileSymlinkAvailable) {
+    await assert.rejects(
+      verify.readFile(linkPath, 64 * 1024),
+      error => error?.code === "PATH_SECURITY_NOT_CONFIRMED"
+    );
+  }
   assert.throws(
     () => createWindowsAgentV1PathSecurityVerifier({
       agentRoot: "\\\\server\\share\\agent"
