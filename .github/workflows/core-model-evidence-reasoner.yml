@@ -135,6 +135,7 @@ jobs:
             Pop-Location
           }
 
-      - name: Run native Windows security contract tests
+      - name: Run native Windows security and bounded snapshot reader tests
         shell: pwsh
-        run: node --test runtime/core/windows-agent-v1-path-security-verifier.test.mjs
+        run: |
+          node --test runtime/core/windows-agent-v1-path-security-verifier.test.mjs runtime/core/immortal-agent-v1-filesystem-snapshot-reader.test.mjs
