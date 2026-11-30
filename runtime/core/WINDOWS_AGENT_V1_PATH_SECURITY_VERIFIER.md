@@ -1,6 +1,6 @@
 # Windows Agent v1 native path-security verifier
 
-- Status: implemented as an isolated Cormia host component; Windows CI currently exposes one hard-link error-classification mismatch; live Agent use remains blocked
+- Status: native Windows component and 8 adversarial Win32 tests passed on GitHub Actions; an additional native-reader composition test and the isolated NitroPC preflight script have been added and await their first CI run; live Agent use remains blocked
 - Scope: read-only path, reparse-point, file-identity and ACL verification
 - Integration target: createImmortalAgentV1FilesystemSnapshotReader()
 - Native source: runtime/core/native/windows-path-security-verifier/
@@ -53,3 +53,16 @@ The Windows workflow compiles the native addon and runs tests against temporary 
 The filesystem reader still uses repeated complete byte reads rather than a cross-file transactional lock. The native reader narrows path/reparse/ACL and pathname substitution risks by checking and reading through the same native file handle; it does not prove a transactionally consistent snapshot if an authorized Agent writer updates tasks.json and its sidecar during the read. The reader's repeated-byte equality check remains the consistency guard.
 
 Do not enable live Agent evidence ingestion until the Windows workflow is green and the exact NitroPC Agent root ACL, owner and path layout have been inspected with this verifier. No real Agent task or sidecar is read by these tests. The Agent, its Task Store, /resume, prompts, MCP allowlist, approvals, execution semantics and Dagu workflows remain untouched.
+
+
+## Isolated NitroPC preflight
+
+Run from the Cormia repository root in PowerShell:
+
+```powershell
+.\scripts\Invoke-CormiaWindowsAgentV1Preflight.ps1
+```
+
+The script requires Windows, Node.js/npm and a working Visual Studio C++ Build Tools installation. It uses an installed `node-gyp` when present, otherwise obtains an ephemeral copy through `npm exec`. It builds the Node-API addon and runs the native verifier tests plus the filesystem snapshot reader tests. The native suite uses only fresh temporary directories; the new integration test composes the native verifier with the reader over synthetic Task Store and sidecar files.
+
+The script intentionally has no parameter for an Agent root. It must not be changed to inspect the real Agent directory as part of this preflight. A successful result prints `CORMIA_WINDOWS_AGENT_V1_PREFLIGHT=PASS`. That result certifies only the local native build and isolated fixtures, not the real Agent directory's ACL, owner, layout or active-writer behavior.
