@@ -122,3 +122,57 @@ test("Windows verifier rejects unsupported phases, forged handles and paths outs
     path: root, kind: "directory", phase: "configure", handle: { fd: 1 }
   }), { safe: false });
 });
+
+
+test("Windows verifier rechecks the pinned root ACL on every native read", {
+  skip: windowsOnly
+}, async t => {
+  const { root } = await makeRoot(t);
+  const verify = createWindowsAgentV1PathSecurityVerifier({ agentRoot: root });
+  execFileSync("icacls.exe", [
+    root, "/grant", "*S-1-1-0:(OI)(CI)M", "/T", "/C"
+  ], { windowsHide: true, stdio: "pipe" });
+
+  await assert.rejects(
+    verify.readFile(path.join(root, "data", "tasks.json"), 64 * 1024),
+    error => error?.code === "PATH_SECURITY_NOT_CONFIRMED"
+  );
+});
+
+test("Windows verifier rejects a file whose DACL becomes writable by Everyone", {
+  skip: windowsOnly
+}, async t => {
+  const { root } = await makeRoot(t);
+  const verify = createWindowsAgentV1PathSecurityVerifier({ agentRoot: root });
+  const tasksPath = path.join(root, "data", "tasks.json");
+  execFileSync("icacls.exe", [
+    tasksPath, "/grant", "*S-1-1-0:M"
+  ], { windowsHide: true, stdio: "pipe" });
+
+  await assert.rejects(
+    verify.readFile(tasksPath, 64 * 1024),
+    error => error?.code === "PATH_SECURITY_NOT_CONFIRMED"
+  );
+});
+
+test("Windows verifier rejects file reparse points and UNC roots", {
+  skip: windowsOnly
+}, async t => {
+  const { parent, root } = await makeRoot(t);
+  const outside = path.join(parent, "outside.json");
+  const linkPath = path.join(root, "data", "linked.json");
+  await writeFile(outside, "{\"outside\":true}");
+  await symlink(outside, linkPath, "file");
+
+  const verify = createWindowsAgentV1PathSecurityVerifier({ agentRoot: root });
+  await assert.rejects(
+    verify.readFile(linkPath, 64 * 1024),
+    error => error?.code === "PATH_SECURITY_NOT_CONFIRMED"
+  );
+  assert.throws(
+    () => createWindowsAgentV1PathSecurityVerifier({
+      agentRoot: "\\\\server\\share\\agent"
+    }),
+    /could not be pinned securely/i
+  );
+});
