@@ -34,7 +34,11 @@ function normalizeHostPathForComparison(value) {
     // Node/libuv realpath may return the Win32 extended-length prefix while
     // the native verifier exposes the equivalent DOS drive path. Compare
     // these two local-drive spellings consistently; do not rewrite UNC paths.
-    normalized = normalized.replace(/^\\\\\\\\\\?\\\\(?=[a-z]:\\\\)/i, "");
+    const extendedPrefix = "\\\\?\\\\";
+    const drivePath = normalized.slice(extendedPrefix.length);
+    if (normalized.startsWith(extendedPrefix) && /^[a-z]:\\\\/i.test(drivePath)) {
+      normalized = drivePath;
+    }
   }
   return normalized;
 }
