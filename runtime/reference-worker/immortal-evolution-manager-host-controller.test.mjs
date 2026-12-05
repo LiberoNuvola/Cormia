@@ -215,7 +215,7 @@ test("rejects stale hashes and a candidate changed after evidence creation", asy
   await assert.rejects(() => evaluateEvolutionRunFromTrustedHost(manager, runId, evidence), /does not match the full current candidate snapshot/);
   const other = await validEvidence(manager);
   manager.state.files["resource-manager.mjs"] += "// changed\n";
-  await assert.rejects(() => evaluateEvolutionRunFromTrustedHost(manager, runId, other), /does not match the current candidate/);
+  await assert.rejects(() => evaluateEvolutionRunFromTrustedHost(manager, runId, other), /does not match the full current candidate snapshot/);
 });
 
 test("rejects receipts bound to another run or source map", async () => {
