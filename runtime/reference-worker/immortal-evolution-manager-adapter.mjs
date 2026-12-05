@@ -37,7 +37,7 @@ const SECRET_PATTERNS = [
 function requireManager(manager) {
   const methods = [
     "list", "readCandidate", "writeCandidate", "patchCandidate",
-    "evaluate", "promotionPacket", "promote"
+    "promotionPacket"
   ];
   if (!manager || methods.some(name => typeof manager[name] !== "function")) {
     throw new TypeError("SelfImprovementManager interface is incomplete.");
@@ -231,41 +231,9 @@ export async function bindEvolutionRun(manager, runId) {
       return manager.patchCandidate(runId, candidatePath, expectedSha256, updated);
     },
 
-    /**
-     * Trusted host entry point only. Never expose this method as a model tool.
-     * It accepts host-produced syntax/Docker evidence and delegates the
-     * integrity/state transition to the existing SelfImprovementManager.
-     */
-    async evaluateFromTrustedHost({ workspaceVerify, workspaceTest, benchmark = null, capabilityEvidence = null } = {}) {
-      const verifyFiles = workspaceVerify?.files;
-      const verifyOk = workspaceVerify?.tool === "workspace_verify" &&
-        workspaceVerify?.ok === true &&
-        Array.isArray(verifyFiles) &&
-        verifyFiles.length === 2 &&
-        verifyFiles.every(item => item?.ok === true &&
-          SOURCE_SET.has(item.path) &&
-          /^[a-f0-9]{64}$/.test(String(item.sha256 ?? "")));
-      const testOk = workspaceTest?.tool === "workspace_test" &&
-        workspaceTest?.ok === true &&
-        workspaceTest?.exitCode === 0 &&
-        workspaceTest?.timedOut !== true &&
-        workspaceTest?.image === "node:22-alpine" &&
-        workspaceTest?.network === "none" &&
-        workspaceTest?.workspaceMount === "candidate-only-read-only";
-
-      if (!verifyOk || !testOk) {
-        throw new Error("Only successful host-produced syntax and candidate-only Docker evidence may be evaluated.");
-      }
-      return manager.evaluate(runId, { workspaceVerify, workspaceTest, benchmark, capabilityEvidence });
-    },
-
     async reviewPacket({ runId: requestedRunId } = {}) {
       requireBoundRun(requestedRunId);
       return manager.promotionPacket(runId);
-    },
-
-    async promote() {
-      throw new Error("Automatic runtime promotion is prohibited; external human review is required.");
     }
   });
 }

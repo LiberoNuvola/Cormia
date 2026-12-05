@@ -38,9 +38,9 @@ The v0.8.0 local agent, Granite/llama.cpp backend, task-store lineage, Resource 
 
 ### Local Evolution Manager adapter
 
-A Cormia-side wrapper is implemented at `runtime/reference-worker/immortal-evolution-manager-adapter.mjs`. It checks the fixed four-entry source map (two implementation modules plus two immutable baseline-test aliases), starts and binds candidate runs to a trusted run ID, and exposes only allowlisted reads, candidate-test creation, SHA-preconditioned patches and a human review packet.
+The candidate-facing adapter at `runtime/reference-worker/immortal-evolution-manager-adapter.mjs` binds runs to a trusted run ID and returns an exact allowlist: bounded reads, candidate-test creation, SHA-preconditioned patches and a human review packet. Its object carries no evaluation or promotion method.
 
-Baseline tests cannot be patched; candidate test creation is limited to `candidate-*.test.mjs`; secret-pattern screening is retained. Evaluation is a trusted-host-only method and accepts only successful syntax evidence for both implementation modules plus successful Docker evidence for the fixed candidate-only, read-only, no-network profile. Automatic promotion remains prohibited.
+Evaluation is isolated in the separate host-only controller `runtime/reference-worker/immortal-evolution-manager-host-controller.mjs`. It rejects duplicate/missing/extra source paths, re-reads candidate hashes, binds syntax and isolated-test receipts to the same run/source-map/candidate digest, and checks the declared runner, job, time window, image digest, network and read-only mount profile. These receipt fields are not signatures: trusted host integration, a pinned image digest and an atomic manager-side candidate-digest check remain required before R1 can be considered closed. R2 remains not integrated because no Agent/Runtime registry is wired; any future tool registry must expose only the candidate allowlist and exclude the host-controller module.
 
 This wrapper does not replace the Agent's explicit `/evolve` entry, create a peer scheduler, or write live runtime files. See [LOCAL_EVOLUTION_MANAGER_ADAPTER.md](../runtime/reference-worker/LOCAL_EVOLUTION_MANAGER_ADAPTER.md).
 

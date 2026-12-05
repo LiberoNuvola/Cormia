@@ -14,7 +14,7 @@ The local IMMORTAL Agent v0.8.0 is a prototype and potential starting point, not
 
 A second slice wraps the current Resource Manager with a trusted fixed-operation map, fail-closed snapshot/acquisition handling, and `finally`-based lease release. It is not yet connected to `agent.mjs` or any network task intake. See [LOCAL_RESOURCE_MANAGER_ADAPTER.md](./LOCAL_RESOURCE_MANAGER_ADAPTER.md).
 
-A third slice wraps the Evolution Manager around one trusted run ID and a fixed source map. It restricts candidate paths, preserves immutable baseline tests, checks hash and anchor preconditions, accepts only host-produced verification evidence and never promotes runtime code. See [LOCAL_EVOLUTION_MANAGER_ADAPTER.md](./LOCAL_EVOLUTION_MANAGER_ADAPTER.md).
+A third slice separates the candidate-facing Evolution Manager adapter from its host-only evaluation controller. The candidate API has an explicit allowlist and no evaluation/promotion methods; the host controller binds syntax and isolated-test receipts to the same current candidate snapshot. Receipt authenticity and atomic manager-side snapshot enforcement remain open host-integration requirements. See [LOCAL_EVOLUTION_MANAGER_ADAPTER.md](./LOCAL_EVOLUTION_MANAGER_ADAPTER.md).
 
 A fourth slice adds a host-scoped Coding Workspace adapter that exposes only list/read/diff/verify through exact trusted-host allowlists; write, patch and test remain outside its surface. Its 10 contract tests passed in GitHub Actions, and the expanded Windows probe successfully exercised root-only `workspace_list`. See [LOCAL_CODING_WORKSPACE_READONLY_ADAPTER.md](./LOCAL_CODING_WORKSPACE_READONLY_ADAPTER.md).
 
