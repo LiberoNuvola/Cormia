@@ -38,9 +38,9 @@ The v0.8.0 local agent, Granite/llama.cpp backend, task-store lineage, Resource 
 
 ### Local Evolution Manager adapter
 
-A Cormia-side wrapper is implemented at `runtime/reference-worker/immortal-evolution-manager-adapter.mjs`. It checks the fixed four-entry source map (two implementation modules plus two immutable baseline-test aliases), starts and binds candidate runs to a trusted run ID, and exposes only allowlisted reads, candidate-test creation, SHA-preconditioned patches and a human review packet.
+The candidate-facing adapter at `runtime/reference-worker/immortal-evolution-manager-adapter.mjs` binds runs to a trusted run ID and returns an exact allowlist: bounded reads, candidate-test creation, SHA-preconditioned patches and a human review packet. Its object carries no evaluation or promotion method.
 
-Baseline tests cannot be patched; candidate test creation is limited to `candidate-*.test.mjs`; secret-pattern screening is retained. Evaluation is a trusted-host-only method and accepts only successful syntax evidence for both implementation modules plus successful Docker evidence for the fixed candidate-only, read-only, no-network profile. Automatic promotion remains prohibited.
+Evaluation is isolated in the host-only controller `runtime/reference-worker/immortal-evolution-manager-host-controller.mjs`. It rejects duplicate/missing/extra paths and binds the evidence to the current candidate digest. It calls only the new manager port `evaluateIfCandidateSnapshot()`; the legacy `evaluate()` path is deliberately rejected. The port must compare the actual candidate digest and transition the run under the same per-run lock used by every candidate mutator. Cormia tests exercise the port contract with a fake manager but do not validate the current local manager's lock implementation. Receipt authenticity, pinned image verification and the real host-manager compare-and-set remain open requirements. R2 remains not integrated because no Agent/Runtime registry is wired; any future tool registry must expose only the candidate allowlist and exclude the host-controller module.
 
 This wrapper does not replace the Agent's explicit `/evolve` entry, create a peer scheduler, or write live runtime files. See [LOCAL_EVOLUTION_MANAGER_ADAPTER.md](../runtime/reference-worker/LOCAL_EVOLUTION_MANAGER_ADAPTER.md).
 
@@ -149,3 +149,22 @@ The current /code + APPROVO behavior remains only for the legacy Agent compatibi
 A pure policy helper now exists at runtime/reference-worker/local-autonomous-project-authority.mjs. One host-verified project mandate can derive a task child authority which is reused across repeated in-scope tool operations. Its contract tests explicitly cover multiple edits/tests under one child authority without per-operation approval callbacks. The 65-test suite in [run #25](https://github.com/LiberoNuvola/Cormia/actions/runs/41484097123) passed.
 
 The prototype is intentionally not wired to the local Agent. Host code must still provide a verified/persisted mandate, secure consent broker, revocation anchor, task-specific worktree, workspace I/O enforcement, credential broker, resource enforcement and autonomous task loop. The synthetic trust wrapper in tests is not a production signature or key store.
+
+## Candidate external agent-commerce adapter — Masumi
+
+[CORMIA-MASUMI-ADAPTER-v0.1.md](CORMIA-MASUMI-ADAPTER-v0.1.md) defines the optional boundary for Masumi registry discovery, Cardano NFT-backed external service identity, and future Masumi-native escrow/payment observation. The M2 slice is implemented as a source-pinned, read-only Registry discovery adapter at `runtime/reference-worker/masumi-registry-readonly-adapter.mjs`. A separate, strictly read-only Payment Service registration-evidence adapter is implemented at `runtime/reference-worker/masumi-payment-registry-readonly-adapter.mjs`; this reads only registration records and does not implement purchase/payment flows.
+
+Masumi remains an external provider. Its registry metadata is untrusted input; its NFT is not a Cormia node identity; its result hash is not an AEP verifier verdict; and its payment/escrow lifecycle does not issue CRC or authorize AEP task acceptance. Local-only operation remains independent of Masumi.
+
+## Masumi M1 source audit
+
+The source-pinned contract review is recorded in [MASUMI-M1-CONTRACT-AUDIT-2026-11-18.md](MASUMI-M1-CONTRACT-AUDIT-2026-11-18.md). M1 remains partial/blocked: official source distinguishes V1 policies from the current V2 policy and defines V2 asset-name/version structure, but V2 minting is permissionless. The authoritative registration-record endpoint is located in the separate Payment Service (`GET /api/v1/registry`, READ permission, `token` header); V2 queries explicitly select `Web3CardanoV2` and `Registered` or use exact `filterAgentIdentifier`. The official Masumi skills source says the managed `payment.masumi.network` service is Mainnet-only and Preprod requires a self-hosted Payment Service; the actual operator deployment, image, credential scope, response fixture, pagination/freshness and exact on-chain asset provenance remain unverified. M2 remains the separate read-only Registry Service discovery adapter. The Payment Service adapter is a read-only registration-record evidence reader, not a purchase/payment integration; payment-information, purchase, wallet and transaction actions remain out of scope.
+
+The M2 read-only candidate is implemented at `runtime/reference-worker/masumi-registry-readonly-adapter.mjs` with a dedicated GitHub Actions workflow. The adapter and local probe syntax checks plus all 16 offline tests passed on code commit `b4777ed82d1b4c74ff6dfb8b4b3a932396aa725c`: [PR run #52](https://github.com/LiberoNuvola/Cormia/actions/runs/44531947039). The suite includes 12 adapter contract tests and 4 probe tests; the latter cover redaction, missing credentials and the explicit public-test target acknowledgement gate.
+
+A separate [operator-run Preprod probe](../scripts/probe-masumi-registry-preprod.mjs) requires a locally supplied read-only token, sends one fixed Registry query with the documented `token` header and emits aggregate counts only. It is not invoked by CI and has not been run because no operator credential is configured.
+
+M2 remains read-only and disabled for live discovery until the deployed Registry auth policy, response and NFT identifier mapping are confirmed.
+
+
+Evolution Manager update (2026-12-05): the host controller now uses the v2 full candidate-tree snapshot and requires the manager's atomic compare-and-set port. Candidate-authored tests are included in the digest. Real Windows Agent integration, authenticated runner receipts, pinned image verification, and the Agent/Runtime registry remain open.
