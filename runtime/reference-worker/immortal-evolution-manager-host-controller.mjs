@@ -148,29 +148,6 @@ function assertReceiptIdentity(receipt, label, runId) {
   assertReceiptWindow(receipt, label);
 }
 
-export function computeEvolutionCandidateDigest(runId, files) {
-  assertRunId(runId);
-  if (!Array.isArray(files) || files.length !== EVOLUTION_SOURCE_FILES.length) {
-    throw new Error("Candidate snapshot must contain exactly the two implementation files.");
-  }
-  const seen = new Set();
-  const normalized = files.map(file => {
-    if (!file || typeof file.path !== "string" || !SOURCE_SET.has(file.path) || seen.has(file.path)) {
-      throw new Error("Candidate snapshot paths must be the exact two implementation files, without duplicates.");
-    }
-    if (!SHA256_PATTERN.test(String(file.sha256 ?? ""))) throw new Error("Candidate snapshot contains an invalid SHA-256 digest.");
-    seen.add(file.path);
-    return { path: file.path, sha256: file.sha256 };
-  }).sort((a, b) => a.path.localeCompare(b.path));
-  if (EVOLUTION_SOURCE_FILES.some(name => !seen.has(name))) throw new Error("Candidate snapshot is missing an implementation file.");
-  return sha256(JSON.stringify({
-    schema: "cormia-evolution-candidate-snapshot-v1",
-    runId,
-    sourceMapDigest: SOURCE_MAP_DIGEST,
-    files: normalized
-  }));
-}
-
 /** Host-only controller. Never register this module or function as a model tool. */
 export async function evaluateEvolutionRunFromTrustedHost(
   manager,
