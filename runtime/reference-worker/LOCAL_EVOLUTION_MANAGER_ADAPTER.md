@@ -38,20 +38,52 @@ The returned object's exact keys are contract-tested. It has no `evaluateFromTru
 
 Evaluation is isolated in `immortal-evolution-manager-host-controller.mjs`. The only intended caller is trusted host orchestration code. It must not be registered as a model tool or exposed through a generic tool-discovery surface.
 
-Before calling the existing `SelfImprovementManager.evaluate`, it fails closed unless:
-- the run is still `candidate_open`;
-- `workspace_verify` contains exactly one successful SHA-256 entry for each of the two implementation modules, with no duplicate, missing or extra path;
-- the controller re-reads both current candidate files and both hashes match the syntax receipt;
-- the syntax receipt and test receipt bind the same run ID, fixed source-map digest and current candidate digest;
-- receipts carry distinct IDs, runner/job identifiers, and bounded UTC start/end times;
-- the test receipt identifies the fixed candidate-only, read-only, no-network profile, records a SHA-256 image digest and binds its read-only mount to the candidate digest;
-- the run remains open immediately before evaluation.
+The controller requires a new host-manager port and has **no fallback** to the legacy `evaluate()` method:
 
-The controller passes a normalized candidate snapshot and its digest into the manager evaluation evidence. This reduces stale/mismatched evidence acceptance at the Cormia adapter boundary.
+```js
+await manager.evaluateIfCandidateSnapshot(runId, {
+  expectedCandidateDigest,
+  candidateSnapshot,
+  evidence: {
+    workspaceVerify,
+    workspaceTest,
+    benchmark,
+    capabilityEvidence,
+    evaluationProfileId
+  }
+});
+
+// Required return shape:
+{
+  runId,
+  candidateDigest, // digest actually checked under the manager lock
+  evaluation      // existing evaluation result
+}
+```
+
+The controller calls this port only after checking:
+- the run is still `candidate_open`;
+- `workspace_verify` contains exactly one successful SHA-256 entry for each implementation module, with no duplicate, missing or extra path;
+- the controller re-reads both candidate files and both hashes match the syntax receipt;
+- both receipts bind the same run ID, fixed source-map digest and candidate digest;
+- receipt IDs are distinct and include runner/job IDs and UTC time windows;
+- the test receipt identifies the candidate-only, read-only, no-network profile, has an image digest and binds the mount to the candidate digest.
+
+**The manager-side port is the atomic boundary.** Its implementation must acquire one exclusive per-run lock, then inside that same critical section:
+1. reload the run state and require `candidate_open`;
+2. re-read the exact candidate implementation files from disk, recompute their SHA-256 values and the canonical candidate digest from the file bytes (not from caller-provided metadata);
+3. compare that digest with `expectedCandidateDigest` and the supplied snapshot;
+4. validate the evidence binding and compute the evaluation;
+5. append the evaluation event and save the state before releasing the lock;
+6. return the run ID, digest actually checked and evaluation result.
+
+Every operation that can create, replace, patch or otherwise mutate candidate files/state — including `writeCandidate` and `patchCandidate` — must acquire the **same per-run lock**. A controller-only lock is insufficient. If more than one manager process can access the same runs directory, the lock must also serialize across processes. The manager must never call the legacy read-then-evaluate sequence outside this critical section.
+
+The host controller verifies the manager's return envelope and refuses a missing or mismatched digest. Contract tests use a fake manager to exercise the port and simulate candidate drift between controller pre-read and the manager compare-and-set. They do not prove that the local manager's lock implementation is correct.
 
 ## Trust limits that remain
 
-The receipt fields are not digital signatures. This adapter cannot establish who produced a JSON receipt, whether the recorded image digest is the host's approved pinned digest, or whether the local manager atomically rechecks the candidate digest while transitioning to evaluation. The host integration must obtain receipts directly from the actual isolated runner, keep the controller host-only, pin/verify the expected image digest in trusted host configuration, and make the manager's evaluation transition compare-and-set against the same immutable candidate snapshot. Until those host-side conditions exist and are tested, R1 is **improved but not fully closed** and the adapter is not production evidence.
+The receipt fields are not digital signatures. This adapter cannot establish who produced a JSON receipt or whether the recorded image digest is the host's approved pinned digest. The historical local manager interface exposed `evaluate()`, not `evaluateIfCandidateSnapshot()`; the new controller therefore rejects that legacy manager until the local source implements the required shared-lock compare-and-set port. The currently available source excerpts are historical and are not a live audit of the present PC files. R1 remains **OPEN** until the port is implemented and tested against the actual manager and runner.
 
 R2 is only partially addressed at the interface boundary: the candidate object no longer carries privileged evaluation/promotion methods, and tests assert its exact keys. A real Agent/Runtime tool registry has not been found or wired; before integration it must register only the candidate allowlist and exclude the host-controller module. No code change here enables a new Agent loop.
 

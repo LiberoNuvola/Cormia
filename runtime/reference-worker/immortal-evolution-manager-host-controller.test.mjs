@@ -22,7 +22,14 @@ const seed = {
 const sha = value => createHash("sha256").update(value, "utf8").digest("hex");
 
 function fakeManager() {
-  const state = { status: "candidate_open", files: { ...seed }, evaluated: [] };
+  const state = {
+    status: "candidate_open",
+    files: { ...seed },
+    evaluated: [],
+    atomicCalls: [],
+    legacyEvaluateCalls: 0,
+    beforeAtomicEvaluate: null
+  };
   return {
     workspaceRoot: "/workspace",
     sourceFiles: { ...sourceFiles },
@@ -34,9 +41,38 @@ function fakeManager() {
       if (content === undefined) throw new Error("missing file");
       return { runId: id, path: file, content, sha256: sha(content), bytes: Buffer.byteLength(content) };
     },
-    async evaluate(id, evidence) {
-      state.evaluated.push({ id, evidence });
-      return { eligibleForHumanReview: true };
+    // Legacy method is deliberately present so tests can prove it is never used.
+    async evaluate() {
+      state.legacyEvaluateCalls += 1;
+      throw new Error("legacy evaluate must not be used");
+    },
+    // Test double for the required host-side compare-and-set transaction.
+    // The production implementation must run this whole check/transition
+    // under the same exclusive per-run lock as every candidate mutator.
+    async evaluateIfCandidateSnapshot(id, { expectedCandidateDigest, candidateSnapshot, evidence }) {
+      assert.equal(id, runId);
+      if (state.beforeAtomicEvaluate) {
+        const hook = state.beforeAtomicEvaluate;
+        state.beforeAtomicEvaluate = null;
+        await hook();
+      }
+      if (state.status !== "candidate_open") {
+        throw new Error("run is no longer candidate_open");
+      }
+      const currentFiles = EVOLUTION_SOURCE_FILES.map(path => {
+        const content = state.files[path];
+        if (content === undefined) throw new Error("missing candidate file: " + path);
+        return { path, sha256: sha(content) };
+      });
+      const actualDigest = computeEvolutionCandidateDigest(id, currentFiles);
+      if (actualDigest !== expectedCandidateDigest ||
+          candidateSnapshot?.candidateDigest !== actualDigest) {
+        throw new Error("Candidate snapshot compare-and-set precondition failed.");
+      }
+      const evaluation = { eligibleForHumanReview: true };
+      state.atomicCalls.push({ id, expectedCandidateDigest, candidateSnapshot, evidence });
+      state.evaluated.push({ id, evidence: { ...evidence, candidateSnapshot } });
+      return { runId: id, candidateDigest: actualDigest, evaluation };
     }
   };
 }
@@ -74,13 +110,42 @@ async function validEvidence(manager) {
   };
 }
 
-test("accepts only receipts bound to the exact current candidate snapshot", async () => {
+test("commits evaluation through the atomic snapshot compare-and-set port", async () => {
   const manager = fakeManager();
   const evidence = await validEvidence(manager);
   const result = await evaluateEvolutionRunFromTrustedHost(manager, runId, evidence);
   assert.equal(result.eligibleForHumanReview, true);
   assert.equal(manager.state.evaluated.length, 1);
+  assert.equal(manager.state.atomicCalls.length, 1);
+  assert.equal(manager.state.atomicCalls[0].expectedCandidateDigest, evidence.workspaceTest.candidateDigest);
   assert.equal(manager.state.evaluated[0].evidence.candidateSnapshot.candidateDigest, evidence.workspaceTest.candidateDigest);
+  assert.equal(manager.state.legacyEvaluateCalls, 0);
+});
+
+test("fails closed when the manager exposes only the legacy evaluate method", async () => {
+  const manager = fakeManager();
+  const evidence = await validEvidence(manager);
+  manager.evaluateIfCandidateSnapshot = undefined;
+  await assert.rejects(
+    () => evaluateEvolutionRunFromTrustedHost(manager, runId, evidence),
+    /requires manager.evaluateIfCandidateSnapshot/
+  );
+  assert.equal(manager.state.legacyEvaluateCalls, 0);
+});
+
+test("the manager compare-and-set rejects a candidate drift after controller pre-read", async () => {
+  const manager = fakeManager();
+  const evidence = await validEvidence(manager);
+  manager.state.beforeAtomicEvaluate = async () => {
+    manager.state.files["resource-manager.mjs"] += "// concurrent candidate drift\\n";
+  };
+  await assert.rejects(
+    () => evaluateEvolutionRunFromTrustedHost(manager, runId, evidence),
+    /compare-and-set precondition failed/
+  );
+  assert.equal(manager.state.evaluated.length, 0);
+  assert.equal(manager.state.atomicCalls.length, 0);
+  assert.equal(manager.state.legacyEvaluateCalls, 0);
 });
 
 test("rejects duplicate paths even when file count is two", async () => {

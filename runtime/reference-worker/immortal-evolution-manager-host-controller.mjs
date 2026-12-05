@@ -57,8 +57,10 @@ function assertFixedSourceMap(manager) {
 
 function requireHostManager(manager) {
   assertFixedSourceMap(manager);
-  for (const name of ["list", "readCandidate", "evaluate"]) {
-    if (typeof manager[name] !== "function") throw new TypeError("Evolution host controller requires manager." + name + "().");
+  for (const name of ["list", "readCandidate", "evaluateIfCandidateSnapshot"]) {
+    if (typeof manager[name] !== "function") {
+      throw new TypeError("Evolution host controller requires manager." + name + "(); legacy evaluate() is not accepted.");
+    }
   }
 }
 
@@ -186,9 +188,27 @@ export async function evaluateEvolutionRunFromTrustedHost(
     candidateDigest,
     files: snapshotFiles
   };
-  return manager.evaluate(runId, {
-    workspaceVerify, workspaceTest, benchmark, capabilityEvidence,
+  // This is the only permitted evaluation path. The manager must compare the
+  // expected digest and transition the run while holding the same exclusive
+  // per-run lock used by writeCandidate/patchCandidate. Never fall back to
+  // the legacy read-then-evaluate sequence.
+  const committed = await manager.evaluateIfCandidateSnapshot(runId, {
+    expectedCandidateDigest: candidateDigest,
     candidateSnapshot,
-    evaluationProfileId: EVOLUTION_EVALUATION_PROFILE.id
+    evidence: {
+      workspaceVerify,
+      workspaceTest,
+      benchmark,
+      capabilityEvidence,
+      evaluationProfileId: EVOLUTION_EVALUATION_PROFILE.id
+    }
   });
+
+  if (!committed || committed.runId !== runId ||
+      committed.candidateDigest !== candidateDigest ||
+      !committed.evaluation || typeof committed.evaluation !== "object") {
+    throw new Error("Host manager did not confirm an atomic evaluation for the exact candidate snapshot.");
+  }
+
+  return committed.evaluation;
 }
