@@ -94,3 +94,20 @@ Candidate eligibility is not production approval, code safety proof or authority
 ## Verification scope
 
 The GitHub Actions compatibility workflow runs syntax checks and both Node-native adapter suites. These are isolated contract tests using fake managers and synthetic receipts. They do not run the local Windows Agent, Granite, Docker, the user's actual Evolution Manager, or an actual candidate lifecycle. The aggregate local probe continues to inspect existing journals and read a bounded candidate excerpt only; it does not evaluate or promote.
+
+
+## Full candidate-tree snapshot v2 — 5 December 2026
+
+The host controller requires `manager.readCandidateSnapshot(runId)`. Its result contains:
+- `schema: cormia-evolution-candidate-snapshot-v2`;
+- `runId` and the fixed `sourceMapDigest`;
+- `candidateDigest`, calculated over the complete candidate file set;
+- `files`, with one `{path, bytes, sha256}` entry for every file currently in the candidate tree.
+
+The complete tree includes both implementation modules, the duplicated baseline test entries created by the source map, and any candidate-authored test files. The `workspace_verify` receipt still lists exactly the two implementation modules, while its `candidateDigest` and the `workspace_test.mountDigest` bind the full candidate tree. This prevents a test-only edit after the isolated test run from reusing an older passing receipt.
+
+The local `SelfImprovementManager` source supplied for this change implements the v2 snapshot contract. Its compare-and-set operation re-reads all candidate files and recomputes the digest under the same per-run lock as writes and patches. The Cormia controller and fake-manager contract tests have been aligned to v2.
+
+Verification performed in the isolated Node.js verification environment: 57/57 local Evolution Manager tests passed, including a separate Node process writing to the same run and a patch/evaluation race; 14/14 Cormia host-controller contract tests passed. A synthetic bridge check exercised the Cormia host controller against the modified manager source and matched the source-map/full-tree digests. These are not a native Windows execution of the user's installed Agent or Docker runner, and they do not authenticate real runner receipts or pin verification.
+
+R1 remains open until the modified manager files are installed and tested on the Windows host with the actual runner and receipt producer. R2 remains not integrated until the real Agent/Runtime registry is tested with the explicit candidate allowlist and the host controller excluded.

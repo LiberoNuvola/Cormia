@@ -165,3 +165,6 @@ The M2 read-only candidate is implemented at `runtime/reference-worker/masumi-re
 A separate [operator-run Preprod probe](../scripts/probe-masumi-registry-preprod.mjs) requires a locally supplied read-only token, sends one fixed Registry query with the documented `token` header and emits aggregate counts only. It is not invoked by CI and has not been run because no operator credential is configured.
 
 M2 remains read-only and disabled for live discovery until the deployed Registry auth policy, response and NFT identifier mapping are confirmed.
+
+
+Evolution Manager update (2026-12-05): the host controller now uses the v2 full candidate-tree snapshot and requires the manager's atomic compare-and-set port. Candidate-authored tests are included in the digest. Real Windows Agent integration, authenticated runner receipts, pinned image verification, and the Agent/Runtime registry remain open.

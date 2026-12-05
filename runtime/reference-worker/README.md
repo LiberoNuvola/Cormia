@@ -168,3 +168,6 @@ The API's `Registered` filter maps to `RegistrationConfirmed` and `UpdateConfirm
 
 The dedicated Masumi workflow now includes both Registry Service and Payment Service adapter/probe suites. [Run #44682904809](https://github.com/LiberoNuvola/Cormia/actions/runs/44682904809) passed **35/35 tests** on code commit `a00ff5026b7d2d27723176b980d71bc7cd76dd26` (15 Payment Service adapter, 4 Payment Service probe, 12 Registry discovery adapter and 4 Registry probe tests). CI uses only synthetic responses and never contacts either live service. No Payment Service URL, credential, or live Preprod response is configured in this repository.
 
+
+
+Evolution Manager now requires the atomic full candidate-tree snapshot v2 port; real host integration and receipt authentication remain open.

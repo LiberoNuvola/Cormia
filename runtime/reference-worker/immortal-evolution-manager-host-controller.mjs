@@ -5,6 +5,7 @@ import { EVOLUTION_SOURCE_FILES } from "./immortal-evolution-manager-adapter.mjs
 const RUN_ID_PATTERN = /^EVOL-[0-9]{14}-[0-9a-f]{8}$/;
 const SHA256_PATTERN = /^[a-f0-9]{64}$/;
 const IMAGE_DIGEST_PATTERN = /^sha256:[a-f0-9]{64}$/;
+const SNAPSHOT_SCHEMA = "cormia-evolution-candidate-snapshot-v2";
 const SOURCE_SET = new Set(EVOLUTION_SOURCE_FILES);
 const SOURCE_MAP_SPEC = Object.freeze([
   ["evolution-manager.mjs", "implementation"],
@@ -57,11 +58,66 @@ function assertFixedSourceMap(manager) {
 
 function requireHostManager(manager) {
   assertFixedSourceMap(manager);
-  for (const name of ["list", "readCandidate", "evaluateIfCandidateSnapshot"]) {
+  for (const name of ["list", "readCandidateSnapshot", "evaluateIfCandidateSnapshot"]) {
     if (typeof manager[name] !== "function") {
       throw new TypeError("Evolution host controller requires manager." + name + "(); legacy evaluate() is not accepted.");
     }
   }
+}
+
+function normalizeSnapshotFiles(files) {
+  if (!Array.isArray(files) || files.length < EVOLUTION_SOURCE_FILES.length) {
+    throw new Error("Candidate snapshot must contain every candidate file and both implementation modules.");
+  }
+  const seen = new Set();
+  const normalized = files.map(file => {
+    if (!file || typeof file.path !== "string" || !file.path ||
+        file.path.includes("\\") || path.posix.isAbsolute(file.path) ||
+        file.path.split("/").some(part => !part || part === "." || part === "..") ||
+        seen.has(file.path) || !Number.isInteger(file.bytes) || file.bytes < 0 ||
+        !SHA256_PATTERN.test(String(file.sha256 ?? ""))) {
+      throw new Error("Candidate snapshot contains an invalid, duplicate or unsafe file entry.");
+    }
+    seen.add(file.path);
+    return { path: file.path, bytes: file.bytes, sha256: file.sha256 };
+  }).sort((a, b) => a.path.localeCompare(b.path));
+  if (EVOLUTION_SOURCE_FILES.some(name => !seen.has(name))) {
+    throw new Error("Candidate snapshot is missing an implementation module.");
+  }
+  return normalized;
+}
+
+export function computeEvolutionCandidateDigest(runId, sourceMapDigest, files) {
+  assertRunId(runId);
+  if (!SHA256_PATTERN.test(String(sourceMapDigest ?? ""))) {
+    throw new Error("Candidate snapshot source-map digest is invalid.");
+  }
+  const normalized = normalizeSnapshotFiles(files);
+  return sha256(JSON.stringify({
+    schema: SNAPSHOT_SCHEMA,
+    runId,
+    sourceMapDigest,
+    files: normalized
+  }));
+}
+
+function assertHostSnapshot(snapshot, runId) {
+  if (!snapshot || typeof snapshot !== "object" || snapshot.schema !== SNAPSHOT_SCHEMA ||
+      snapshot.runId !== runId || snapshot.sourceMapDigest !== SOURCE_MAP_DIGEST) {
+    throw new Error("Host manager returned a snapshot with the wrong schema, run or source map.");
+  }
+  const files = normalizeSnapshotFiles(snapshot.files);
+  const digest = computeEvolutionCandidateDigest(runId, SOURCE_MAP_DIGEST, files);
+  if (snapshot.candidateDigest !== digest) {
+    throw new Error("Host manager returned a candidate digest inconsistent with its full file manifest.");
+  }
+  return {
+    schema: SNAPSHOT_SCHEMA,
+    runId,
+    sourceMapDigest: SOURCE_MAP_DIGEST,
+    candidateDigest: digest,
+    files
+  };
 }
 
 function assertReceiptWindow(receipt, label) {
@@ -132,6 +188,12 @@ export async function evaluateEvolutionRunFromTrustedHost(
     throw new Error("Syntax and test evidence must use distinct receipt IDs.");
   }
 
+  // Read the complete candidate tree through a host-only manager API. The
+  // digest includes baseline files and candidate-authored tests as well as
+  // implementation files, because the isolated runner mounts that whole tree.
+  const candidateSnapshot = assertHostSnapshot(await manager.readCandidateSnapshot(runId), runId);
+  const snapshotByPath = new Map(candidateSnapshot.files.map(item => [item.path, item]));
+
   const verifyFiles = workspaceVerify.files;
   if (!Array.isArray(verifyFiles) || verifyFiles.length !== EVOLUTION_SOURCE_FILES.length) {
     throw new Error("workspace_verify must contain exactly the two implementation files.");
@@ -144,27 +206,20 @@ export async function evaluateEvolutionRunFromTrustedHost(
     if (item.ok !== true || !SHA256_PATTERN.test(String(item.sha256 ?? ""))) {
       throw new Error("workspace_verify contains an unsuccessful file or invalid SHA-256 digest.");
     }
+    const snapshotFile = snapshotByPath.get(item.path);
+    if (!snapshotFile || snapshotFile.sha256 !== item.sha256) {
+      throw new Error("workspace_verify SHA does not match the full current candidate snapshot: " + item.path);
+    }
     seenPaths.add(item.path);
   }
-
-  const snapshotFiles = [];
-  for (const sourcePath of EVOLUTION_SOURCE_FILES) {
-    const evidenceFile = verifyFiles.find(item => item.path === sourcePath);
-    if (!evidenceFile) throw new Error("workspace_verify is missing " + sourcePath + ".");
-    const current = await manager.readCandidate(runId, sourcePath);
-    if (!current || (current.runId !== undefined && current.runId !== runId) ||
-        (current.path !== undefined && current.path !== sourcePath) ||
-        !SHA256_PATTERN.test(String(current.sha256 ?? "")) || current.sha256 !== evidenceFile.sha256) {
-      throw new Error("workspace_verify SHA does not match the current candidate snapshot: " + sourcePath);
-    }
-    snapshotFiles.push({ path: sourcePath, sha256: current.sha256 });
+  if (EVOLUTION_SOURCE_FILES.some(name => !seenPaths.has(name))) {
+    throw new Error("workspace_verify is missing an implementation file.");
   }
 
-  const candidateDigest = computeEvolutionCandidateDigest(runId, snapshotFiles);
-  if (workspaceVerify.candidateDigest !== candidateDigest ||
-      workspaceTest.candidateDigest !== candidateDigest ||
+  if (workspaceVerify.candidateDigest !== candidateSnapshot.candidateDigest ||
+      workspaceTest.candidateDigest !== candidateSnapshot.candidateDigest ||
       workspaceTest.sourceMapDigest !== SOURCE_MAP_DIGEST) {
-    throw new Error("Syntax and test receipts are not bound to the same current candidate snapshot.");
+    throw new Error("Syntax and test receipts are not bound to the same full candidate tree.");
   }
 
   if (workspaceTest.testProfileId !== EVOLUTION_EVALUATION_PROFILE.testProfileId ||
@@ -172,7 +227,7 @@ export async function evaluateEvolutionRunFromTrustedHost(
       !IMAGE_DIGEST_PATTERN.test(String(workspaceTest.imageDigest ?? "")) ||
       workspaceTest.network !== EVOLUTION_EVALUATION_PROFILE.network ||
       workspaceTest.workspaceMount !== EVOLUTION_EVALUATION_PROFILE.workspaceMount ||
-      workspaceTest.readOnly !== true || workspaceTest.mountDigest !== candidateDigest ||
+      workspaceTest.readOnly !== true || workspaceTest.mountDigest !== candidateSnapshot.candidateDigest ||
       workspaceTest.exitCode !== 0 || workspaceTest.timedOut !== false) {
     throw new Error("workspace_test receipt does not match the fixed candidate-only, read-only, no-network profile.");
   }
@@ -181,19 +236,12 @@ export async function evaluateEvolutionRunFromTrustedHost(
   if (!stillOpen || stillOpen.status !== "candidate_open") {
     throw new Error("Evolution run changed state before evaluation; refusing stale evidence.");
   }
-  const candidateSnapshot = {
-    schema: "cormia-evolution-candidate-snapshot-v1",
-    runId,
-    sourceMapDigest: SOURCE_MAP_DIGEST,
-    candidateDigest,
-    files: snapshotFiles
-  };
   // This is the only permitted evaluation path. The manager must compare the
   // expected digest and transition the run while holding the same exclusive
   // per-run lock used by writeCandidate/patchCandidate. Never fall back to
   // the legacy read-then-evaluate sequence.
   const committed = await manager.evaluateIfCandidateSnapshot(runId, {
-    expectedCandidateDigest: candidateDigest,
+    expectedCandidateDigest: candidateSnapshot.candidateDigest,
     candidateSnapshot,
     evidence: {
       workspaceVerify,
@@ -205,7 +253,7 @@ export async function evaluateEvolutionRunFromTrustedHost(
   });
 
   if (!committed || committed.runId !== runId ||
-      committed.candidateDigest !== candidateDigest ||
+      committed.candidateDigest !== candidateSnapshot.candidateDigest ||
       !committed.evaluation || typeof committed.evaluation !== "object") {
     throw new Error("Host manager did not confirm an atomic evaluation for the exact candidate snapshot.");
   }

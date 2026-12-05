@@ -17,7 +17,10 @@ const sourceFiles = {
 };
 const seed = {
   "resource-manager.mjs": "export const a = 1;\n",
-  "evolution-manager.mjs": "export const b = 2;\n"
+  "evolution-manager.mjs": "export const b = 2;\n",
+  "resource-manager.test.mjs": "export const resourceBaseline = true;\n",
+  "evolution-manager.test.mjs": "export const evolutionBaseline = true;\n",
+  "candidate-evolution.test.mjs": "export const candidateTestVersion = 1;\n"
 };
 const sha = value => createHash("sha256").update(value, "utf8").digest("hex");
 
@@ -41,6 +44,25 @@ function fakeManager() {
       if (content === undefined) throw new Error("missing file");
       return { runId: id, path: file, content, sha256: sha(content), bytes: Buffer.byteLength(content) };
     },
+    async readCandidateSnapshot(id) {
+      assert.equal(id, runId);
+      const files = Object.entries(state.files).map(([path, content]) => ({
+        path,
+        bytes: Buffer.byteLength(content),
+        sha256: sha(content)
+      })).sort((a, b) => a.path.localeCompare(b.path));
+      return {
+        schema: "cormia-evolution-candidate-snapshot-v2",
+        runId: id,
+        sourceMapDigest: EVOLUTION_EVALUATION_PROFILE.sourceMapDigest,
+        candidateDigest: computeEvolutionCandidateDigest(
+          id,
+          EVOLUTION_EVALUATION_PROFILE.sourceMapDigest,
+          files
+        ),
+        files
+      };
+    },
     // Legacy method is deliberately present so tests can prove it is never used.
     async evaluate() {
       state.legacyEvaluateCalls += 1;
@@ -59,14 +81,19 @@ function fakeManager() {
       if (state.status !== "candidate_open") {
         throw new Error("run is no longer candidate_open");
       }
-      const currentFiles = EVOLUTION_SOURCE_FILES.map(path => {
-        const content = state.files[path];
-        if (content === undefined) throw new Error("missing candidate file: " + path);
-        return { path, sha256: sha(content) };
-      });
-      const actualDigest = computeEvolutionCandidateDigest(id, currentFiles);
+      const actualFiles = Object.entries(state.files).map(([path, content]) => ({
+        path,
+        bytes: Buffer.byteLength(content),
+        sha256: sha(content)
+      })).sort((a, b) => a.path.localeCompare(b.path));
+      const actualDigest = computeEvolutionCandidateDigest(
+        id,
+        EVOLUTION_EVALUATION_PROFILE.sourceMapDigest,
+        actualFiles
+      );
       if (actualDigest !== expectedCandidateDigest ||
-          candidateSnapshot?.candidateDigest !== actualDigest) {
+          candidateSnapshot?.candidateDigest !== actualDigest ||
+          JSON.stringify(candidateSnapshot?.files) !== JSON.stringify(actualFiles)) {
         throw new Error("Candidate snapshot compare-and-set precondition failed.");
       }
       const evaluation = { eligibleForHumanReview: true };
@@ -78,16 +105,17 @@ function fakeManager() {
 }
 
 async function validEvidence(manager) {
+  const snapshot = await manager.readCandidateSnapshot(runId);
   const files = [];
   for (const path of EVOLUTION_SOURCE_FILES) {
-    const current = await manager.readCandidate(runId, path);
-    files.push({ path, ok: true, sha256: current.sha256 });
+    const item = snapshot.files.find(candidate => candidate.path === path);
+    assert.ok(item, "missing implementation path " + path);
+    files.push({ path, ok: true, sha256: item.sha256 });
   }
-  const candidateDigest = computeEvolutionCandidateDigest(runId, files);
   const common = {
     runId,
     sourceMapDigest: EVOLUTION_EVALUATION_PROFILE.sourceMapDigest,
-    candidateDigest,
+    candidateDigest: snapshot.candidateDigest,
     runnerId: "cormia-host-runner-01",
     jobId: "evolution-job-20261205-001",
     startedAt: "2026-12-05T07:00:00.000Z",
@@ -103,7 +131,7 @@ async function validEvidence(manager) {
       network: EVOLUTION_EVALUATION_PROFILE.network,
       workspaceMount: EVOLUTION_EVALUATION_PROFILE.workspaceMount,
       readOnly: true,
-      mountDigest: candidateDigest,
+      mountDigest: snapshot.candidateDigest,
       exitCode: 0,
       timedOut: false
     }
@@ -125,10 +153,10 @@ test("commits evaluation through the atomic snapshot compare-and-set port", asyn
 test("fails closed when the manager exposes only the legacy evaluate method", async () => {
   const manager = fakeManager();
   const evidence = await validEvidence(manager);
-  manager.evaluateIfCandidateSnapshot = undefined;
+  manager.readCandidateSnapshot = undefined;
   await assert.rejects(
     () => evaluateEvolutionRunFromTrustedHost(manager, runId, evidence),
-    /requires manager.evaluateIfCandidateSnapshot/
+    /requires manager.readCandidateSnapshot/
   );
   assert.equal(manager.state.legacyEvaluateCalls, 0);
 });
@@ -146,6 +174,21 @@ test("the manager compare-and-set rejects a candidate drift after controller pre
   assert.equal(manager.state.evaluated.length, 0);
   assert.equal(manager.state.atomicCalls.length, 0);
   assert.equal(manager.state.legacyEvaluateCalls, 0);
+});
+
+
+test("candidate test-only drift after controller pre-read is also rejected", async () => {
+  const manager = fakeManager();
+  const evidence = await validEvidence(manager);
+  manager.state.beforeAtomicEvaluate = async () => {
+    manager.state.files["candidate-evolution.test.mjs"] += "// test changed after Docker run\\n";
+  };
+  await assert.rejects(
+    () => evaluateEvolutionRunFromTrustedHost(manager, runId, evidence),
+    /compare-and-set precondition failed/
+  );
+  assert.equal(manager.state.evaluated.length, 0);
+  assert.equal(manager.state.atomicCalls.length, 0);
 });
 
 test("rejects duplicate paths even when file count is two", async () => {
@@ -169,7 +212,7 @@ test("rejects stale hashes and a candidate changed after evidence creation", asy
   const manager = fakeManager();
   const evidence = await validEvidence(manager);
   evidence.workspaceVerify.files[0].sha256 = "a".repeat(64);
-  await assert.rejects(() => evaluateEvolutionRunFromTrustedHost(manager, runId, evidence), /does not match the current candidate/);
+  await assert.rejects(() => evaluateEvolutionRunFromTrustedHost(manager, runId, evidence), /does not match the full current candidate snapshot/);
   const other = await validEvidence(manager);
   manager.state.files["resource-manager.mjs"] += "// changed\n";
   await assert.rejects(() => evaluateEvolutionRunFromTrustedHost(manager, runId, other), /does not match the current candidate/);
@@ -189,7 +232,7 @@ test("rejects mismatched candidate digests between syntax, test and live candida
   const manager = fakeManager();
   const evidence = await validEvidence(manager);
   evidence.workspaceTest.candidateDigest = "0".repeat(64);
-  await assert.rejects(() => evaluateEvolutionRunFromTrustedHost(manager, runId, evidence), /same current candidate snapshot/);
+  await assert.rejects(() => evaluateEvolutionRunFromTrustedHost(manager, runId, evidence), /same full candidate tree/);
 });
 
 test("requires candidate-only read-only no-network profile and an image digest", async () => {
