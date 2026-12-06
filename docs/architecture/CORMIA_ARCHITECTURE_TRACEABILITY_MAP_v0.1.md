@@ -158,3 +158,19 @@ This map does not claim:
 - Cormia multi-node, Team Room or community compute operation.
 
 The private local inventory remains the source of truth for current host state. The repository records source-level facts and dated test evidence only.
+
+
+## 8. Local Windows development package — first delivery
+
+A small host-management package now exists under [tools/local-windows](../../tools/local-windows/README.md):
+
+- **Install-Cormia.ps1** — detects/reuses an existing Cormia clone or clones the selected development branch once; preserves the primary checkout when it is on another branch and creates one linked worktree under the local application state directory.
+- **Update-Cormia.ps1** — fetches the configured branch and performs only a fast-forward merge when the worktree is clean.
+- **Invoke-Cormia-Doctor.ps1** — read-only snapshot of Git/Node/Docker, local branch/HEAD, selected loopback ports and model /v1/models endpoints. Saves private JSON under %LOCALAPPDATA%\Cormia\inventory.
+- **Invoke-Cormia-CoreTests.ps1** — runs the existing Node Core tests and writes a local log.
+- **Cormia-Manager.ps1 / Start-Cormia-Manager.cmd** — small Windows Forms control panel and launcher.
+- **local-windows-manager-validation.yml** — Windows-runner PowerShell parser and no-vendored-binary check.
+
+**Classification:** local developer/deployment-management utility. It is not the Cormia Project Supervisor daemon, does not install services or model weights, does not integrate the local IMMORTAL Agent, and has not yet been installed or executed on the target Windows host. The dedicated workflow must pass before treating the scripts as syntax-validated.
+
+The installer uses one Git repository plus a linked worktree when needed; it does not create per-version ZIP folders. The updater refuses dirty/diverged worktrees and never runs reset, clean, stash, rebase or force checkout. The local inventory is private and is not committed to this public repository.
