@@ -185,3 +185,22 @@ The Windows Local Manager scripts are a provisional source/worktree-management p
 The installer now fails closed unless an explicit host-inventory review switch is provided. Supplying that switch before completing the review is not an approved action. Do not fetch/update the local checkout, create another clone/worktree, move folders, run a cleanup, or start/stop services as part of this inventory phase.
 
 The next step is a separate, read-only host inventory and crosswalk. Decide what to reuse, what is a prototype, what is duplicated, and which local checkout is authoritative before releasing the installer.
+
+
+## 10. First local operation — standalone read-only host inventory
+
+A separate one-file audit now exists at [tools/local-windows/Invoke-Cormia-HostInventory.ps1](../../tools/local-windows/Invoke-Cormia-HostInventory.ps1). It does not depend on the provisional installer or Manager GUI and can be downloaded/run once from a temporary directory.
+
+It records a bounded root directory map, discovers Git repositories/worktrees without fetching, captures branch/HEAD/origin/dirty status, checks selected developer tools, lists selected process/service/task/port metadata, inspects Docker only when the current context points to a recognized local endpoint, and records model artifacts under model/cache-named directories.
+
+Safety boundary:
+- Does not read config-file contents, environment variables, process command lines, API keys or credentials.
+- Does not run Git fetch/pull/checkout/reset/stash/clean.
+- Does not create a repository or worktree.
+- Does not start/stop services, models, Docker or containers.
+- Writes only one timestamped JSON report under the user's local AppData Cormia inventory directory, outside the selected workspace.
+- The scan is depth/count bounded; cache/data/build folders are not recursively enumerated. The report records its limits and excluded directory classes.
+
+PowerShell parser and package hygiene were validated by [Windows CI run #26](https://github.com/LiberoNuvola/Cormia/actions/runs/47645675233). This proves syntax and package hygiene, not execution on the user's actual PC.
+
+**Order of operations:** run only this standalone audit, review/redact its private JSON, reconcile every local checkout/worktree and prototype, then decide whether the provisional manager should attach to an existing checkout, use a linked worktree, or be redesigned. The installer remains on HOLD.
