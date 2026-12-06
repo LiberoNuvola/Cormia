@@ -174,3 +174,14 @@ A small host-management package now exists under [tools/local-windows](../../too
 **Classification:** local developer/deployment-management utility. It is not the Cormia Project Supervisor daemon, does not install services or model weights, does not integrate the local IMMORTAL Agent, and has not yet been installed or executed on the target Windows host. The dedicated workflow must pass before treating the scripts as syntax-validated.
 
 The installer uses one Git repository plus a linked worktree when needed; it does not create per-version ZIP folders. The updater refuses dirty/diverged worktrees and never runs reset, clean, stash, rebase or force checkout. The local inventory is private and is not committed to this public repository.
+
+
+## 9. Windows package status — HOLD pending real host inventory
+
+The Windows Local Manager scripts are a provisional source/worktree-management prototype, not an approved installer.
+
+**Do not install or run the package until the existing host layout has been inventoried and the repository/worktree ownership plan explicitly reviewed.** Historical diagnostics show that the machine already contains multiple Cormia/IMMORTAL workspaces, model caches, native Windows authority prototypes, a Control Room, Dagu and local evolution/resource tooling. The exact current directory tree, checkout identities, dirty states and live service states have not yet been freshly collected as one coherent inventory.
+
+The installer now fails closed unless an explicit host-inventory review switch is provided. Supplying that switch before completing the review is not an approved action. Do not fetch/update the local checkout, create another clone/worktree, move folders, run a cleanup, or start/stop services as part of this inventory phase.
+
+The next step is a separate, read-only host inventory and crosswalk. Decide what to reuse, what is a prototype, what is duplicated, and which local checkout is authoritative before releasing the installer.
