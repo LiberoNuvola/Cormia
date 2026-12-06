@@ -152,10 +152,13 @@ function assertReceiptIdentity(receipt, label, runId) {
 export async function evaluateEvolutionRunFromTrustedHost(
   manager,
   runId,
-  { workspaceVerify, workspaceTest, benchmark = null, capabilityEvidence = null } = {}
+  { workspaceVerify, workspaceTest, benchmark = null, capabilityEvidence = null, expectedImageDigest } = {}
 ) {
   requireHostManager(manager);
   assertRunId(runId);
+  if (!IMAGE_DIGEST_PATTERN.test(String(expectedImageDigest ?? ""))) {
+    throw new Error("A host-approved immutable Docker image digest is required.");
+  }
   const run = (await manager.list()).find(item => item?.id === runId);
   if (!run || run.status !== "candidate_open") throw new Error("Evolution run is missing, corrupt, or not open for evaluation.");
 
@@ -201,6 +204,7 @@ export async function evaluateEvolutionRunFromTrustedHost(
 
   if (workspaceTest.testProfileId !== EVOLUTION_EVALUATION_PROFILE.testProfileId ||
       workspaceTest.image !== EVOLUTION_EVALUATION_PROFILE.image ||
+      workspaceTest.imageDigest !== expectedImageDigest ||
       !IMAGE_DIGEST_PATTERN.test(String(workspaceTest.imageDigest ?? "")) ||
       workspaceTest.network !== EVOLUTION_EVALUATION_PROFILE.network ||
       workspaceTest.workspaceMount !== EVOLUTION_EVALUATION_PROFILE.workspaceMount ||
