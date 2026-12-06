@@ -11,6 +11,16 @@ $branch = [string]$config.branch
 $expectedBranch = "work/exp-generalization-crosswalk"
 $expectedRemote = "https://github.com/LiberoNuvola/Cormia.git"
 
+function Normalize-Remote([string]$Value) {
+    $normalized = $Value.Trim()
+    if ($normalized -match "^git@github\.com:(.+)$") {
+        $normalized = "https://github.com/" + $Matches[1]
+    } elseif ($normalized -match "^ssh://git@github\.com/(.+)$") {
+        $normalized = "https://github.com/" + $Matches[1]
+    }
+    return $normalized.TrimEnd("/").Replace(".git", "").ToLowerInvariant()
+}
+
 if ($config.repository -ne "LiberoNuvola/Cormia" -or $branch -ne $expectedBranch) {
     throw "Configurazione repository/branch inattesa. Aggiornamento interrotto."
 }
@@ -19,7 +29,7 @@ if (-not (Test-Path -LiteralPath $repoRoot) -or -not (Test-Path -LiteralPath $wo
 }
 
 $remote = (& git -C $repoRoot config --get remote.origin.url 2>&1 | Select-Object -First 1)
-if ($LASTEXITCODE -ne 0 -or $remote.TrimEnd("/") -ne $expectedRemote.TrimEnd("/")) {
+if ($LASTEXITCODE -ne 0 -or (Normalize-Remote ([string]$remote)) -ne (Normalize-Remote $expectedRemote)) {
     throw "Origin Git non corrisponde al repository Cormia atteso."
 }
 
@@ -40,7 +50,7 @@ if (($status -join "").Trim().Length -gt 0) {
 }
 
 Write-Host "[Cormia] Fetch del ramo remoto..."
-& git -C $repoRoot fetch origin $expectedBranch
+& git -C $repoRoot fetch origin ("+refs/heads/" + $expectedBranch + ":refs/remotes/origin/" + $expectedBranch)
 if ($LASTEXITCODE -ne 0) { throw "Fetch fallito." }
 
 Write-Host "[Cormia] Aggiornamento fast-forward-only..."
