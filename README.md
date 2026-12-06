@@ -114,3 +114,12 @@ Complete the normative Task Manifest, canonical encoding, lifecycle transitions,
 ## Disclaimer
 
 This repository is an experimental protocol and product design. It is not audited, is not production-ready, and makes no guarantee of security, correctness, performance, financial return, or regulatory suitability.
+
+
+## Local Windows development package
+
+The repository includes a lightweight Windows setup and maintenance package under [tools/local-windows](tools/local-windows/README.md). It installs one Git checkout (or a linked worktree when the primary checkout is on another branch), provides a small local manager UI, updates the working branch with fast-forward-only Git operations, collects a read-only host inventory and runs the existing Cormia Core tests.
+
+This is a **development workspace manager**, not a production Cormia Node or autonomous Windows service. It does not install/start/stop model servers, Docker, the IMMORTAL Agent or Dagu; it does not download model weights; and it does not overwrite dirty local work. ChatGPT/maintainers can update the repository branch directly, then the local manager fetches those commits into the same working tree without repeated ZIP downloads.
+
+See [Windows installation and usage](tools/local-windows/README.md) and the [Core Architecture Baseline](docs/architecture/CORMIA_CORE_ARCHITECTURE_BASELINE_v1.0.md).
