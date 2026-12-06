@@ -32,7 +32,13 @@ function Get-GitRoot([string]$Path) {
 
 function Normalize-Remote([string]$Value) {
     if ([string]::IsNullOrWhiteSpace($Value)) { return "" }
-    return $Value.Trim().TrimEnd("/").Replace(".git", "").ToLowerInvariant()
+    $normalized = $Value.Trim()
+    if ($normalized -match "^git@github\.com:(.+)$") {
+        $normalized = "https://github.com/" + $Matches[1]
+    } elseif ($normalized -match "^ssh://git@github\.com/(.+)$") {
+        $normalized = "https://github.com/" + $Matches[1]
+    }
+    return $normalized.TrimEnd("/").Replace(".git", "").ToLowerInvariant()
 }
 
 function Select-RepositoryRoot {
@@ -64,15 +70,32 @@ function Resolve-TargetRoot([string]$SelectedPath) {
     $childRepo = Get-GitRoot $child
     if ($childRepo) { return $childRepo }
 
-    if ([IO.Path]::GetFileName($SelectedPath.TrimEnd("\","/")) -ieq "Cormia") {
-        return $SelectedPath
-    }
-
     if (Test-Path -LiteralPath $SelectedPath -PathType Container) {
+        $matchingRepos = @()
+        foreach ($candidate in @(Get-ChildItem -LiteralPath $SelectedPath -Directory -Force -ErrorAction Stop)) {
+            $candidateRoot = Get-GitRoot $candidate.FullName
+            if ($candidateRoot) {
+                $candidateRemote = & git -C $candidateRoot config --get remote.origin.url 2>$null
+                if ($LASTEXITCODE -eq 0 -and (Normalize-Remote ([string]$candidateRemote)) -eq (Normalize-Remote $RepositoryUrl)) {
+                    $matchingRepos += $candidateRoot
+                }
+            }
+        }
+        if ($matchingRepos.Count -eq 1) {
+            Write-Info "Trovato un checkout Cormia esistente nella cartella selezionata: $($matchingRepos[0])"
+            return $matchingRepos[0]
+        }
+        if ($matchingRepos.Count -gt 1) {
+            Stop-Install "Trovati più checkout Cormia. Rilancia specificando -RepositoryRoot con il percorso esatto."
+        }
+
         $items = @(Get-ChildItem -LiteralPath $SelectedPath -Force -ErrorAction Stop)
         if ($items.Count -eq 0) { return $SelectedPath }
     }
 
+    if ([IO.Path]::GetFileName($SelectedPath.TrimEnd("\","/")) -ieq "Cormia") {
+        return $SelectedPath
+    }
     return $child
 }
 
@@ -138,7 +161,7 @@ $repoRoot = Get-GitRoot $repoRoot
 if (-not $repoRoot) { Stop-Install "Il repository non risulta valido dopo il clone." }
 
 Write-Info "Aggiorno solo i riferimenti Git remoti..."
-Invoke-Git -At $repoRoot -GitArgs @("fetch", "--prune", "origin", $DevelopmentBranch) | Out-Null
+Invoke-Git -At $repoRoot -GitArgs @("fetch", "--prune", "origin", ("+refs/heads/" + $DevelopmentBranch + ":refs/remotes/origin/" + $DevelopmentBranch)) | Out-Null
 
 $currentBranch = (Invoke-Git -At $repoRoot -GitArgs @("branch", "--show-current") | Select-Object -First 1).Trim()
 $workingRoot = $null
