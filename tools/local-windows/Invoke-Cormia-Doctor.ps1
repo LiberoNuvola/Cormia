@@ -102,11 +102,23 @@ $repoSnapshot = [ordered]@{
 if ($repoSnapshot.remoteHead) {
     $repoSnapshot.remoteHead = ($repoSnapshot.remoteHead -split "\s+")[0]
 }
-$docker = Get-CommandVersion "docker" @("version", "--format", "{{.Server.Version}}")
+$dockerCommand = Get-Command docker -ErrorAction SilentlyContinue
+$docker = [ordered]@{
+    installed = [bool]$dockerCommand
+    clientVersion = $null
+    serverReachable = $false
+    serverVersion = $null
+}
 if ($docker.installed) {
+    $clientInfo = & docker version --format "{{.Client.Version}}" 2>$null
+    if ($LASTEXITCODE -eq 0) {
+        $docker.clientVersion = (($clientInfo | Select-Object -First 1) -join "").Trim()
+    }
     $dockerInfo = & docker info --format "{{.ServerVersion}}" 2>$null
-    $docker.running = ($LASTEXITCODE -eq 0)
-    $docker.serverVersion = if ($docker.running) { (($dockerInfo | Select-Object -First 1) -join "").Trim() } else { $null }
+    $docker.serverReachable = ($LASTEXITCODE -eq 0)
+    if ($docker.serverReachable) {
+        $docker.serverVersion = (($dockerInfo | Select-Object -First 1) -join "").Trim()
+    }
 }
 
 $report = [ordered]@{
