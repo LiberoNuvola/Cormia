@@ -39,9 +39,10 @@ Write-Host "[Cormia] Branch: $expectedBranch"
 Write-Host "[Cormia] HEAD: $((& git -C $worktree rev-parse HEAD).Trim())"
 Write-Host ""
 
+$testArgs = @("--test") + @($testFiles | ForEach-Object { $_.FullName })
 Push-Location $worktree
 try {
-    & node --test @($testFiles.FullName) 2>&1 | Tee-Object -FilePath $logPath
+    & node @testArgs 2>&1 | Tee-Object -FilePath $logPath
     $testExit = $LASTEXITCODE
 } finally {
     Pop-Location
