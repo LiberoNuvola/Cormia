@@ -182,22 +182,22 @@ function Sanitize-Remote([string]$Remote) {
 }
 
 function Get-RepositoryRecord([string]$RepoPath) {
-    $remote = Get-GitText $RepoPath @("config","--get","remote.origin.url")
-    $branchName = Get-GitText $RepoPath @("branch","--show-current")
-    $head = Get-GitText $RepoPath @("rev-parse","HEAD")
-    $lastCommit = Get-GitText $RepoPath @("log","-1","--format=%cI%x09%s")
-    $upstream = Get-GitText $RepoPath @("rev-parse","--abbrev-ref","--symbolic-full-name","@{u}")
-    $status = Get-GitText $RepoPath @("status","--porcelain=v1","-uall")
+    $remote = Get-GitText -RepoPath $RepoPath -GitArguments @("config","--get","remote.origin.url")
+    $branchName = Get-GitText -RepoPath $RepoPath -GitArguments @("branch","--show-current")
+    $head = Get-GitText -RepoPath $RepoPath -GitArguments @("rev-parse","HEAD")
+    $lastCommit = Get-GitText -RepoPath $RepoPath -GitArguments @("log","-1","--format=%cI%x09%s")
+    $upstream = Get-GitText -RepoPath $RepoPath -GitArguments @("rev-parse","--abbrev-ref","--symbolic-full-name","@{u}")
+    $status = Get-GitText -RepoPath $RepoPath -GitArguments @("status","--porcelain=v1","-uall")
     $statusLines = @()
     if (-not [string]::IsNullOrWhiteSpace($status)) {
         $statusLines = @($status -split '\r?\n' | Where-Object { $_ })
     }
     $aheadBehind = $null
     if ($upstream) {
-        $ab = Get-GitText $RepoPath @("rev-list","--left-right","--count",("HEAD..." + $upstream))
+        $ab = Get-GitText -RepoPath $RepoPath -GitArguments @("rev-list","--left-right","--count",("HEAD..." + $upstream))
         if ($ab) { $aheadBehind = $ab }
     }
-    $worktrees = Get-GitText $RepoPath @("worktree","list","--porcelain")
+    $worktrees = Get-GitText -RepoPath $RepoPath -GitArguments @("worktree","list","--porcelain")
     return [ordered]@{
         path = $RepoPath
         gitDirectoryEntry = if (Test-Path -LiteralPath (Join-Path $RepoPath ".git") -PathType Leaf) { "worktree-file" } else { "directory-or-other" }
