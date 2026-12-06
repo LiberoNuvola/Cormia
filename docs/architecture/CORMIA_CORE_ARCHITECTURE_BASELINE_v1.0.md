@@ -532,6 +532,10 @@ Classification: **incomplete / not an end-to-end success / evidence packet not e
 - The local operational inventory is maintained separately from this public repository document. Update it only from a new dated observation or an explicitly supplied local transcript.
 - `main` remains untouched unless a separate integration decision is made. The working branch and PR remain draft; no merge or release is implied by this document.
 
-## 18. Immediate next engineering activity
+## 18. Implementation sequencing update — 2026-12-06
 
-Produce the **Architecture Traceability & Integration Map**: map every existing Cormia Core module to the planes above and classify it as reuse/integrate/replace/defer, with its source path, tests, trust dependencies, live-host evidence and remaining blockers. Use that map to choose the first integration seam. Do not start another feature stream before this mapping is complete.
+The Architecture Traceability & Integration Map has been produced at [CORMIA_ARCHITECTURE_TRACEABILITY_MAP_v0.1.md](./CORMIA_ARCHITECTURE_TRACEABILITY_MAP_v0.1.md). It classifies current repository modules as reuse/integrate/defer/missing and recommends provider conformance before privileged task execution.
+
+A first Windows local-development package is now present under [tools/local-windows](../../tools/local-windows/README.md). It provides a single-checkout/linked-worktree installer, fast-forward-only source updater, read-only host diagnostics, Core test runner and a small GUI. It is explicitly not a production Cormia daemon and has not yet been installed or run on the user's Windows host. PowerShell syntax validation is covered by the dedicated Windows GitHub Actions workflow.
+
+**Next activity:** use the Windows package to take a fresh, read-only snapshot of the real host and verify the actual local Cormia checkout. Then start the first provider-conformance integration against one local model at a time. Do not enable filesystem write operations or autonomous project mandates until the trust-provider and verifier gaps in the traceability map are closed.
