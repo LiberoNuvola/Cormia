@@ -8,9 +8,9 @@ param(
 $ErrorActionPreference = "Stop"
 
 # Safety hold: do not create or update a local checkout until the actual
-# E:\AI host layout has been inventoried and the reuse/worktree plan reviewed.
+# existing Windows host layout has been inventoried and the reuse/worktree plan reviewed.
 if (-not $HostInventoryReviewed) {
-    throw "INSTALLATION ON HOLD: first complete and review the read-only E:\AI host inventory. No local files or Git references have been changed."
+    throw "INSTALLATION ON HOLD: first complete and review the read-only existing Windows host inventory. No local files or Git references have been changed."
 }
 $RepositoryUrl = "https://github.com/LiberoNuvola/Cormia.git"
 $RepositoryName = "LiberoNuvola/Cormia"
