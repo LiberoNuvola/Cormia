@@ -308,7 +308,14 @@ if ($dockerCommand) {
     }
 }
 
-$modelSearchRoots = @(@($modelCandidateRoots) + @($discoveredDirectories | Where-Object { $_.path -match '(?i)model|cache|colibri|granite' } | Select-Object -ExpandProperty path) | Select-Object -Unique)
+$modelSearchRoots = @(
+    @($modelCandidateRoots) +
+    @(
+        $discoveredDirectories |
+            Where-Object { [string]$_["path"] -match '(?i)model|cache|colibri|granite' } |
+            ForEach-Object { [string]$_["path"] }
+    )
+) | Select-Object -Unique
 $modelArtifacts = @()
 foreach ($candidateRoot in $modelSearchRoots) {
     if ($modelArtifacts.Count -ge $MaxModelArtifacts) { break }
