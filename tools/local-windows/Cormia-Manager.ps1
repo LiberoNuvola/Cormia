@@ -108,16 +108,23 @@ function New-Button([string]$Text, [int]$Left, [int]$Width, [scriptblock]$Action
     $form.Controls.Add($button)
 }
 
-New-Button "Aggiorna da GitHub" 20 160 { Invoke-ManagerScript "update" "Update-Cormia.ps1" }
-New-Button "Diagnostica locale" 190 150 { Invoke-ManagerScript "doctor" "Invoke-Cormia-Doctor.ps1" }
-New-Button "Test Core" 350 110 { Invoke-ManagerScript "tests" "Invoke-Cormia-CoreTests.ps1" }
-New-Button "Apri worktree" 470 125 {
+New-Button "Aggiorna" 20 135 { Invoke-ManagerScript "update" "Update-Cormia.ps1" }
+New-Button "Diagnostica" 165 125 { Invoke-ManagerScript "doctor" "Invoke-Cormia-Doctor.ps1" }
+New-Button "Test Core" 300 95 { Invoke-ManagerScript "tests" "Invoke-Cormia-CoreTests.ps1" }
+New-Button "Apri worktree" 405 115 {
     if (Test-Path -LiteralPath $worktree) { Start-Process explorer.exe -ArgumentList ('"' + $worktree + '"') }
 }
-New-Button "Apri GitHub" 605 110 {
+New-Button "Apri inventario" 530 125 {
+    $inventoryPath = Join-Path $StateRoot "inventory"
+    if (-not (Test-Path -LiteralPath $inventoryPath)) {
+        New-Item -ItemType Directory -Path $inventoryPath -Force | Out-Null
+    }
+    Start-Process explorer.exe -ArgumentList ('"' + $inventoryPath + '"')
+}
+New-Button "GitHub" 665 85 {
     Start-Process "https://github.com/LiberoNuvola/Cormia/tree/work/exp-generalization-crosswalk"
 }
-New-Button "Apri Notion" 725 110 {
+New-Button "Notion" 760 85 {
     Start-Process "https://app.notion.com/p/42ec4454d6d581d4bed5d9fff89859d7"
 }
 
