@@ -111,6 +111,7 @@ $directoryQueue = New-Object System.Collections.Queue
 $directoryQueue.Enqueue([pscustomobject]@{ path=$selectedRoot; depth=0 })
 $visitedDirectories = 0
 $discoveredDirectories = New-Object System.Collections.Generic.List[object]
+$modelCandidateRoots = New-Object System.Collections.Generic.List[string]
 $repositoryPaths = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
 $repositoryTruncation = $false
 
@@ -143,6 +144,9 @@ while ($directoryQueue.Count -gt 0) {
 
     foreach ($dir in $dirs) {
         $name = $dir.Name
+        if ($name -match '(?i)model|cache|colibri|granite') {
+            if (-not $modelCandidateRoots.Contains($dir.FullName)) { $modelCandidateRoots.Add($dir.FullName) }
+        }
         if ($excludedDirectoryNames -contains $name.ToLowerInvariant()) { continue }
         if (($dir.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { continue }
         if ($discoveredDirectories.Count -lt 2500) {
@@ -304,7 +308,7 @@ if ($dockerCommand) {
     }
 }
 
-$modelSearchRoots = @($discoveredDirectories | Where-Object { $_.path -match '(?i)model|cache|colibri|granite' } | Select-Object -ExpandProperty path -Unique)
+$modelSearchRoots = @(@($modelCandidateRoots) + @($discoveredDirectories | Where-Object { $_.path -match '(?i)model|cache|colibri|granite' } | Select-Object -ExpandProperty path) | Select-Object -Unique)
 $modelArtifacts = @()
 foreach ($candidateRoot in $modelSearchRoots) {
     if ($modelArtifacts.Count -ge $MaxModelArtifacts) { break }
