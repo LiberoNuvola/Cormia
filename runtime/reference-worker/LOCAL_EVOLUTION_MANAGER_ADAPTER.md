@@ -67,7 +67,7 @@ The controller calls this port only after checking:
 - the controller re-reads both candidate files and both hashes match the syntax receipt;
 - both receipts bind the same run ID, fixed source-map digest and candidate digest;
 - receipt IDs are distinct and include runner/job IDs and UTC time windows;
-- the test receipt identifies the candidate-only, read-only, no-network profile, has an image digest and binds the mount to the candidate digest.
+- the test receipt identifies the candidate-only, read-only, no-network profile, has an image digest that exactly matches the immutable `expectedImageDigest` supplied by trusted host configuration, and binds the mount to the candidate digest. The host runner must independently confirm that the local Docker image ID/RepoDigest corresponds to that approved digest before starting the container; the controller rejects a merely well-formed but unapproved digest.
 
 **The manager-side port is the atomic boundary.** Its implementation must acquire one exclusive per-run lock, then inside that same critical section:
 1. reload the run state and require `candidate_open`;
@@ -83,7 +83,7 @@ The host controller verifies the manager's return envelope and refuses a missing
 
 ## Trust limits that remain
 
-The receipt fields are not digital signatures. This adapter cannot establish who produced a JSON receipt or whether the recorded image digest is the host's approved pinned digest. The historical local manager interface exposed `evaluate()`, not `evaluateIfCandidateSnapshot()`; the new controller therefore rejects that legacy manager until the local source implements the required shared-lock compare-and-set port. The currently available source excerpts are historical and are not a live audit of the present PC files. R1 remains **OPEN** until the port is implemented and tested against the actual manager and runner.
+The receipt fields are host-generated evidence objects, not digital signatures. The controller checks that the test receipt's `imageDigest` exactly equals a host-supplied `expectedImageDigest` with SHA-256 digest form; it cannot itself establish who produced a JSON receipt or whether the host runner truthfully inspected and executed that immutable local image. The trusted host runner must verify the image ID/RepoDigest before invocation and keep receipt construction outside model-controlled code. The historical local manager interface exposed `evaluate()`, not `evaluateIfCandidateSnapshot()`; the new controller therefore rejects that legacy manager until the local source implements the required shared-lock compare-and-set port. The currently available source excerpts are historical and are not a live audit of the present PC files. R1 remains **OPEN** until the port is implemented and tested against the actual manager and runner.
 
 R2 is only partially addressed at the interface boundary: the candidate object no longer carries privileged evaluation/promotion methods, and tests assert its exact keys. A real Agent/Runtime tool registry has not been found or wired; before integration it must register only the candidate allowlist and exclude the host-controller module. No code change here enables a new Agent loop.
 
@@ -95,6 +95,10 @@ Candidate eligibility is not production approval, code safety proof or authority
 
 The GitHub Actions compatibility workflow runs syntax checks and both Node-native adapter suites. These are isolated contract tests using fake managers and synthetic receipts. They do not run the local Windows Agent, Granite, Docker, the user's actual Evolution Manager, or an actual candidate lifecycle. The aggregate local probe continues to inspect existing journals and read a bounded candidate excerpt only; it does not evaluate or promote.
 
+
+## Exact Docker image pin — 6 December 2026
+
+The host controller now requires an explicit `expectedImageDigest` argument from trusted host configuration. The test receipt is accepted only when its `imageDigest` is exactly equal to that approved value and both have the full `sha256:<64 lowercase hex>` form. A floating image tag or an arbitrary syntactically valid digest is insufficient. The host runner remains responsible for confirming the local image's RepoDigest and executing by immutable image ID with image pulling disabled. This binds the controller's evaluation profile to an approved image reference; it does not cryptographically authenticate the host process or Docker daemon.
 
 ## Full candidate-tree snapshot v2 — 5 December 2026
 
