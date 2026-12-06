@@ -45,7 +45,8 @@ Launch **Cormia Manager** from the Desktop, or run **Start-Cormia-Manager.cmd** 
 | **Diagnostica locale** | Read-only checks for Git, Node, Docker, the local Git checkout and selected loopback ports; saves a private JSON inventory under %LOCALAPPDATA%\Cormia\inventory\ |
 | **Test Core** | Runs node --test against the existing runtime/core/*.test.mjs files and saves a log under %LOCALAPPDATA%\Cormia\logs\ |
 | **Apri worktree** | Opens the managed working tree in Explorer |
-| **Apri GitHub / Notion** | Opens the remote development branch or the Cormia Control Center |
+| **Apri inventario** | Opens the private folder containing diagnostic JSON snapshots |
+| **GitHub / Notion** | Opens the remote development branch or the Cormia Control Center |
 
 The GUI starts each maintenance script without elevated privileges. It does not expose a general-purpose shell or arbitrary command editor.
 
