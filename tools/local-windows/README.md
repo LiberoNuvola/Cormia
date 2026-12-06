@@ -9,7 +9,7 @@
 
 ## Purpose
 
-This package gives the Windows host one persistent Cormia source checkout and a small GUI to update it from GitHub, inspect local dependencies and run the existing Core test suite.
+This package is intended to give the Windows host one persistent Cormia source checkout and a small GUI to update it from GitHub, inspect local dependencies and run the existing Core test suite. It is not approved for installation until the current host inventory has been reviewed.
 
 The source of truth is the Git repository. The local manager does **not** create versioned ZIP folders, download model weights, install a second copy of Node, or change the existing IMMORTAL Agent, Granite, Colibrì, Control Room or Dagu configuration.
 
