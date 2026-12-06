@@ -1,6 +1,6 @@
 # Cormia Local Manager for Windows
 
-- **Status:** provisional development package — **INSTALLATION ON HOLD** pending a complete read-only inventory of the existing E:\AI host
+- **Status:** provisional development package — **INSTALLATION ON HOLD** pending a complete read-only inventory of the existing the existing host workspace root host
 - **Target:** Windows 10/11, Windows PowerShell 5.1 or later
 - **Repository:** LiberoNuvola/Cormia
 - **Managed branch:** work/exp-generalization-crosswalk
@@ -17,7 +17,7 @@ Cormia's current Supervisor is an in-process component, not a Windows service. T
 
 ## Install — currently blocked pending host inventory
 
-**Do not run the installer yet.** The existing Windows layout has not been exhaustively inventoried or reconciled with the local checkouts, prototypes, model caches, services and workspaces already present under E:\AI.
+**Do not run the installer yet.** The existing Windows layout has not been exhaustively inventoried or reconciled with the local checkouts, prototypes, model caches, services and workspaces already present under the existing host workspace root.
 
 The current installer now fails closed unless the explicit `-HostInventoryReviewed` switch is supplied. That switch is a deliberate release gate, not a substitute for actually reviewing the inventory. No local install, clone, worktree creation, Git fetch or service action should occur before the host inventory and reuse plan are confirmed.
 
