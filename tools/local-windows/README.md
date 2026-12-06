@@ -15,13 +15,15 @@ The source of truth is the Git repository. The local manager does **not** create
 
 Cormia's current Supervisor is an in-process component, not a Windows service. This package deliberately does not pretend otherwise: it installs the developer/runtime source workspace and its safe maintenance tools, not an unattended autonomous production daemon.
 
-## Install
+## Install — currently blocked pending host inventory
 
-1. Ensure Git for Windows and Node.js 22 or later are already installed.
-2. Open the Cormia repository branch **work/exp-generalization-crosswalk**.
-3. Run **tools/local-windows/Install-Cormia.ps1** from Windows PowerShell. When launched from inside a clone, it detects that repository. Otherwise, it opens a folder picker.
-4. The installer validates the repository origin and creates or reuses one working tree for the development branch.
-5. It creates a desktop shortcut named **Cormia Manager**.
+**Do not run the installer yet.** The existing Windows layout has not been exhaustively inventoried or reconciled with the local checkouts, prototypes, model caches, services and workspaces already present under E:\AI.
+
+The current installer now fails closed unless the explicit `-HostInventoryReviewed` switch is supplied. That switch is a deliberate release gate, not a substitute for actually reviewing the inventory. No local install, clone, worktree creation, Git fetch or service action should occur before the host inventory and reuse plan are confirmed.
+
+After that review, the intended invocation will be:
+
+    powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\local-windows\Install-Cormia.ps1 -HostInventoryReviewed
 
 The installer does not require Administrator privileges.
 
