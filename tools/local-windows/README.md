@@ -1,6 +1,6 @@
 # Cormia Local Manager for Windows
 
-- **Status:** development installation package; not a production Cormia Node or autonomous service
+- **Status:** provisional development package — **INSTALLATION ON HOLD** pending a complete read-only inventory of the existing E:\AI host
 - **Target:** Windows 10/11, Windows PowerShell 5.1 or later
 - **Repository:** LiberoNuvola/Cormia
 - **Managed branch:** work/exp-generalization-crosswalk
