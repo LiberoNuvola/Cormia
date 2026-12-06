@@ -15,6 +15,37 @@ The source of truth is the Git repository. The local manager does **not** create
 
 Cormia's current Supervisor is an in-process component, not a Windows service. This package deliberately does not pretend otherwise: it installs the developer/runtime source workspace and its safe maintenance tools, not an unattended autonomous production daemon.
 
+## Read-only inventory of an existing Windows host
+
+This is the next step and does **not** install Cormia. It can be run as one standalone PowerShell file without cloning or downloading a ZIP:
+
+    $audit = Join-Path $env:TEMP "Invoke-Cormia-HostInventory.ps1"
+    Invoke-WebRequest "https://raw.githubusercontent.com/LiberoNuvola/Cormia/work/exp-generalization-crosswalk/tools/local-windows/Invoke-Cormia-HostInventory.ps1" -OutFile $audit
+    powershell -NoProfile -ExecutionPolicy Bypass -File $audit
+
+The script opens a folder picker. Select the existing AI workspace root (for this machine, the folder currently known as E:\AI).
+
+It records:
+- root folders/files and a bounded directory map;
+- Git repositories discovered below the selected root, including origin (credentials redacted), branch, HEAD, last commit, upstream, dirty-file names and registered worktrees;
+- selected developer tool versions;
+- process names, PIDs and executable paths (not full command lines);
+- matching Windows services and scheduled tasks;
+- selected TCP listeners;
+- Docker context and, only when it resolves to a recognized local endpoint, containers, image digests and volumes;
+- model artifacts (GGUF/Colibrì/Safetensors/ONNX) found below directories whose names indicate model/cache/runtime;
+- current memory, GPU and disk metadata.
+
+It does **not** read configuration-file contents, environment variables, process command lines, API keys or credentials. It does not fetch Git, modify repositories, create worktrees, start/stop services, launch models or start/stop containers. Docker inspection is read-only and bounded by a timeout.
+
+The JSON is saved outside the selected workspace under:
+
+`%LOCALAPPDATA%\Cormia\inventory\host-inventory-YYYYMMDD-HHMMSS.json`
+
+The scan is deliberately depth/count bounded and skips recursive traversal of folders such as `.git`, `node_modules`, model cache roots and runtime data folders (model artifacts are searched separately in model/cache-named roots). Its JSON includes the scan limits and skipped-folder policy; it is an inventory aid, not a byte-for-byte backup. Review and redact the private JSON before sharing it.
+
+**Do not run the installer as part of this audit.** First compare the resulting Git/worktree map with the historical inventory and decide which existing checkout and local components should be reused.
+
 ## Install — currently blocked pending host inventory
 
 **Do not run the installer yet.** The existing Windows layout has not been exhaustively inventoried or reconciled with the local checkouts, prototypes, model caches, services and workspaces already present under the existing host workspace root.
