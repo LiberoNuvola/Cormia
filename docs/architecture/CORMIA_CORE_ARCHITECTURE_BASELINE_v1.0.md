@@ -539,3 +539,12 @@ The Architecture Traceability & Integration Map has been produced at [CORMIA_ARC
 A first Windows local-development package is present under [tools/local-windows](../../tools/local-windows/README.md), but **installation is currently on hold**. The previously shared diagnostics show several existing repositories, services, model caches, native Windows prototypes and local workspaces that must be inventoried and reconciled before choosing an installation/worktree layout. The installer now fails closed unless an explicit host-inventory review gate is supplied. That switch must not be used until the inventory is actually reviewed. PowerShell syntax validation is covered by the dedicated Windows GitHub Actions workflow; it does not validate the host layout or approve installation.
 
 **Next activity:** complete a fresh, read-only inventory of the existing Windows host and compare it with the older diagnostics. Determine which checkout is authoritative, which folders are prototypes/worktrees, and which local components should be reused. Only after that decide whether the package should attach to an existing checkout, create a linked worktree, or be redesigned. Do not install a second copy, move existing data, update local Git refs or start/stop services before this reconciliation.
+
+
+## 19. Local host inventory before deployment — 2026-12-06
+
+The provisional Windows Local Manager is not to be installed yet. First use the standalone [read-only host inventory script](../../tools/local-windows/Invoke-Cormia-HostInventory.ps1). It is designed to inspect the existing host root, local Git checkouts/worktrees, relevant processes/services/ports, model artifacts and local Docker metadata without changing repositories or services.
+
+The script has a bounded directory scan, skips recursive traversal of runtime data and large cache folders (model artifacts are searched separately), does not read config contents or process command lines, does not fetch Git, and does not start/stop any service/model/container. It saves one private JSON observation under local AppData. Its Windows PowerShell parser/package-hygiene check passed in [CI run #26](https://github.com/LiberoNuvola/Cormia/actions/runs/47645675233); it has not yet been executed on the actual host.
+
+Only after the report is reviewed and reconciled with the historical host inventory may the local installation layout be chosen. The explicit installer review switch must remain unused until that decision.
