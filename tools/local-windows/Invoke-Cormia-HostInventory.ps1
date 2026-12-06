@@ -353,53 +353,58 @@ try {
 New-Item -ItemType Directory -Path $OutputRoot -Force | Out-Null
 $OutputPath = Join-Path $OutputRoot ("host-inventory-" + (Get-Date -Format "yyyyMMdd-HHmmss") + ".json")
 
-$report = [ordered]@{
-    schemaVersion = "1.0"
-    observedAt = $ObservedAt
-    scope = [ordered]@{
-        rootPath = $selectedRoot
-        maxDepth = $MaxDepth
-        maxDirectories = $MaxDirectories
-        visitedDirectories = $visitedDirectories
-        repositoryScanTruncated = $repositoryTruncation
-        excludedDirectoryNames = $excludedDirectoryNames
-    }
-    host = [ordered]@{
-        computerName = $env:COMPUTERNAME
-        osVersion = [Environment]::OSVersion.VersionString
-        powershellVersion = $PSVersionTable.PSVersion.ToString()
-        memory = $memory
-        gpu = $gpu
-        disk = $diskRecord
-    }
-    tools = $tools
-    rootDirectories = $rootDirectories
-    rootFiles = $rootFiles
-    directoryMap = @($discoveredDirectories)
-    gitRepositories = $repositories
-    processes = $processes
-    services = $services
-    scheduledTasks = $scheduledTasks
-    tcpListeners = $listeners
-    docker = $docker
-    modelArtifacts = $modelArtifacts
-    safety = [ordered]@{
-        repositoryFetchPerformed = $false
-        gitMutationPerformed = $false
-        serviceMutationPerformed = $false
-        modelStartedOrStopped = $false
-        containerStartedOrStopped = $false
-        configFilesRead = $false
-        processCommandLinesCollected = $false
-        credentialsCollected = $false
-    }
-    limitations = @(
-        "Directory scan is depth- and count-bounded; excluded cache/data/build folders are recorded but not recursively enumerated.",
-        "Git state uses local metadata only; no fetch, pull, checkout, reset, stash or clean was run.",
-        "Process command lines and configuration file contents are deliberately not collected.",
-        "Docker inspection runs only when the selected Docker context resolves to a recognized local endpoint."
-    )
-}
+# Build report dictionaries incrementally for Windows PowerShell 5.1 compatibility.
+$scopeRecord = New-Object System.Collections.Specialized.OrderedDictionary
+$scopeRecord.Add("rootPath", $selectedRoot)
+$scopeRecord.Add("maxDepth", $MaxDepth)
+$scopeRecord.Add("maxDirectories", $MaxDirectories)
+$scopeRecord.Add("visitedDirectories", $visitedDirectories)
+$scopeRecord.Add("repositoryScanTruncated", $repositoryTruncation)
+$scopeRecord.Add("excludedDirectoryNames", $excludedDirectoryNames)
+
+$hostRecord = New-Object System.Collections.Specialized.OrderedDictionary
+$hostRecord.Add("computerName", $env:COMPUTERNAME)
+$hostRecord.Add("osVersion", [Environment]::OSVersion.VersionString)
+$hostRecord.Add("powershellVersion", $PSVersionTable.PSVersion.ToString())
+$hostRecord.Add("memory", $memory)
+$hostRecord.Add("gpu", $gpu)
+$hostRecord.Add("disk", $diskRecord)
+
+$safetyRecord = New-Object System.Collections.Specialized.OrderedDictionary
+$safetyRecord.Add("repositoryFetchPerformed", $false)
+$safetyRecord.Add("gitMutationPerformed", $false)
+$safetyRecord.Add("serviceMutationPerformed", $false)
+$safetyRecord.Add("modelStartedOrStopped", $false)
+$safetyRecord.Add("containerStartedOrStopped", $false)
+$safetyRecord.Add("configFilesRead", $false)
+$safetyRecord.Add("processCommandLinesCollected", $false)
+$safetyRecord.Add("credentialsCollected", $false)
+
+$limitations = [string[]]@(
+    "Directory scan is depth- and count-bounded; excluded cache/data/build folders are recorded but not recursively enumerated.",
+    "Git state uses local metadata only; no fetch, pull, checkout, reset, stash or clean was run.",
+    "Process command lines and configuration file contents are deliberately not collected.",
+    "Docker inspection runs only when the selected Docker context resolves to a recognized local endpoint."
+)
+
+$report = New-Object System.Collections.Specialized.OrderedDictionary
+$report.Add("schemaVersion", "1.0")
+$report.Add("observedAt", $ObservedAt)
+$report.Add("scope", $scopeRecord)
+$report.Add("host", $hostRecord)
+$report.Add("tools", $tools)
+$report.Add("rootDirectories", $rootDirectories)
+$report.Add("rootFiles", $rootFiles)
+$report.Add("directoryMap", $discoveredDirectories.ToArray())
+$report.Add("gitRepositories", $repositories)
+$report.Add("processes", $processes)
+$report.Add("services", $services)
+$report.Add("scheduledTasks", $scheduledTasks)
+$report.Add("tcpListeners", $listeners)
+$report.Add("docker", $docker)
+$report.Add("modelArtifacts", $modelArtifacts)
+$report.Add("safety", $safetyRecord)
+$report.Add("limitations", $limitations)
 
 $report | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $OutputPath -Encoding UTF8
 Write-Host ""
