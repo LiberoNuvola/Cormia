@@ -248,7 +248,7 @@ test("requires candidate-only read-only no-network profile and an image digest",
   validButUnapproved.workspaceTest.imageDigest = "sha256:" + "d".repeat(64);
   await assert.rejects(
     () => evaluateEvolutionRunFromTrustedHost(manager, runId, { ...validButUnapproved, expectedImageDigest: EXPECTED_IMAGE_DIGEST }),
-    /exact pinned image/
+    /fixed candidate-only/
   );
 });
 
