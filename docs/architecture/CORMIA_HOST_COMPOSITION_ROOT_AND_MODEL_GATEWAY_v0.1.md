@@ -1,0 +1,69 @@
+# Cormia Host Composition Root & Model Gateway v0.1
+
+**Status:** first fixed-binding Gateway decorator implemented; application Composition Root is not implemented. Design-only decisions below remain authoritative until explicitly revised.
+
+## 1. Scope
+
+This slice adds a host-owned decorator around the existing ModelProvider port. It is not a dynamic model router, daemon, provider registry or model process manager. Its purpose is to centralize a fixed local provider binding and inference resource admission without changing the existing Planner or ModelProvider contract.
+
+## 2. Existing interfaces reused
+
+- `runtime/core/model-provider-contract.mjs`: descriptor, health, request, response and cancellation validation.
+- `runtime/core/model-task-planner.mjs`: existing `modelProvider` injection point and planner-side identity validation.
+- `runtime/core/local-resource-provider.mjs`: existing generic `resourceProvider.withLease()` port.
+- A concrete host may compose that Resource Provider with the existing local ResourceManager adapter. The Gateway itself has no dependency on IMMORTAL or a concrete ResourceManager.
+
+No new ModelProvider contract, ResourceManager, Resource Offer schema, Task Store, Supervisor or Capability Broker is introduced.
+
+## 3. Fixed binding
+
+One Gateway instance captures:
+- one provider implementation/instance;
+- one host-pinned generation profile;
+- one owner-accepted and validated Resource Offer ID;
+- one capability profile and one fixed capacity request.
+
+The selected descriptor must declare local locality and a host-local endpoint class. There is no provider/model/profile switch during a Planner instance and no remote fallback.
+
+## 4. Inference flow
+
+1. Planner validates the task and trusted planning context.
+2. Planner asks Gateway for its cached provider descriptor and verifies provider readiness.
+3. Gateway validates the request and its generation profile.
+4. Gateway calls the injected generic Resource Provider `withLease()`, binding the offer to `request.taskRef`.
+5. The callback validates the active task-bound lease, invokes the provider exactly once and checks lease activity again.
+6. Gateway validates the returned released lease binding and validates provider response against the same request and descriptor.
+7. Planner validates completed output and its plan proposal; the existing Broker remains the only side-effect gate.
+
+The Gateway does not authorize task operations or dispatch tool calls. The Resource Offer is capacity admission, not authority.
+
+## 5. Identity and limitations
+
+The Gateway pins and preserves the provider descriptor. Health must match the pinned provider instance. Each generated response must match requestRef, adapter ID, instance ref, model ID and any pinned revision.
+
+The current llama.cpp adapter host-configures model ID and constructs observedProvider from that configuration. It rejects a mismatching non-empty server `payload.model`, but does not fail when the field is absent. Thus identity remains host-configured rather than independently server-attested.
+
+The Resource Provider lease is callback-scoped. The Gateway checks it before and after generation, but neither the generic Resource Provider nor the current IMMORTAL ResourceManager adapter can forcibly preempt an in-flight model request. This is not an OS quota or process-kill guarantee.
+
+## 6. Out of scope
+
+- Dynamic per-request routing, cloud providers or hidden fallback.
+- Composition Root service/daemon, Windows installation or model lifecycle.
+- Trusted mandate/consent/revocation providers, independent result verification or production evidence writer.
+- Context & Token Manager.
+- Any changes to IMMORTAL Plutus V3, Reveal semantics or 500×.
+
+## 7. Acceptance for this slice
+
+- Local descriptor and endpoint binding is fail-closed.
+- Health and response identity are checked against the pinned descriptor.
+- A generation-profile mismatch is rejected before resource admission.
+- A fixed task-bound Resource Offer is used for each inference.
+- Admission denial/expiry prevents provider invocation.
+- A provider exception releases the underlying lease through the Resource Provider's finally path.
+- Response mismatch is rejected and not rewritten.
+- Targeted Node-native tests run in GitHub Actions. A green synthetic suite is not live inference or production readiness.
+
+## 8. Next slice
+
+Create the host Composition Root that validates the host binding, supplies a concrete ModelProvider, composes the existing generic Resource Provider with the host's actual ResourceManager, and injects the Gateway into the existing Planner/Executor. Do not create a new application lifecycle service until the host startup/lifecycle decision is made explicitly.

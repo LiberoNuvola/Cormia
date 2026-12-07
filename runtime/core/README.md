@@ -657,3 +657,15 @@ Bounds are 10,000 records, 64 MiB total journal size and 512 KiB per record. The
 #### Local Granite execution profile
 
 The opt-in live smoke harness uses a five-minute provider timeout and reasoner deadline (`300000` ms), because complete evidence analysis can take longer than a short chat response on a local 8B model. For bounded final-JSON generation, set `CORMIA_GRANITE_ENABLE_THINKING=false`; thinking is enabled only when this variable is exactly `true`. This is a host execution profile, not a guarantee of model performance. The hosted CI workflow remains deterministic and does not invoke a live model.
+
+
+## Host-side Model Provider Gateway v0 — 2026-12-07
+
+`runtime/host/model-provider-gateway.mjs` adds a fixed-binding decorator around the existing ModelProvider contract. It requires one local provider, one generation profile and one owner-accepted Resource Offer binding. Generation uses the existing Core `resourceProvider.withLease()` port with `request.taskRef` as the lease consumer; the concrete ResourceManager adapter remains a trusted host dependency.
+
+The Gateway preserves provider identity, validates health and response identity, rejects profile mismatch before lease admission, and fails closed on lease denial. It does not select/switch providers, provide a composition-root service, start a model process, attest the server independently or replace the Planner/Broker. See `runtime/host/README.md` and `docs/architecture/CORMIA_HOST_COMPOSITION_ROOT_AND_MODEL_GATEWAY_v0.1.md`.
+
+Run targeted tests:
+```sh
+node --test runtime/host/model-provider-gateway.test.mjs runtime/core/model-provider-contract.test.mjs runtime/core/local-resource-provider.test.mjs
+```
