@@ -89,3 +89,12 @@ Construction is inert. It does not call `supervisor.start()`, run a cycle, start
 The application-composition contract test uses the real Project Task Store, Project Runtime Registry, Project Supervisor, local Resource Provider, Gateway, Planner and Model-backed Executor with a synthetic Project Runtime, synthetic loopback-compatible llama.cpp endpoint and synthetic ResourceManager lease port. It proves wiring, task routing, durable completion and evidence handoff. It does not prove production mandate verification, Windows native resource enforcement, a live model process, production evidence storage or a full host installation.
 
 The host CI also preserves the ModelProvider cancellation method's string argument contract and validates that its receipt is bound to the exact provider request reference.
+
+
+## Precomposed Core Resource Provider injection
+
+The Model Task and application composition factories accept either:
+- host-supplied Local Resource Provider configuration, from which the factory creates Core's generic provider; or
+- one already-composed Core `resourceProvider.withLease()` instance.
+
+The second path lets a host reuse the existing `createImmortalResourceProvider()` bridge, which wraps the fixed IMMORTAL ResourceManager operation mapping, without making the Gateway import IMMORTAL types or creating a duplicate provider. Exactly one form must be supplied. The application-composition integration test now uses the real bridge code and a synthetic ResourceManager object; this proves the adapter wiring and fixed `agent-inference → model-inference` mapping, not live Windows telemetry or enforcement.

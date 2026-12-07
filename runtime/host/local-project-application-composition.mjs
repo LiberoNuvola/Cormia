@@ -15,7 +15,7 @@ import { createLlamaCppHostModelTaskComposition } from "./llama-cpp-model-task-c
 
 const APPLICATION_OPTIONS = Object.freeze([
   "projectRuntimes", "projectStores", "taskRoutingProvider", "supervisorLockPath",
-  "llamaCpp", "localResourceProvider", "inferenceBinding", "taskContextProvider",
+  "llamaCpp", "localResourceProvider", "resourceProvider", "inferenceBinding", "taskContextProvider",
   "resultVerifier", "plannerOptions", "supervisorOptions", "clock"
 ]);
 const SUPERVISOR_OPTIONS = Object.freeze([
@@ -101,17 +101,21 @@ export function createLocalProjectApplicationComposition(options = {}) {
     APPLICATION_OPTIONS,
     [
       "projectRuntimes", "projectStores", "taskRoutingProvider", "supervisorLockPath",
-      "llamaCpp", "localResourceProvider", "inferenceBinding", "taskContextProvider",
-      "resultVerifier"
+      "llamaCpp", "inferenceBinding", "taskContextProvider", "resultVerifier"
     ]
   );
   const {
     projectRuntimes, projectStores, taskRoutingProvider, supervisorLockPath,
-    llamaCpp, localResourceProvider, inferenceBinding, taskContextProvider,
+    llamaCpp, localResourceProvider, resourceProvider, inferenceBinding, taskContextProvider,
     resultVerifier, plannerOptions = {}, supervisorOptions = {}, clock = () => new Date()
   } = config;
 
   assertSameProjectRegistrations(projectRuntimes, projectStores);
+  if ((localResourceProvider === undefined) === (resourceProvider === undefined)) {
+    throw new TypeError(
+      "Provide exactly one of localResourceProvider options or a precomposed resourceProvider port."
+    );
+  }
   if (!taskRoutingProvider ||
       typeof taskRoutingProvider.resolveVerifiedTaskRoute !== "function") {
     throw new TypeError("A trusted taskRoutingProvider.resolveVerifiedTaskRoute port is required.");
@@ -126,7 +130,7 @@ export function createLocalProjectApplicationComposition(options = {}) {
   // Registry and Supervisor deliberately share the same host routing port.
   const runtimeRegistry = createProjectRuntimeRegistry({ projectRuntimes, taskRoutingProvider });
   const modelTaskComposition = createLlamaCppHostModelTaskComposition({
-    llamaCpp, localResourceProvider, inferenceBinding, taskContextProvider,
+    llamaCpp, localResourceProvider, resourceProvider, inferenceBinding, taskContextProvider,
     resultVerifier, plannerOptions, clock
   });
   const supervisor = createProjectSupervisor({

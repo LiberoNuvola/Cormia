@@ -112,3 +112,12 @@ Construction is inert: it does not start the Supervisor, start a model process, 
 The new Node contract suite composes the real durable Project Task Store, Runtime Registry, Supervisor, local Resource Provider, Gateway, Planner and Model-backed Executor with a synthetic Project Runtime, fake loopback-compatible llama.cpp endpoint and fake local lease port. It checks task completion/evidence persistence, rejection of mismatched Runtime/Store project sets, fail-closed routing before model health/inference, and strict rejection of undeclared host configuration.
 
 This proves only the composition seam and synthetic path. It does not establish production trusted authorities, production verifier/evidence writer, Windows native resource enforcement, live llama.cpp inference or a production service lifecycle.
+
+
+## 11. Precomposed Resource Provider port — reuse of the IMMORTAL bridge
+
+The Model Task Composition Factory and Local Project Application Composition Root accept either the existing host-owned Local Resource Provider options or a precomposed object implementing the generic Core `resourceProvider.withLease()` port. Exactly one form is required.
+
+This allows a host to construct the existing `createImmortalResourceProvider()` bridge, using the fixed adapter mapping `agent-inference → model-inference`, and inject its generic Core-facing port. The Host Model Provider Gateway still depends only on the generic `withLease()` contract; it does not import IMMORTAL ResourceManager types.
+
+The Application Composition Root integration test now composes the actual bridge implementation with a synthetic ResourceManager. CI validates bridge semantics and composition wiring but does not touch the user's live ResourceManager or prove OS-level quotas/preemption.

@@ -7,6 +7,7 @@ import path from "node:path";
 import { MODEL_PROVIDER_CONTRACT_VERSION } from "../core/model-provider-contract.mjs";
 import { PLAN_PROPOSAL_CONTRACT_VERSION } from "../core/plan-execute-capability-broker.mjs";
 import { createProjectTaskStore } from "../core/project-task-store.mjs";
+import { createImmortalResourceProvider } from "../reference-worker/immortal-resource-provider-composition.mjs";
 import { createLocalProjectApplicationComposition } from "./local-project-application-composition.mjs";
 
 const NOW = new Date("2026-12-07T04:00:00.000Z");
@@ -63,7 +64,8 @@ function offer() {
 async function makeHarness({ invalidRoute = false, storeProjectRef = PROJECT_REF } = {}) {
   const directory = await mkdtemp(path.join(os.tmpdir(), "cormia-host-root-"));
   const calls = {
-    health: 0, generate: 0, leases: 0, releases: 0,
+    health: 0, generate: 0, leases: 0, releases: 0, resourceSnapshots: 0,
+    acquiredResourceKinds: [],
     prepared: 0, executed: 0, verified: 0
   };
   const proposal = {
@@ -142,6 +144,40 @@ async function makeHarness({ invalidRoute = false, storeProjectRef = PROJECT_REF
     }
   });
 
+  const resourceManager = {
+    async snapshot() {
+      calls.resourceSnapshots += 1;
+      return {
+        capturedAt: NOW.toISOString(),
+        recommendation: {
+          mode: "balanced",
+          reason: "synthetic resource manager fixture",
+          policy: { maxConcurrentLocalModels: 1 },
+          availableMemoryGB: 4,
+          cpuUtilizationPct: 12,
+          gpuFreeMemoryGB: 3
+        }
+      };
+    },
+    acquire(resourceKind) {
+      calls.leases += 1;
+      calls.acquiredResourceKinds.push(resourceKind);
+      return {
+        allowed: true,
+        leaseId: "resource-manager-lease:host-root-test",
+        release() { calls.releases += 1; }
+      };
+    }
+  };
+  const hostResourceProvider = createImmortalResourceProvider({
+    providerRef: RESOURCE_PROVIDER_REF,
+    offers: [offer()],
+    resourceManager,
+    leaseTtlMs: 30_000,
+    clock: () => new Date(NOW),
+    idFactory: () => "lease:host-root-test"
+  });
+
   const taskRoutingProvider = {
     async resolveVerifiedTaskRoute({ taskRef }) {
       if (invalidRoute || taskRef !== TASK_REF) return null;
@@ -183,24 +219,7 @@ async function makeHarness({ invalidRoute = false, storeProjectRef = PROJECT_REF
       enableThinking: false,
       fetchImpl
     },
-    localResourceProvider: {
-      providerRef: RESOURCE_PROVIDER_REF,
-      offers: [offer()],
-      executeWithLocalLease: async ({ operation, run }) => {
-        assert.equal(operation, "agent-inference");
-        calls.leases += 1;
-        try {
-          const result = await run({
-            resourceKind: "model-inference",
-            resource: { mode: "balanced" }
-          });
-          return { allowed: true, result, resource: { mode: "balanced" } };
-        } finally {
-          calls.releases += 1;
-        }
-      },
-      leaseTtlMs: 30_000
-    },
+    resourceProvider: hostResourceProvider,
     inferenceBinding: {
       resourceOfferId: OFFER_ID,
       capabilityProfileRef: CAPABILITY_PROFILE,
@@ -277,6 +296,8 @@ test("outer host composition wires durable Task Store → Supervisor → Runtime
     assert.equal(harness.calls.generate, 1);
     assert.equal(harness.calls.leases, 1);
     assert.equal(harness.calls.releases, 1);
+    assert.equal(harness.calls.resourceSnapshots, 1);
+    assert.deepEqual(harness.calls.acquiredResourceKinds, ["model-inference"]);
     assert.equal(harness.calls.prepared, 1);
     assert.equal(harness.calls.executed, 1);
     assert.equal(harness.calls.verified, 1);

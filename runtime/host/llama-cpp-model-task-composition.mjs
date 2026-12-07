@@ -85,6 +85,7 @@ function normalizeCapacity(value) {
 export function createLlamaCppHostModelTaskComposition({
   llamaCpp,
   localResourceProvider,
+  resourceProvider: suppliedResourceProvider,
   inferenceBinding,
   taskContextProvider,
   resultVerifier,
@@ -98,9 +99,22 @@ export function createLlamaCppHostModelTaskComposition({
   const generationProfileRef = requireText(
     modelOptions.generationProfileRef, "llamaCpp.generationProfileRef", 256
   );
-  const resourceOptions = readOptions(localResourceProvider, "localResourceProvider",
-    RESOURCE_PROVIDER_OPTIONS,
-    ["providerRef", "offers", "executeWithLocalLease", "leaseTtlMs"]);
+  const hasLocalResourceOptions = localResourceProvider !== undefined;
+  const hasPrecomposedResourceProvider = suppliedResourceProvider !== undefined;
+  if (hasLocalResourceOptions === hasPrecomposedResourceProvider) {
+    throw new TypeError(
+      "Provide exactly one of localResourceProvider options or a precomposed resourceProvider port."
+    );
+  }
+  const resourceOptions = hasLocalResourceOptions
+    ? readOptions(localResourceProvider, "localResourceProvider",
+        RESOURCE_PROVIDER_OPTIONS,
+        ["providerRef", "offers", "executeWithLocalLease", "leaseTtlMs"])
+    : null;
+  if (hasPrecomposedResourceProvider &&
+      (!suppliedResourceProvider || typeof suppliedResourceProvider.withLease !== "function")) {
+    throw new TypeError("A precomposed resourceProvider.withLease port is required.");
+  }
   const bindingOptions = readOptions(inferenceBinding, "inferenceBinding",
     INFERENCE_BINDING_OPTIONS,
     ["resourceOfferId", "capabilityProfileRef", "requestedCapacity"]);
@@ -115,7 +129,9 @@ export function createLlamaCppHostModelTaskComposition({
   }
 
   const provider = createLlamaCppModelProvider({ ...modelOptions, clock });
-  const resourceProvider = createLocalResourceProvider({ ...resourceOptions, clock });
+  const resourceProvider = hasPrecomposedResourceProvider
+    ? suppliedResourceProvider
+    : createLocalResourceProvider({ ...resourceOptions, clock });
   const gateway = createHostModelProviderGateway({
     provider,
     resourceProvider,

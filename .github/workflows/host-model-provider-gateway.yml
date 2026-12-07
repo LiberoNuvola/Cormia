@@ -9,6 +9,10 @@ on:
       - "runtime/core/model-provider-contract.mjs"
       - "runtime/core/local-resource-provider.mjs"
       - "runtime/core/local-resource-provider.test.mjs"
+      - "runtime/reference-worker/immortal-resource-manager-adapter.mjs"
+      - "runtime/reference-worker/immortal-resource-manager-adapter.test.mjs"
+      - "runtime/reference-worker/immortal-resource-provider-composition.mjs"
+      - "runtime/reference-worker/immortal-resource-provider-composition.test.mjs"
       - ".github/workflows/host-model-provider-gateway.yml"
   pull_request:
     branches:
@@ -50,4 +54,6 @@ jobs:
             runtime/host/llama-cpp-model-task-composition.test.mjs \
             runtime/host/local-project-application-composition.test.mjs \
             runtime/core/model-provider-contract.test.mjs \
-            runtime/core/local-resource-provider.test.mjs
+            runtime/core/local-resource-provider.test.mjs \
+            runtime/reference-worker/immortal-resource-manager-adapter.test.mjs \
+            runtime/reference-worker/immortal-resource-provider-composition.test.mjs
