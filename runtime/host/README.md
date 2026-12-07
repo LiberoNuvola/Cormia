@@ -1,6 +1,6 @@
 # Host Model Provider Gateway v0
 
-**Status:** implemented first host-side decorator slice; composition root and live Runtime integration remain pending.
+**Status:** fixed-binding Gateway, Model Task Composition Factory and synthetic Local Project Application Composition Root implemented; live host integration and production trust providers remain pending.
 
 ## Purpose
 
@@ -74,3 +74,16 @@ node --test runtime/host/model-provider-gateway.test.mjs runtime/host/llama-cpp-
 ```
 
 Tests use a synthetic HTTP-compatible llama.cpp endpoint and synthetic ResourceManager execution port. They prove code composition and fail-closed admission, not live inference or Windows ResourceManager integration. The outer application Composition Root, actual host service lifecycle, durable trusted configuration and production trust/evidence providers remain pending.
+
+
+## Local Project Application Composition Root
+
+`local-project-application-composition.mjs` exports `createLocalProjectApplicationComposition()`. It joins host-supplied per-project Runtime registrations and durable Task Stores with one shared host-verified Task Routing Provider, the existing Runtime Registry, the fixed local Model Task Composition Factory and the existing Project Supervisor.
+
+The root checks that Runtime and Task Store registrations have the exact same unique project set. It does not create Project Runtimes, Task Stores, mandate/consent/revocation authorities, task-routing/task-context/verifier providers, operation adapters or a concrete ResourceManager. Those remain host-owned inputs. It does not add another Broker, authority system, queue, journal or provider contract.
+
+Construction is inert. It does not call `supervisor.start()`, run a cycle, start llama.cpp, launch a Windows service or perform inference. The returned `supervisor` retains explicit host lifecycle control.
+
+### Verification boundary
+
+The application-composition contract test uses the real Project Task Store, Project Runtime Registry, Project Supervisor, local Resource Provider, Gateway, Planner and Model-backed Executor with a synthetic Project Runtime, synthetic loopback-compatible llama.cpp endpoint and synthetic ResourceManager lease port. It proves wiring, task routing, durable completion and evidence handoff. It does not prove production mandate verification, Windows native resource enforcement, a live model process, production evidence storage or a full host installation.

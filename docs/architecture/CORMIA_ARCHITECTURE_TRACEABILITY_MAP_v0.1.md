@@ -216,3 +216,12 @@ The branch now contains a fixed-binding decorator at `runtime/host/model-provide
 The host now has `createLlamaCppHostModelTaskComposition()`, which creates the configured llama.cpp adapter, existing generic Core Local Resource Provider, fixed-binding Gateway, Model Task Planner and verifier-gated taskExecutor. It returns the existing `taskExecutor.executeTask()` port for the outer Supervisor composition.
 
 **Classification: PARTIAL / INTEGRATE.** The factory does not construct Runtime Registry, per-project Runtimes, Task Stores, Supervisor or the trusted task-routing/task-context/verifier/resource execution providers. Those remain outer host responsibilities. No new Core authority, provider contract or ResourceManager was created. CI uses synthetic endpoint/ResourceManager fixtures; no live local inference or Windows ResourceManager integration is claimed.
+
+
+## Local Project Application Composition Root — 2026-12-07
+
+**Classification: PARTIAL / SYNTHETICALLY INTEGRATED.** `runtime/host/local-project-application-composition.mjs` connects host-supplied per-project Runtime registrations and durable Task Stores to the existing Project Runtime Registry and Project Supervisor, then injects the fixed local Model Task Executor from the Llama.cpp Model Task Composition Factory. Runtime and Store project sets must match exactly; Registry and Supervisor share one host-verified Task Routing Provider.
+
+The composition root does not create Project Runtimes, Task Stores, mandate/consent/revocation providers, host policy, task authority, Task Routing/Context Providers, operation adapters, independent verifier/evidence writer or concrete ResourceManager. It does not start the Supervisor, launch a process/service or perform inference.
+
+The targeted synthetic integration test uses real Task Store, Registry and Supervisor modules and the actual host Gateway/Planner/Executor factory, but a synthetic Project Runtime, fake local inference endpoint and fake lease execution port. It proves the composition and fail-closed route/evidence path, not production authority, Windows enforcement, live inference or production readiness.

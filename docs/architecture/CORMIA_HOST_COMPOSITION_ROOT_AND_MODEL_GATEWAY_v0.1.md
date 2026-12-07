@@ -91,3 +91,22 @@ No model process is started. No live model or actual Windows ResourceManager is 
 ### CI evidence
 
 The new host CI runs the Gateway tests, factory integration tests, ModelProvider contract tests and generic Local Resource Provider tests. A pass proves the synthetic local composition path only; it is not live inference or production readiness.
+
+
+## 10. Local Project Application Composition Root — integrated host wiring
+
+`runtime/host/local-project-application-composition.mjs` exports `createLocalProjectApplicationComposition()`. It composes the existing host-created per-project Runtime registrations, durable Project Task Stores, one shared host-verified Task Routing Provider, Project Runtime Registry, Llama.cpp Model Task Composition Factory and Project Supervisor.
+
+The root requires the Runtime and Task Store registration sets to match exactly, rejects undeclared top-level and Supervisor configuration fields, and passes the same Task Routing Provider instance to both Registry and Supervisor. The model-backed Executor is connected through the Supervisor's existing `taskExecutor.executeTask()` port. No second Task Store, Runtime Registry, Supervisor, Broker or authority provider is introduced.
+
+### Deliberately host-owned inputs
+
+Project Runtime construction and trusted dependencies remain external: mandate/consent/revocation verification, trusted project context, host policy, task authority, task routing, planning context, operation adapters, independent result verification/evidence persistence, accepted Resource Offers and the concrete ResourceManager execution callback. This root validates the composition boundary; it does not invent or attest those providers.
+
+Construction is inert: it does not start the Supervisor, start a model process, start a Windows service, run a cycle or perform inference. The outer application retains explicit lifecycle control.
+
+### Synthetic integration evidence
+
+The new Node contract suite composes the real durable Project Task Store, Runtime Registry, Supervisor, local Resource Provider, Gateway, Planner and Model-backed Executor with a synthetic Project Runtime, fake loopback-compatible llama.cpp endpoint and fake local lease port. It checks task completion/evidence persistence, rejection of mismatched Runtime/Store project sets, fail-closed routing before model health/inference, and strict rejection of undeclared host configuration.
+
+This proves only the composition seam and synthetic path. It does not establish production trusted authorities, production verifier/evidence writer, Windows native resource enforcement, live llama.cpp inference or a production service lifecycle.

@@ -311,3 +311,23 @@ test("rejects health data from a different provider instance", async () => {
     error => error?.code === "MODEL_PROVIDER_IDENTITY_MISMATCH"
   );
 });
+
+
+test("preserves the ModelProvider string cancellation port and validates its response binding", async () => {
+  const { provider, calls } = makeProvider();
+  provider.cancel = async providerRequestRef => {
+    calls.cancel += 1;
+    assert.equal(providerRequestRef, "synthetic-request:cancel-me");
+    return { providerRequestRef, status: "unsupported" };
+  };
+  const { resourceProvider } = makeResourceProvider();
+  const gateway = createGateway(provider, resourceProvider);
+
+  const result = await gateway.cancel("synthetic-request:cancel-me");
+
+  assert.deepEqual(result, {
+    providerRequestRef: "synthetic-request:cancel-me",
+    status: "unsupported"
+  });
+  assert.equal(calls.cancel, 1);
+});

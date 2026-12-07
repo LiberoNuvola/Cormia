@@ -203,11 +203,12 @@ export function createHostModelProviderGateway({
   };
 
   if (typeof provider.cancel === "function") {
-    gateway.cancel = async input => {
-      requireText(input?.providerRequestRef, "providerRequestRef", 256);
+    // Preserve the ModelProvider port: cancel receives a request-ref string.
+    gateway.cancel = async providerRequestRef => {
+      requireText(providerRequestRef, "providerRequestRef", 256);
       return validateModelCancelResult(
-        await provider.cancel(input),
-        { expectedProviderRequestRef: input.providerRequestRef }
+        await provider.cancel(providerRequestRef),
+        { expectedProviderRequestRef: providerRequestRef }
       );
     };
   }
