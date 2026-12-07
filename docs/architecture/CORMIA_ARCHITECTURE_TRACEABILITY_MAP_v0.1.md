@@ -225,3 +225,12 @@ The host now has `createLlamaCppHostModelTaskComposition()`, which creates the c
 The composition root does not create Project Runtimes, Task Stores, mandate/consent/revocation providers, host policy, task authority, Task Routing/Context Providers, operation adapters, independent verifier/evidence writer or concrete ResourceManager. It does not start the Supervisor, launch a process/service or perform inference.
 
 The targeted synthetic integration test uses real Task Store, Registry and Supervisor modules and the actual host Gateway/Planner/Executor factory, but a synthetic Project Runtime, fake local inference endpoint and fake lease execution port. It proves the composition and fail-closed route/evidence path, not production authority, Windows enforcement, live inference or production readiness.
+
+
+## Host Resource Provider injection and IMMORTAL bridge — 2026-12-07
+
+The host Model Task Composition Factory and Local Project Application Composition Root accept either the host-owned Core Local Resource Provider configuration or an already-composed generic `resourceProvider.withLease()` port. Exactly one input form is required.
+
+This enables direct reuse of the existing `createImmortalResourceProvider()` reference-worker bridge without importing IMMORTAL ResourceManager into the Gateway. The bridge fixes `agent-inference → model-inference` mapping; the Gateway remains dependent only on the generic Core Resource Provider contract.
+
+The host CI now includes the IMMORTAL ResourceManager adapter and provider-composition contract suites. The integrated Application Composition test invokes the actual bridge code with a synthetic ResourceManager, verifying lease snapshot/acquire/release and the fixed operation mapping. Classification remains synthetic adapter integration, not live Windows ResourceManager enforcement or OS quota proof.
