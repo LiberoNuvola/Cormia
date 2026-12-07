@@ -51,3 +51,26 @@ Tests use synthetic ModelProvider and host execution-port doubles plus the actua
 ## Next integration slice
 
 Build the host Composition Root that validates one host Model Binding, creates the concrete adapter and Resource Provider, then injects the Gateway into the existing Model Task Planner and Executor. Keep the application lifecycle/process launch decision separate. Do not duplicate Task Store, Supervisor, Broker, ModelProvider contract or Resource Provider.
+
+
+## Host Model Task Composition Factory
+
+`llama-cpp-model-task-composition.mjs` exports `createLlamaCppHostModelTaskComposition()`. It constructs:
+1. the fixed local llama.cpp ModelProvider from explicit host configuration;
+2. Core's generic `createLocalResourceProvider()` from host-owned offers and `executeWithLocalLease()`;
+3. the fixed-binding Host Model Provider Gateway;
+4. the existing Model Task Planner with a trusted Task Context Provider;
+5. the existing verifier-gated Model-backed Task Executor.
+
+The returned `taskExecutor.executeTask()` port can be supplied to the existing Project Supervisor. The factory does not instantiate Project Runtimes, Runtime Registry, Task Stores or Supervisor; the outer host composes those components and supplies trusted task routing, trust providers and operation adapters.
+
+The factory shares one host clock across the model adapter, Resource Provider and Planner, pins the generation profile and inference offer at construction, rejects unknown configuration keys and requires trusted task-context and independent result-verifier ports. The concrete ResourceManager remains supplied by the host through `executeWithLocalLease()`.
+
+### Verification
+
+```sh
+node --check runtime/host/llama-cpp-model-task-composition.mjs
+node --test runtime/host/model-provider-gateway.test.mjs runtime/host/llama-cpp-model-task-composition.test.mjs runtime/core/model-provider-contract.test.mjs runtime/core/local-resource-provider.test.mjs
+```
+
+Tests use a synthetic HTTP-compatible llama.cpp endpoint and synthetic ResourceManager execution port. They prove code composition and fail-closed admission, not live inference or Windows ResourceManager integration. The outer application Composition Root, actual host service lifecycle, durable trusted configuration and production trust/evidence providers remain pending.

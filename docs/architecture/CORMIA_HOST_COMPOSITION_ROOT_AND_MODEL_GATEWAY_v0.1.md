@@ -1,6 +1,6 @@
 # Cormia Host Composition Root & Model Gateway v0.1
 
-**Status:** first fixed-binding Gateway decorator implemented; application Composition Root is not implemented. Design-only decisions below remain authoritative until explicitly revised.
+**Status:** fixed-binding Gateway decorator and llama.cpp task-composition factory implemented; outer application Composition Root and live host integration remain pending.
 
 ## 1. Scope
 
@@ -67,3 +67,27 @@ The Resource Provider lease is callback-scoped. The Gateway checks it before and
 ## 8. Next slice
 
 Create the host Composition Root that validates the host binding, supplies a concrete ModelProvider, composes the existing generic Resource Provider with the host's actual ResourceManager, and injects the Gateway into the existing Planner/Executor. Do not create a new application lifecycle service until the host startup/lifecycle decision is made explicitly.
+
+
+## 9. Llama.cpp Model Task Composition Factory — first factory slice
+
+`runtime/host/llama-cpp-model-task-composition.mjs` exports `createLlamaCppHostModelTaskComposition()`. It builds the existing llama.cpp adapter, the generic Core Local Resource Provider, the fixed-binding Gateway, the existing Model Task Planner and the verifier-gated Model-backed Task Executor.
+
+The host supplies:
+- explicit local llama.cpp adapter configuration (loopback URL, model ID, descriptor, generation profile and generation limits);
+- owner-accepted/validated local Resource Offers plus the trusted `executeWithLocalLease` port, bound to the concrete local ResourceManager;
+- the fixed inference offer ID, capability profile and requested capacity;
+- trusted Task Context Provider and independent result verifier;
+- optional bounded Planner settings and one shared host clock.
+
+The factory uses one shared clock, pins the same generation profile in adapter/Gateway/Planner, rejects unknown config fields, requires a local descriptor and returns the existing Supervisor `taskExecutor.executeTask()` port plus the composed Gateway/Planner/Resource Provider references.
+
+### Deliberate outer boundary
+
+This is a **Model Task Composition Factory**, not yet the complete application Composition Root. It does not create Project Runtimes, Runtime Registry, Task Stores, Supervisor, task-routing provider, trust providers, operation adapters, durable configuration registry, UI or Windows service. The outer host still owns those dependencies and supplies the returned taskExecutor to its existing Supervisor.
+
+No model process is started. No live model or actual Windows ResourceManager is invoked by its CI tests. Identity remains host-configured rather than independently backend-attested; callback-scoped lease cannot preempt an in-flight inference.
+
+### CI evidence
+
+The new host CI runs the Gateway tests, factory integration tests, ModelProvider contract tests and generic Local Resource Provider tests. A pass proves the synthetic local composition path only; it is not live inference or production readiness.

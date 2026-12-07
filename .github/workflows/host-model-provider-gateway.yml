@@ -37,12 +37,15 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Check Gateway syntax
-        run: node --check runtime/host/model-provider-gateway.mjs
+      - name: Check host composition syntax
+        run: |
+          node --check runtime/host/model-provider-gateway.mjs
+          node --check runtime/host/llama-cpp-model-task-composition.mjs
 
-      - name: Run Gateway and related contract tests
+      - name: Run host composition and related contract tests
         run: |
           node --test \
             runtime/host/model-provider-gateway.test.mjs \
+            runtime/host/llama-cpp-model-task-composition.test.mjs \
             runtime/core/model-provider-contract.test.mjs \
             runtime/core/local-resource-provider.test.mjs
