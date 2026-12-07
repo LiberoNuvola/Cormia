@@ -287,7 +287,7 @@ test("outer host composition wires durable Task Store → Supervisor → Runtime
 });
 
 test("fails before composition when Project Runtime and Task Store project sets differ", async () => {
-  const harness = await makeHarness({ storeProjectRef: "project:wrong-registration" });
+  const harness = await makeHarness();
   try {
     assert.throws(
       () => createLocalProjectApplicationComposition({

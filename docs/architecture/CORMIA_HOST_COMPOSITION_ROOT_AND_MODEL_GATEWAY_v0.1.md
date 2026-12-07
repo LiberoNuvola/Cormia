@@ -64,9 +64,11 @@ The Resource Provider lease is callback-scoped. The Gateway checks it before and
 - Response mismatch is rejected and not rewritten.
 - Targeted Node-native tests run in GitHub Actions. A green synthetic suite is not live inference or production readiness.
 
-## 8. Next slice
+## 8. Implementation sequence and next boundary
 
-Create the host Composition Root that validates the host binding, supplies a concrete ModelProvider, composes the existing generic Resource Provider with the host's actual ResourceManager, and injects the Gateway into the existing Planner/Executor. Do not create a new application lifecycle service until the host startup/lifecycle decision is made explicitly.
+The initial host Composition Root target is now implemented by the Local Project Application Composition Root in section 10: it connects already-constructed Project Runtimes and durable Task Stores to the existing Runtime Registry and Supervisor and injects the fixed local Model Task Executor.
+
+The next boundary is a separately authorized local-host integration smoke using the user's actual configured llama.cpp endpoint and ResourceManager port. This must remain distinct from the synthetic CI composition test. Do not start a model, Supervisor service or Windows process as a side effect of constructing the composition.
 
 
 ## 9. Llama.cpp Model Task Composition Factory — first factory slice

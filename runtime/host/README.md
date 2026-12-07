@@ -87,3 +87,5 @@ Construction is inert. It does not call `supervisor.start()`, run a cycle, start
 ### Verification boundary
 
 The application-composition contract test uses the real Project Task Store, Project Runtime Registry, Project Supervisor, local Resource Provider, Gateway, Planner and Model-backed Executor with a synthetic Project Runtime, synthetic loopback-compatible llama.cpp endpoint and synthetic ResourceManager lease port. It proves wiring, task routing, durable completion and evidence handoff. It does not prove production mandate verification, Windows native resource enforcement, a live model process, production evidence storage or a full host installation.
+
+The host CI also preserves the ModelProvider cancellation method's string argument contract and validates that its receipt is bound to the exact provider request reference.
