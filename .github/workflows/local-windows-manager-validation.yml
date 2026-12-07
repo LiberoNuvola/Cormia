@@ -1,0 +1,67 @@
+name: Local Windows Manager Validation
+
+on:
+  push:
+    branches:
+      - work/exp-generalization-crosswalk
+    paths:
+      - "tools/local-windows/**"
+      - ".github/workflows/local-windows-manager-validation.yml"
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "tools/local-windows/**"
+      - ".github/workflows/local-windows-manager-validation.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  powershell-parse:
+    name: Parse Windows maintenance scripts
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Validate PowerShell syntax
+        shell: pwsh
+        run: |
+          $files = Get-ChildItem -LiteralPath "tools/local-windows" -Filter "*.ps1" -File
+          if ($files.Count -lt 4) {
+            throw "Expected installer, updater, doctor, test runner and manager scripts."
+          }
+
+          foreach ($file in $files) {
+            $tokens = $null
+            $parseErrors = $null
+            [System.Management.Automation.Language.Parser]::ParseFile(
+              $file.FullName,
+              [ref]$tokens,
+              [ref]$parseErrors
+            ) | Out-Null
+
+            if ($parseErrors.Count -gt 0) {
+              Write-Host "PowerShell parse errors in $($file.Name):"
+              $parseErrors | Format-List | Out-String | Write-Host
+              throw "PowerShell syntax validation failed."
+            }
+            Write-Host "PASS: $($file.Name)"
+          }
+
+          $launcher = "tools/local-windows/Start-Cormia-Manager.cmd"
+          $readme = "tools/local-windows/README.md"
+          if (-not (Test-Path -LiteralPath $launcher)) { throw "Windows launcher is missing." }
+          if (-not (Test-Path -LiteralPath $readme)) { throw "Local manager README is missing." }
+
+      - name: Confirm no model artifacts are vendored
+        shell: pwsh
+        run: |
+          $forbidden = Get-ChildItem -LiteralPath "tools/local-windows" -Recurse -File |
+            Where-Object { $_.Extension -in @(".gguf", ".colibri", ".dll", ".exe", ".onnx") }
+          if ($forbidden.Count -gt 0) {
+            $forbidden | Select-Object -ExpandProperty FullName | Write-Host
+            throw "Local model/runtime binaries must not be committed to this package."
+          }

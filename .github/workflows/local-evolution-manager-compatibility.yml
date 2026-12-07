@@ -6,12 +6,18 @@ on:
     paths:
       - "runtime/reference-worker/immortal-evolution-manager-adapter.mjs"
       - "runtime/reference-worker/immortal-evolution-manager-adapter.test.mjs"
+      - "runtime/reference-worker/immortal-evolution-manager-host-controller.mjs"
+      - "runtime/reference-worker/immortal-evolution-manager-host-controller.test.mjs"
+      - "runtime/reference-worker/LOCAL_EVOLUTION_MANAGER_ADAPTER.md"
       - ".github/workflows/local-evolution-manager-compatibility.yml"
   pull_request:
     branches: [main]
     paths:
       - "runtime/reference-worker/immortal-evolution-manager-adapter.mjs"
       - "runtime/reference-worker/immortal-evolution-manager-adapter.test.mjs"
+      - "runtime/reference-worker/immortal-evolution-manager-host-controller.mjs"
+      - "runtime/reference-worker/immortal-evolution-manager-host-controller.test.mjs"
+      - "runtime/reference-worker/LOCAL_EVOLUTION_MANAGER_ADAPTER.md"
       - ".github/workflows/local-evolution-manager-compatibility.yml"
   workflow_dispatch:
 
@@ -32,8 +38,13 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Check adapter syntax
-        run: node --check runtime/reference-worker/immortal-evolution-manager-adapter.mjs
+      - name: Check adapter and host-controller syntax
+        run: |
+          node --check runtime/reference-worker/immortal-evolution-manager-adapter.mjs
+          node --check runtime/reference-worker/immortal-evolution-manager-host-controller.mjs
 
-      - name: Run adapter contract tests
+      - name: Run candidate adapter contracts
         run: node --test runtime/reference-worker/immortal-evolution-manager-adapter.test.mjs
+
+      - name: Run trusted-host evaluation contracts
+        run: node --test runtime/reference-worker/immortal-evolution-manager-host-controller.test.mjs

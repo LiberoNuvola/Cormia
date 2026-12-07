@@ -63,22 +63,6 @@ function fakeManager({ status = "candidate_open", patchResult = null } = {}) {
   };
   return manager;
 }
-function hostEvidence() {
-  return {
-    workspaceVerify: {
-      tool: "workspace_verify", ok: true,
-      files: [
-        { path: "resource-manager.mjs", ok: true, sha256: "a".repeat(64) },
-        { path: "evolution-manager.mjs", ok: true, sha256: "b".repeat(64) }
-      ]
-    },
-    workspaceTest: {
-      tool: "workspace_test", ok: true, exitCode: 0, timedOut: false,
-      image: "node:22-alpine", network: "none", workspaceMount: "candidate-only-read-only"
-    }
-  };
-}
-
 test("starts only from the fixed four-file source map", async () => {
   const manager = fakeManager();
   const result = await startEvolutionRun(manager, "Improve local resource lease reliability");
@@ -157,24 +141,21 @@ test("patches implementation files only with exact SHA and anchor count", async 
   }), /implementation modules/);
 });
 
-test("accepts only successful host-produced syntax and candidate-only test evidence", async () => {
-  const manager = fakeManager();
-  const adapter = await bindEvolutionRun(manager, runId);
-  const evidence = hostEvidence();
-  await adapter.evaluateFromTrustedHost(evidence);
-  assert.equal(manager.state.evaluated.length, 1);
-  await assert.rejects(() => adapter.evaluateFromTrustedHost({
-    ...evidence,
-    workspaceTest: { ...evidence.workspaceTest, network: "bridge" }
-  }), /host-produced/);
+test("exposes only the candidate-facing allowlist; evaluation and promotion are absent", async () => {
+  const adapter = await bindEvolutionRun(fakeManager(), runId);
+  assert.deepEqual(Object.keys(adapter).sort(), [
+    "applyPatch", "readCandidate", "reviewPacket", "runId", "writeCandidate"
+  ]);
+  assert.equal("evaluateFromTrustedHost" in adapter, false);
+  assert.equal("promote" in adapter, false);
 });
 
-test("returns a human review packet but permanently denies runtime promotion", async () => {
+test("returns a human review packet without exposing a promotion operation", async () => {
   const manager = fakeManager();
   const adapter = await bindEvolutionRun(manager, runId);
   const packet = await adapter.reviewPacket({ runId });
   assert.equal(packet.runId, runId);
-  await assert.rejects(() => adapter.promote(), /prohibited/);
+  assert.equal(typeof adapter.promote, "undefined");
   assert.equal(manager.state.promoted, false);
 });
 

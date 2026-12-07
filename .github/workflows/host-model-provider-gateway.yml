@@ -1,0 +1,63 @@
+name: Host Model Provider Gateway
+
+on:
+  push:
+    branches:
+      - work/exp-generalization-crosswalk
+    paths:
+      - "runtime/host/**"
+      - "runtime/core/model-provider-contract.mjs"
+      - "runtime/core/local-resource-provider.mjs"
+      - "runtime/core/local-resource-provider.test.mjs"
+      - "runtime/reference-worker/immortal-resource-manager-adapter.mjs"
+      - "runtime/reference-worker/immortal-resource-manager-adapter.test.mjs"
+      - "runtime/reference-worker/immortal-resource-provider-composition.mjs"
+      - "runtime/reference-worker/immortal-resource-provider-composition.test.mjs"
+      - ".github/workflows/host-model-provider-gateway.yml"
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "runtime/host/**"
+      - "runtime/core/model-provider-contract.mjs"
+      - "runtime/core/local-resource-provider.mjs"
+      - "runtime/core/local-resource-provider.test.mjs"
+      - "runtime/reference-worker/immortal-resource-manager-adapter.mjs"
+      - "runtime/reference-worker/immortal-resource-manager-adapter.test.mjs"
+      - "runtime/reference-worker/immortal-resource-provider-composition.mjs"
+      - "runtime/reference-worker/immortal-resource-provider-composition.test.mjs"
+      - ".github/workflows/host-model-provider-gateway.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  gateway-contract:
+    name: Fixed-binding Gateway and Resource Provider contracts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout exact revision
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Check host composition syntax
+        run: |
+          node --check runtime/host/model-provider-gateway.mjs
+          node --check runtime/host/llama-cpp-model-task-composition.mjs
+          node --check runtime/host/local-project-application-composition.mjs
+
+      - name: Run host composition and related contract tests
+        run: |
+          node --test \
+            runtime/host/model-provider-gateway.test.mjs \
+            runtime/host/llama-cpp-model-task-composition.test.mjs \
+            runtime/host/local-project-application-composition.test.mjs \
+            runtime/core/model-provider-contract.test.mjs \
+            runtime/core/local-resource-provider.test.mjs \
+            runtime/reference-worker/immortal-resource-manager-adapter.test.mjs \
+            runtime/reference-worker/immortal-resource-provider-composition.test.mjs

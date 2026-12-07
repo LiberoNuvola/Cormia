@@ -1,6 +1,6 @@
 # Local Evolution Manager adapter
 
-**Status:** proposed trusted-host wrapper; not connected to the existing Agent.
+**Status:** host-only evaluation contract; still not connected to the existing Agent or Runtime tool registry.
 
 The existing SelfImprovementManager has a deliberately narrow candidate lifecycle:
 - fixed source snapshot and baseline/candidate trees;
@@ -9,13 +9,13 @@ The existing SelfImprovementManager has a deliberately narrow candidate lifecycl
 - host syntax verification and isolated read-only Docker testing;
 - evidence-gated evaluation;
 - human review packet;
-- automatic promotion always disabled.
+- automatic promotion disabled.
 
-This Cormia adapter mirrors the boundary and binds every candidate operation to a run ID selected by trusted host code.
+Cormia keeps the candidate API and evaluation controller separate. The candidate API never contains an evaluation or promotion method.
 
 ## Fixed source profile
 
-The start helper accepts exactly four source-map keys:
+The candidate adapter accepts exactly four source-map keys:
 - `resource-manager.mjs`
 - `evolution-manager.mjs`
 - `resource-manager.test.mjs`
@@ -23,53 +23,95 @@ The start helper accepts exactly four source-map keys:
 
 The two baseline test entries must both map to the existing `self-improvement.test.mjs`. Source paths must be the corresponding files under `<workspaceRoot>/self-improvement`. The LLM cannot choose source paths.
 
-## Candidate operation contract
+## Candidate-facing operation allowlist
 
-- Reads are limited to the two implementation modules, the two immutable baseline test copies, and `candidate-*.test.mjs` files; at most 120 lines per call.
-- New candidate files must match `candidate-<name>.test.mjs`, remain ≤64 KiB, and pass the same high-confidence credential-pattern guard used by the current Agent.
-- Patches may target only `resource-manager.mjs`, `evolution-manager.mjs`, or a candidate-specific test. Baseline tests are immutable. Patches require a full SHA-256 and exact anchor occurrence count.
-- Every method checks the requested run ID against the adapter's bound run ID.
-- Run listing returns summaries only, not candidate contents or journals.
+`bindEvolutionRun(manager, runId)` returns only:
+- `readCandidate`: allowlisted source/baseline/candidate-test reads, at most 120 lines;
+- `writeCandidate`: candidate-specific tests only, at most 64 KiB, credential-pattern scan;
+- `applyPatch`: two implementation modules or candidate-specific tests, full SHA-256 precondition and exact anchor count;
+- `reviewPacket`: bounded human-review packet;
+- `runId`: fixed run identity.
 
-## Trusted-host evaluation
+The returned object's exact keys are contract-tested. It has no `evaluateFromTrustedHost`, `evaluate` or `promote` operation. Do not construct model tools by enumerating every export in the reference-worker directory: register this explicit allowlist only.
 
-`evaluateFromTrustedHost` is a host-only method and must never be exposed as a model tool. It accepts only:
-- successful `workspace_verify` evidence for both implementation modules with full SHA-256 values;
-- successful `workspace_test` evidence with exit code 0, no timeout, fixed image `node:22-alpine`, network `none`, and a candidate-only read-only mount.
+## Host-only evaluation controller
 
-Only then does it call the existing SelfImprovementManager evaluation. These records are host-generated measurements, not model claims. The adapter does not execute candidate code itself.
+Evaluation is isolated in `immortal-evolution-manager-host-controller.mjs`. The only intended caller is trusted host orchestration code. It must not be registered as a model tool or exposed through a generic tool-discovery surface.
+
+The controller requires a new host-manager port and has **no fallback** to the legacy `evaluate()` method:
+
+```js
+await manager.evaluateIfCandidateSnapshot(runId, {
+  expectedCandidateDigest,
+  candidateSnapshot,
+  evidence: {
+    workspaceVerify,
+    workspaceTest,
+    benchmark,
+    capabilityEvidence,
+    evaluationProfileId
+  }
+});
+
+// Required return shape:
+{
+  runId,
+  candidateDigest, // digest actually checked under the manager lock
+  evaluation      // existing evaluation result
+}
+```
+
+The controller calls this port only after checking:
+- the run is still `candidate_open`;
+- `workspace_verify` contains exactly one successful SHA-256 entry for each implementation module, with no duplicate, missing or extra path;
+- the controller re-reads both candidate files and both hashes match the syntax receipt;
+- both receipts bind the same run ID, fixed source-map digest and candidate digest;
+- receipt IDs are distinct and include runner/job IDs and UTC time windows;
+- the test receipt identifies the candidate-only, read-only, no-network profile, has an image digest that exactly matches the immutable `expectedImageDigest` supplied by trusted host configuration, and binds the mount to the candidate digest. The host runner must independently confirm that the local Docker image ID/RepoDigest corresponds to that approved digest before starting the container; the controller rejects a merely well-formed but unapproved digest.
+
+**The manager-side port is the atomic boundary.** Its implementation must acquire one exclusive per-run lock, then inside that same critical section:
+1. reload the run state and require `candidate_open`;
+2. re-read the exact candidate implementation files from disk, recompute their SHA-256 values and the canonical candidate digest from the file bytes (not from caller-provided metadata);
+3. compare that digest with `expectedCandidateDigest` and the supplied snapshot;
+4. validate the evidence binding and compute the evaluation;
+5. append the evaluation event and save the state before releasing the lock;
+6. return the run ID, digest actually checked and evaluation result.
+
+Every operation that can create, replace, patch or otherwise mutate candidate files/state — including `writeCandidate` and `patchCandidate` — must acquire the **same per-run lock**. A controller-only lock is insufficient. If more than one manager process can access the same runs directory, the lock must also serialize across processes. The manager must never call the legacy read-then-evaluate sequence outside this critical section.
+
+The host controller verifies the manager's return envelope and refuses a missing or mismatched digest. Contract tests use a fake manager to exercise the port and simulate candidate drift between controller pre-read and the manager compare-and-set. They do not prove that the local manager's lock implementation is correct.
+
+## Trust limits that remain
+
+The receipt fields are host-generated evidence objects, not digital signatures. The controller checks that the test receipt's `imageDigest` exactly equals a host-supplied `expectedImageDigest` with SHA-256 digest form; it cannot itself establish who produced a JSON receipt or whether the host runner truthfully inspected and executed that immutable local image. The trusted host runner must verify the image ID/RepoDigest before invocation and keep receipt construction outside model-controlled code. The historical local manager interface exposed `evaluate()`, not `evaluateIfCandidateSnapshot()`; the new controller therefore rejects that legacy manager until the local source implements the required shared-lock compare-and-set port. The currently available source excerpts are historical and are not a live audit of the present PC files. R1 remains **OPEN** until the port is implemented and tested against the actual manager and runner.
+
+R2 is only partially addressed at the interface boundary: the candidate object no longer carries privileged evaluation/promotion methods, and tests assert its exact keys. A real Agent/Runtime tool registry has not been found or wired; before integration it must register only the candidate allowlist and exclude the host-controller module. No code change here enables a new Agent loop.
 
 ## Promotion boundary
 
-`reviewPacket` returns the existing human review packet. `promote()` always rejects. Candidate eligibility is not production approval, code safety proof or authority to change the running Agent.
+Candidate eligibility is not production approval, code safety proof or authority to change the running Agent. The reference adapter has no promotion method. Human review remains external and independent.
+
+## Verification scope
+
+The GitHub Actions compatibility workflow runs syntax checks and both Node-native adapter suites. These are isolated contract tests using fake managers and synthetic receipts. They do not run the local Windows Agent, Granite, Docker, the user's actual Evolution Manager, or an actual candidate lifecycle. The aggregate local probe continues to inspect existing journals and read a bounded candidate excerpt only; it does not evaluate or promote.
 
 
+## Exact Docker image pin — 6 December 2026
 
-## Verification evidence
+The host controller now requires an explicit `expectedImageDigest` argument from trusted host configuration. The test receipt is accepted only when its `imageDigest` is exactly equal to that approved value and both have the full `sha256:<64 lowercase hex>` form. A floating image tag or an arbitrary syntactically valid digest is insufficient. The host runner remains responsible for confirming the local image's RepoDigest and executing by immutable image ID with image pulling disabled. This binds the controller's evaluation profile to an approved image reference; it does not cryptographically authenticate the host process or Docker daemon.
 
-- **Adapter unit contracts:** 13 tests passed in the isolated review environment.
-- **Real-manager smoke test:** the adapter was exercised against the actual `SelfImprovementManager` source copied into a disposable temporary workspace. It created a temporary run, read a candidate source file, created a candidate-specific test, applied a SHA-preconditioned patch, listed the open run and confirmed that promotion is denied. The temporary workspace was deleted afterward. No user PC files or live Agent state were touched.
-- **GitHub Actions:** [Local Evolution Manager Adapter Compatibility run #1](https://github.com/LiberoNuvola/Cormia/actions/runs/41464055794) completed **SUCCESS** at `f65a7852b31b96b08c48527c3a5ccda8c53188ee`; syntax and all adapter contract tests passed.
+## Full candidate-tree snapshot v2 — 5 December 2026
 
-These checks do not run Docker against the user's local setup, do not invoke Granite, and do not evaluate or promote an actual candidate. The aggregate local probe at `scripts/verify-local-runtime-adapters.mjs` can validate existing Windows run journals and read one line from an open candidate without creating or modifying a run.
+The host controller requires `manager.readCandidateSnapshot(runId)`. Its result contains:
+- `schema: cormia-evolution-candidate-snapshot-v2`;
+- `runId` and the fixed `sourceMapDigest`;
+- `candidateDigest`, calculated over the complete candidate file set;
+- `files`, with one `{path, bytes, sha256}` entry for every file currently in the candidate tree.
 
-## Limitations
+The complete tree includes both implementation modules, the duplicated baseline test entries created by the source map, and any candidate-authored test files. The `workspace_verify` receipt still lists exactly the two implementation modules, while its `candidateDigest` and the `workspace_test.mountDigest` bind the full candidate tree. This prevents a test-only edit after the isolated test run from reusing an older passing receipt.
 
-This wrapper does not:
-- launch or wire the local agent;
-- provide a new scheduler, peer task intake or background process;
-- mutate live source files;
-- bypass /evolve explicit user initiation;
-- authorize changes to the Agent, Coding Workspace, configuration, MCP, protocol repository or baseline tests;
-- make the hash-linked journal a digital signature;
-- provide cryptographic proof of correctness;
-- create CRC, receipts, on-chain commitments or wallet actions.
+The local `SelfImprovementManager` source supplied for this change implements the v2 snapshot contract. Its compare-and-set operation re-reads all candidate files and recomputes the digest under the same per-run lock as writes and patches. The Cormia controller and fake-manager contract tests have been aligned to v2.
 
-The current evolution manager remains a local prototype whose journal and candidate tree are stored on the local filesystem. A future networked adapter must preserve these boundaries and add its own manifest, authorization, persistence and evidence protocol.
+Verification performed in the isolated Node.js verification environment: 57/57 local Evolution Manager tests passed, including a separate Node process writing to the same run and a patch/evaluation race; 14/14 Cormia host-controller contract tests passed. A synthetic bridge check exercised the Cormia host controller against the modified manager source and matched the source-map/full-tree digests. These are not a native Windows execution of the user's installed Agent or Docker runner, and they do not authenticate real runner receipts or pin verification.
 
-
-## Verification evidence
-
-Thirteen Node-native adapter contract tests pass in the isolated review environment. A dedicated GitHub Actions workflow now checks syntax and all adapter contracts. The workflow result is recorded after it completes.
-
-These are adapter-boundary tests using a fake manager. They do not claim that a real run was started, that candidate code was evaluated, or that the local Windows/Docker environment was exercised.
+R1 remains open until the modified manager files are installed and tested on the Windows host with the actual runner and receipt producer. R2 remains not integrated until the real Agent/Runtime registry is tested with the explicit candidate allowlist and the host controller excluded.
