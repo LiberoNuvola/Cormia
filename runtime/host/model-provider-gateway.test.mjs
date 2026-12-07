@@ -215,7 +215,7 @@ test("runs one task-bound inference under the fixed Resource Offer and validates
 test("fails closed when the Resource Provider denies or expires the inference offer", async () => {
   for (const resourceOptions of [
     { deny: true },
-    { expiresAt: "2026-12-07T03:00:00.000Z" }
+    { expiresAt: "2026-12-07T03:20:00.000Z" }
   ]) {
     const { provider, calls } = makeProvider();
     const { resourceProvider, calls: leaseCalls } = makeResourceProvider(resourceOptions);
