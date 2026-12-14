@@ -22,7 +22,7 @@ The workflow has contents: read, no secrets, no OIDC permission and no write per
 
 ## Two-commit packet protocol
 
-1. Packet commit A freezes the workflow, harness, fixture, four tracked Cormia source modules and the Base64-pinned MissionTaskBridge source bytes. Its full SHA is 06ed4f08644ea5e702c752436e9955f107e0ad6a.
+1. Packet commit A freezes the workflow, harness, fixture, four tracked Cormia source modules and the Base64-pinned MissionTaskBridge source bytes. Its full SHA is 97542e1ce5d2ac281870a20acead1d46f52454e1.
 2. Policy commit B declares the exact repository, check context, GitHub Actions App ID, packetSha and complete source/config list in .fluxpoint-gates.json. Every file named by ci.config remains byte-identical between A and B.
 3. After the candidate branch is pushed and a PR workflow completes, a trusted maintainer invokes the pinned upstream Flux Point attest.py --ci --pr N --wait from a separate local checkout. The PR head is resolved by GitHub; no caller-selected SHA is used. The upstream Forge reader must verify the required App/context, exact PR head, complete listings and identical config blobs against packet A before it records a witness=forge row.
 
@@ -39,7 +39,7 @@ The manifest is not included in its own ci.config comparison: it contains packet
 
 ## Candidate commits
 
-- Packet A: 06ed4f08644ea5e702c752436e9955f107e0ad6a
+- Packet A: 97542e1ce5d2ac281870a20acead1d46f52454e1
 - Policy B: created locally after Packet A; see the branch history.
 - Branch: candidate/pa04-forge-ci-20261214
 - Neither commit has been pushed; no PR or remote CI run exists yet.

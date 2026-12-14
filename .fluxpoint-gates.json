@@ -2,5 +2,48 @@
   "version": 1,
   "gates": {
     "pa04-cormia-fixture": "bash scripts/pa04/pa04-harness.sh"
+  },
+  "ci": {
+    "forge": "github",
+    "repository": "LiberoNuvola/Cormia",
+    "contexts": [
+      "PA-04 / Flux Point fixture"
+    ],
+    "witness": {
+      "statusCreators": [],
+      "checkRunApps": [
+        15368
+      ]
+    },
+    "packetSha": "97542e1ce5d2ac281870a20acead1d46f52454e1",
+    "config": [
+      ".gitignore",
+      ".github/workflows/pa04-forge-witness.yml",
+      "scripts/pa04/pa04-harness.sh",
+      "runtime/core/project-task-store.mjs",
+      "runtime/core/model-evidence-snapshot-resolver.mjs",
+      "runtime/core/model-evidence-observer.mjs",
+      "runtime/core/model-evidence-advisory-artifact-store.mjs",
+      "docs/research/fixtures/pa04-jev-fluxpoint-crossbinding-2026-12-14/jev-fluxpoint-crossbinding-fixture.mjs",
+      "docs/research/fixtures/pa04-jev-fluxpoint-crossbinding-2026-12-14/mission-task-bridge.mjs.source.b64"
+    ],
+    "covers": {
+      "pa04-cormia-fixture": {
+        "contexts": [
+          "PA-04 / Flux Point fixture"
+        ],
+        "config": [
+          ".gitignore",
+          ".github/workflows/pa04-forge-witness.yml",
+          "scripts/pa04/pa04-harness.sh",
+          "runtime/core/project-task-store.mjs",
+          "runtime/core/model-evidence-snapshot-resolver.mjs",
+          "runtime/core/model-evidence-observer.mjs",
+          "runtime/core/model-evidence-advisory-artifact-store.mjs",
+          "docs/research/fixtures/pa04-jev-fluxpoint-crossbinding-2026-12-14/jev-fluxpoint-crossbinding-fixture.mjs",
+          "docs/research/fixtures/pa04-jev-fluxpoint-crossbinding-2026-12-14/mission-task-bridge.mjs.source.b64"
+        ]
+      }
+    }
   }
 }
