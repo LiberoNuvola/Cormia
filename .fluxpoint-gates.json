@@ -1,0 +1,6 @@
+{
+  "version": 1,
+  "gates": {
+    "pa04-cormia-fixture": "bash scripts/pa04/pa04-harness.sh"
+  }
+}

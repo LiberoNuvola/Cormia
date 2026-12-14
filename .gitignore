@@ -29,3 +29,6 @@ coverage/
 Thumbs.db
 .vscode/
 .idea/
+
+# Flux Point local witness state (never commit local attestations)
+.claude/fluxpoint/
