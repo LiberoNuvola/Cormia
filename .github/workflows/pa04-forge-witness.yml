@@ -1,0 +1,82 @@
+name: PA-04 Forge Witness Candidate
+
+on:
+  pull_request:
+    branches:
+      - main
+      - work/exp-generalization-crosswalk
+    paths:
+      - .github/workflows/pa04-forge-witness.yml
+      - .fluxpoint-*.json
+      - scripts/pa04/**
+      - docs/research/fixtures/pa04-jev-fluxpoint-crossbinding-2026-12-14/mission-task-bridge.mjs.source.b64
+      - runtime/core/project-task-store.mjs
+      - runtime/core/model-evidence-snapshot-resolver.mjs
+      - runtime/core/model-evidence-observer.mjs
+      - runtime/core/model-evidence-advisory-artifact-store.mjs
+      - docs/research/fixtures/pa04-jev-fluxpoint-crossbinding-2026-12-14/**
+
+  push:
+    branches:
+      - candidate/pa04-forge-ci-20261214-v2
+    paths:
+      - .github/workflows/pa04-forge-witness.yml
+      - .fluxpoint-*.json
+      - scripts/pa04/**
+      - docs/research/fixtures/pa04-jev-fluxpoint-crossbinding-2026-12-14/mission-task-bridge.mjs.source.b64
+      - runtime/core/project-task-store.mjs
+      - runtime/core/model-evidence-snapshot-resolver.mjs
+      - runtime/core/model-evidence-observer.mjs
+      - runtime/core/model-evidence-advisory-artifact-store.mjs
+      - docs/research/fixtures/pa04-jev-fluxpoint-crossbinding-2026-12-14/**
+
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pa04-forge-witness-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pa04-fixture:
+    name: PA-04 / Flux Point fixture
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout the exact event commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+
+      - name: Set up the pinned Node.js runtime
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22.15.0
+
+      - name: Verify the checked-out commit
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          printf '%s\n' "$EXPECTED_SHA" > /tmp/pa04-expected-sha
+          git rev-parse HEAD > /tmp/pa04-actual-sha
+          cmp -s /tmp/pa04-expected-sha /tmp/pa04-actual-sha
+          git status --porcelain --untracked-files=all > /tmp/pa04-status
+          test ! -s /tmp/pa04-status
+          node --version > /tmp/pa04-node-version
+          printf '%s\n' 'v22.15.0' > /tmp/pa04-node-expected
+          cmp -s /tmp/pa04-node-expected /tmp/pa04-node-version
+
+      - name: Run the bounded PA-04 fixture
+        shell: bash
+        run: bash scripts/pa04/pa04-harness.sh
+
+      - name: Verify the fixture left the checkout clean
+        run: |
+          git status --porcelain --untracked-files=all > /tmp/pa04-final-status
+          test ! -s /tmp/pa04-final-status
