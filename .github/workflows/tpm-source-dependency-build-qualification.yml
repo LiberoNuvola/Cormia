@@ -389,3 +389,6 @@ jobs:
             tests/qualification/tss-net-hmac-simulator/packages.lock.json
             deps/TSS.MSR/TSS.NET/bin/TSS.Net/Release/net10.0/TSS.Net.dll
             deps/ms-tpm-20-ref/TPMCmd/Simulator/src/tpm2-simulator
+            tests/qualification/go-tpm-hmac-simulator/go.mod
+            tests/qualification/go-tpm-hmac-simulator/go.sum
+            tests/qualification/go-tpm-hmac-simulator/main.go

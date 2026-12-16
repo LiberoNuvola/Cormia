@@ -140,7 +140,6 @@ func run() error {
 
 	observed := &observedTransport{inner: raw}
 
-	ownerAuth := []byte{}
 	dataAuth := make([]byte, 32)
 	counterAuth := make([]byte, 32)
 	if _, err := rand.Read(dataAuth); err != nil {
