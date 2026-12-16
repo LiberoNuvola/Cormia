@@ -24,6 +24,10 @@ Therefore:
 
 - Reuse the existing planned Host Authority Windows service and authenticated Named Pipe boundary as the single host process boundary; do not create a second service, Supervisor, Registry or generic storage daemon.
 - Do **not** broaden the Project Mandate Store reader, descriptor store or bootstrap-pin Trust Store into a route writer.
+
+The 14 December Mandate Store candidate has a deliberately different writer model: SYSTEM and a separately enrolled operator user SID are the write principals; Host Authority is read-only, Administrators are read-only and Runtime is excluded. The operator SID is not trusted from a shape check; it must come from a host-owned enrollment source and an authenticated interactive consent-channel token. This ACL must **not** be copied wholesale to the route catalog. A Task Route record is committed by the Host Authority issuer only after it has verified task admission, project binding, mandate, operator consent and revocation. The proposed route namespace therefore requires a separately reviewed DACL in which only the authenticated Host Authority service can append; Runtime receives only the read-only verified route result through the pipe and has no direct filesystem access. The exact SYSTEM/Administrators/service SID ACE set remains open for owner/security review.
+
+The 14 December native Mandate Store reader and service-host code are still candidate-only and not present in the published branch snapshot as of this design review; the service is not registered on the machine. Their existence in the dirty local worktree or Notion history is not proof of a deployed service or qualified ACL.
 - Keep a physically/logically separate Task Route Catalog namespace and API. Mandate records, descriptor/pins, PA-04 consent state, revocation state and route records must not share an interchangeable record namespace or authority.
 - Runtime/Core may receive only the read-only verified route result through the existing Core port contract. It must not receive the catalog writer, catalog path, signing-key handle or arbitrary storage commands.
 - Route issuance remains an Host Authority operation, called only after independent host resolution of task admission, active project registration, Project Binding, mandate, operator identity/consent, revocation and issuer/key identity.
@@ -48,6 +52,8 @@ The writer is private to Host Authority. It accepts a complete signed route rece
 - writes from Runtime, the model, arbitrary user processes or callers without the required host-side authorization.
 
 The issuer performs post-commit read-back through the read-only verifier and returns success only after exact task/project/manifest/binding/readback agreement. A crash after a durable commit but before the response must be retry-safe: the next request revalidates current authorities and returns the same immutable route, never a second binding.
+
+The current `authenticated-task-route-issuer.mjs` itself is hard-coded `productionEligible=false`, even when its injected ports are marked production-eligible. This is an intentional candidate ceiling, not a defect to bypass with a wrapper flag. A production adoption would require a separately reviewed, versioned composition/issuer contract whose eligibility is derived from all required real provider identities, service ownership and evidence; the current candidate must remain non-production.
 
 ## 4. Storage and recovery requirements before implementation
 
