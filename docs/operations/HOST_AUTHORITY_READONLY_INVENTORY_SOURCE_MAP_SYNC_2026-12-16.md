@@ -37,7 +37,11 @@ The local Windows candidate worktree executed before publication:
 - The new revocation mapping regression confirms that all four source paths can be observed while the provider snapshot remains `availability=unavailable`, `productionEligible=false`, `hostOwned=false`, `identityVerified=false`, and `evidenceStatus=none`.
 - The collector's tests confirm that observations are read-only and do not mutate the supplied source tree.
 
-The dedicated GitHub Actions workflow repeats syntax and test checks on `windows-latest`. Its CI result is a separate gate and must be inspected after this commit.
+The dedicated GitHub Actions workflow ran on `windows-latest`:
+
+- [Run #1](https://github.com/LiberoNuvola/Cormia/actions/runs/49884100304) failed in the Windows tests because the runner exposes its temporary/workspace directories through redirected or junction-backed paths. The tests passed the nominal temp path to code that correctly rejects non-canonical roots.
+- The production canonical-path and reparse-point checks were not weakened. The two test helpers now pass the canonical path returned by `realpath`; the negative test continues to pass a junction alias and confirms it is rejected.
+- [Run #2](https://github.com/LiberoNuvola/Cormia/actions/runs/49884419487) completed with **SUCCESS**: Windows checkout, Node setup, syntax checks, and **43 tests passed / 0 failed / 0 skipped**.
 
 ## Explicit non-claims
 
