@@ -219,3 +219,13 @@ The next adapter experiment must remain a fake/offline port contract test first.
 - `GO-2026-7038`: fixed by moving the qualification toolchain to Go `1.27.5`; no longer reported.
 - `GO-2026-5024`: `golang.org/x/sys` moved from `v0.8.0` to fixed `v0.44.0`; Windows TBS packages cross-build and govulncheck no longer reports it.
 - Cormia production/runtime still does not depend on either TPM library; `productionEligible=false`.
+
+## 15. Local candidate integration gate — 66/66 — 2026-12-16
+
+The selected local candidate files have been published on branch `work/reconcile-exp-generalization-20261212` (anchor/store/codec source and tests in commit `08a677a6d9b2b913d962d4c9c29b5fea9970a3d0`; schema plus dedicated fake-port workflow in `8ff25e8010218acf3ea3e320907780989eaea336`).
+
+Dedicated run [#2](https://github.com/LiberoNuvola/Cormia/actions/runs/49730087206) passed all **66/66** tests under Node `22.24.0`. It covers persistent ADR-0009 journal/checkpoint behavior, revocation anchor state reconciliation, 136-byte record codec/schema and the integration between the persistent reconciler and the fake dual-index NV controller. The first run failed only because the canonical schema file was not part of the selected commit; no code or test behavior failed. The schema was added unchanged from the local Cormia source.
+
+The integration test demonstrates that the existing persistent journal/checkpoint is the single source and the TPM controller supplies only the independent monotonic anchor. No second journal/store or public TPM IPC method is introduced.
+
+**No implementation adoption:** current store/controller remain test-only. No `BouncyCastle.Cryptography` or TPM library has been adopted into the production package graph. No TBS context, hardware operation, DPAPI, service SID or index provisioning has taken place. `productionEligible=false`.

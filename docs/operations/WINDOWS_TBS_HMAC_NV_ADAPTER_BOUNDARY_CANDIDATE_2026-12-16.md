@@ -122,3 +122,13 @@ TSS.Net evidence remains: software NV/HMAC and response-tamper tests plus four A
 Continue backend-neutral offline port contract tests inside the existing CormiaHostAuthority boundary. The first implementation exercise should use a fake command-session port and test alias allow-listing, size/offset limits, secret non-escape, HMAC configuration and lifecycle. Do not open Windows TBS, install a service, create a service SID, invoke DPAPI, provision an NV index or touch the physical TPM during this stage.
 
 Run #18 evidence artifact: [tpm-source-hmac-qualification](https://github.com/LiberoNuvola/Cormia/actions/runs/49728125408/artifacts/16967445914), SHA-256 `7ca8cbc9982325a77fd1f08f2d431bb124b87cb2246a407a407de169ca939122`.
+
+## 10. Fake-port end-to-end binding to ADR-0009 reconciler — 2026-12-16
+
+The existing revocation anchor controller is now exercised through the existing persistent revocation reconciler in a single integration test. It uses the same durable journal and checkpoint; the controller remains only the external monotonic anchor. The test verifies one fixed 136-byte record write before exactly one counter increment, plus readback of the same event head. It does not create a second journal, Task Store, Supervisor or IPC operation.
+
+Dedicated fake-port CI workflow `.github/workflows/revocation-anchor-fake-port-tests.yml` passed in [run #2](https://github.com/LiberoNuvola/Cormia/actions/runs/49730087206): Node 22.24.0, 66/66 tests, 0 failures. The canonical `schemas/windows-tpm-nv-anchor-record-v0.1.schema.json` is checked in and included in path triggers. This qualification runs against the injected fake TPM command port only.
+
+The provider preflight already defines `host.revocation.anti-rollback-anchor` among 43 required Host Authority provider roles. The future binding belongs inside the protected provider composition, not the Runtime IPC contract. The production provider composition file remains deliberately absent until every required authority has independent evidence; no fake or test-only production graph is created.
+
+**Remaining:** no native Windows TBS backend is implemented or invoked. No service registration/SID, named-pipe ACL transition, DPAPI custody, TPM provisioning or hardware operation. Controller/store remain test-only; `productionEligible=false`.
