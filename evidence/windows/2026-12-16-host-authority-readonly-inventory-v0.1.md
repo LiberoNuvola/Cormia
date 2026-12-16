@@ -19,6 +19,13 @@ The live read-only collector observed all 43 required Host Authority provider ro
 
 This counts source-map presence only. It does not mean 33 providers are implemented, available, independently verified, host-owned or production eligible.
 
+## Source checkout identity and evidence scope
+
+The probe ran from the local Windows checkout on branch `work/reconcile-exp-generalization-20261212`, local HEAD `321ab23e5594572f49880e15f51809c95727ac6c`. That worktree was dirty and contained unrelated modified and untracked files during this observation.
+
+Therefore this inventory and its source-file digests describe the **on-disk local candidate snapshot at the observed timestamp**. They must not be treated as a clean-checkout attestation or as proof that every digest equals the GitHub branch tip. The GitHub-published source-map bundle and its Windows regression gate are separately evidenced by commit `f0f59b0980726445f144bf29e795defc963a374d`, test-fix commit `6072a6493d2b7f74d069016dd5b35a37252a8352`, and CI run #2 success. No local worktree synchronization, cleanup, staging or commit was performed for this observation.
+
+
 ## Host observation
 
 - Current process principal resolved as an authenticated non-System Windows account. This is an OS process identity only; it does not prove a human operator, project steward or project authority.
