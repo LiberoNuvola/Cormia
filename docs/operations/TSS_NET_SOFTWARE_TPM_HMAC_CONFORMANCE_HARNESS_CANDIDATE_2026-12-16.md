@@ -91,3 +91,11 @@ Root cause: the pinned TSS.Net `TpmHandle.NV(uint slotIndex)` factory accepts a 
 Reproducibility fixes in the same patch: a harness-local `global.json` pins SDK `10.0.405` with roll-forward disabled, and every restore/build/run step asserts that exact SDK. Provenance now queries the SDK from the harness directory and hashes the actual TSS.Net build output location. The initial artifact had reported an SDK version inconsistent with the setup step and a null TSS assembly hash because the path was wrong; those evidence defects are corrected in the candidate workflow.
 
 The first run qualifies source compilation and simulator startup only. HMAC NV behavior remains unqualified pending a successful rerun. No Windows TBS context or hardware TPM was accessed; `productionEligible=false`.
+
+## 10. CI runner package-source failure and bootstrap correction — 2026-12-16
+
+The second run, [#49720665047](https://github.com/LiberoNuvola/Cormia/actions/runs/49720665047), stopped in the Ubuntu prerequisite-install step before simulator compilation. The runner's optional preconfigured packages.microsoft.com APT source returned HTTP 403; apt-get update then failed with an unsigned-repository error. This was an environment/package-source failure, not an OpenSSL compatibility result and not an HMAC/NV test result.
+
+The workflow now temporarily moves only that optional Microsoft APT source file out of sources.list.d for the duration of this ephemeral job. Ubuntu repositories remain signed and verified; the build prerequisites are sourced from Ubuntu. .NET remains installed separately through actions/setup-dotnet and the exact project-local SDK pin. The OpenSSL version parser now accepts a normal semantic version suffix while retaining the minimum 3.0.10 check.
+
+The provenance step now treats an absent/unresolvable .NET SDK as null rather than failing the artifact-generation step when an earlier prerequisite prevents SDK setup. The corrected second run did not reach simulator build or HMAC conformance. A further CI run is required. No TBS or hardware TPM access; productionEligible=false.

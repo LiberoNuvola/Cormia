@@ -122,3 +122,11 @@ GitHub Actions run [#49719756770](https://github.com/LiberoNuvola/Cormia/actions
 The source review of the pinned TSS.Net `TpmHandle.NV(uint slotIndex)` implementation identified the mismatch: the factory accepts a 24-bit offset, not a fully qualified TPM handle. The fixture now uses `0x00C0FF01` and `0x00C0FF02`; TSS.Net adds the NV handle prefix. The workflow also now pins .NET SDK `10.0.405` through a project-local `global.json` with roll-forward disabled and checks the selected version in each .NET step. The provenance DLL path and SDK query location were corrected after the first artifact showed a null TSS assembly digest and a mismatched reported SDK version.
 
 This is a fixture/workflow correction only. The dependency decision remains candidate-only; no TSS.Net dependency has been adopted, no native TBS adapter exists, and no real TPM/TBS operation has taken place. HMAC NV conformance awaits the rerun.
+
+## 10. CI runner APT-source failure and workflow hardening — 2026-12-16
+
+Run [#49720665047](https://github.com/LiberoNuvola/Cormia/actions/runs/49720665047) failed before the software TPM build: the hosted Ubuntu runner returned HTTP 403 for its optional preconfigured packages.microsoft.com APT source, and apt-get update stopped on the repository signature error. This does not indicate a TSS.Net, OpenSSL, simulator or HMAC incompatibility.
+
+The job now excludes only that optional APT source file while installing Ubuntu build prerequisites; package signature verification for the active Ubuntu feeds remains unchanged. .NET installation is handled by the dedicated setup action from the official SDK distribution, with exact SDK 10.0.405 pinned in the harness-local global.json. Provenance collection now returns a null SDK value if SDK resolution is unavailable rather than failing evidence generation.
+
+The run did not reach any build or conformance test. The next run must still prove the corrected NV handles, authenticated NV read/write/increment, HMAC response-tamper rejection and complete provenance artifact. The native adapter remains unimplemented; no package adoption, hardware TBS, TPM or production authority activation.

@@ -56,17 +56,27 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # This job needs Ubuntu build packages only. Ignore the optional Microsoft
+          # APT feed preconfigured on some runners; the .NET SDK is installed separately
+          # by actions/setup-dotnet from Microsoft's official SDK distribution endpoint.
+          for source in /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do
+            [ -f "$source" ] || continue
+            if grep -qF "packages.microsoft.com" "$source"; then
+              sudo mv "$source" "$RUNNER_TEMP/disabled-$(basename "$source")"
+            fi
+          done
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             autoconf-archive automake build-essential gcc libssl-dev pkg-config
           openssl version
           python3 - <<'PY'
+          import re
           import subprocess
           version = subprocess.check_output(
               ["pkg-config", "--modversion", "openssl"], text=True
           ).strip()
-          parts = version.split(".")
-          if len(parts) < 3 or tuple(int(part) for part in parts[:3]) < (3, 0, 10):
+          match = re.match(r"^(\d+)\.(\d+)\.(\d+)", version)
+          if match is None or tuple(int(part) for part in match.groups()) < (3, 0, 10):
               raise SystemExit(f"OpenSSL 3.0.10 or later is required; found {version}")
           print(f"PASS: OpenSSL {version}")
           PY
@@ -182,6 +192,7 @@ jobs:
           python3 - <<'PY'
           import hashlib
           import json
+          import shutil
           import subprocess
           from pathlib import Path
 
@@ -210,6 +221,19 @@ jobs:
           def digest_or_none(path):
               return sha256(path) if path.is_file() else None
 
+          def dotnet_sdk_version():
+              dotnet = shutil.which("dotnet")
+              if dotnet is None:
+                  return None
+              result = subprocess.run(
+                  [dotnet, "--version"],
+                  cwd="tests/qualification/tss-net-hmac-simulator",
+                  text=True,
+                  capture_output=True,
+                  check=False,
+              )
+              return result.stdout.strip() if result.returncode == 0 else None
+
           manifest = {
               "qualificationMode": "software-tpm-hmac-conformance",
               "hardwareTpmAccess": False,
@@ -225,7 +249,7 @@ jobs:
                   "tssLockSha256": digest_or_none(tss_lock),
                   "harnessLockSha256": digest_or_none(harness_lock),
                   "bouncyCastleNetCore1_8_8NupkgSha256": digest_or_none(package),
-                  "dotnetSdk": (subprocess.check_output(["dotnet", "--version"], cwd="tests/qualification/tss-net-hmac-simulator", text=True).strip() if __import__("shutil").which("dotnet") else None),
+                  "dotnetSdk": dotnet_sdk_version(),
               },
               "hmacConformanceEvidenceSha256": digest_or_none(harness_evidence),
               "hmacConformanceEvidence": (
