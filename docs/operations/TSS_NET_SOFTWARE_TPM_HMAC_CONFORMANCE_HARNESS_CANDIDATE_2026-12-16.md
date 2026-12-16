@@ -99,3 +99,23 @@ The second run, [#49720665047](https://github.com/LiberoNuvola/Cormia/actions/ru
 The workflow now temporarily moves only that optional Microsoft APT source file out of sources.list.d for the duration of this ephemeral job. Ubuntu repositories remain signed and verified; the build prerequisites are sourced from Ubuntu. .NET remains installed separately through actions/setup-dotnet and the exact project-local SDK pin. The OpenSSL version parser now accepts a normal semantic version suffix while retaining the minimum 3.0.10 check.
 
 The provenance step now treats an absent/unresolvable .NET SDK as null rather than failing the artifact-generation step when an earlier prerequisite prevents SDK setup. The corrected second run did not reach simulator build or HMAC conformance. A further CI run is required. No TBS or hardware TPM access; productionEligible=false.
+## 11. Successful software TPM HMAC conformance — 2026-12-16
+
+GitHub Actions [run #4](https://github.com/LiberoNuvola/Cormia/actions/runs/49721602860) passed every workflow step, including simulator source build, pinned SDK setup, TSS.Net/harness restore and compilation, disposable simulator startup, HMAC/NV conformance, simulator shutdown, provenance generation and artifact upload.
+
+The conformance JSON reports:
+
+- `NeedsHMAC` explicitly enabled.
+- HMAC-session command counts: `NV_Write=2`, `NV_Read=4`, `NV_Increment=2`.
+- Password sessions used for NV operations: `0`.
+- `FlushContext` count: `9`.
+- Data roundtrip: exact 136-byte payload.
+- Authorization values: 32 bytes each for data and counter indexes.
+- NV counter transition: `1 -> 2`.
+- A deliberately corrupted `NV_Read` response HMAC was rejected: `tamperedResponseCount=1`, `tamperedResponseHmacRejected=true`.
+
+The passing harness iteration uses `AuthValue.FromRandom(32)`, explicitly re-associates and checks the handle AuthValue, and refreshes the NV public Name after `NV_Write` and `NV_Increment`. The preceding `TPM_RC_AUTH_FAIL` was eliminated by this combined fixture correction; the individual contribution of each change was not isolated and is not claimed.
+
+Provenance: OpenSSL `3.0.13`; .NET SDK `10.0.405`; TSS.Net assembly SHA-256 `5fe95253170475da8d33ad361b5b28eb9d2d5761f13bfb92a74204eec64ac622`. Artifact [tpm-source-hmac-qualification](https://github.com/LiberoNuvola/Cormia/actions/runs/49721602860/artifacts/16964552699), ZIP SHA-256 `85b02a363a4b5d36fb0a1341a8f576c86ff5c90803ddf6e294d007d1a7ee9ef4`.
+
+**Qualification boundary:** this demonstrates TSS.Net HMAC NV operations and response-HMAC rejection against the pinned disposable Microsoft software TPM simulator only. It does not qualify Windows TBS, a service SID, DPAPI custody, hardware TPM behavior, NV enrollment or the future Host Authority adapter. No hardware TPM was accessed; `productionEligible=false`. BouncyCastle provenance/lifecycle and the native Windows adapter remain separate gates.

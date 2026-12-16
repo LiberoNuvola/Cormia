@@ -130,3 +130,21 @@ Run [#49720665047](https://github.com/LiberoNuvola/Cormia/actions/runs/497206650
 The job now excludes only that optional APT source file while installing Ubuntu build prerequisites; package signature verification for the active Ubuntu feeds remains unchanged. .NET installation is handled by the dedicated setup action from the official SDK distribution, with exact SDK 10.0.405 pinned in the harness-local global.json. Provenance collection now returns a null SDK value if SDK resolution is unavailable rather than failing evidence generation.
 
 The run did not reach any build or conformance test. The next run must still prove the corrected NV handles, authenticated NV read/write/increment, HMAC response-tamper rejection and complete provenance artifact. The native adapter remains unimplemented; no package adoption, hardware TBS, TPM or production authority activation.
+## 11. Software TPM HMAC conformance result — 2026-12-16
+
+The isolated GitHub Actions [run #4](https://github.com/LiberoNuvola/Cormia/actions/runs/49721602860) passed the full software-simulator harness. The pinned Microsoft TPM reference simulator and pinned TSS.Net source both built; exact .NET SDK `10.0.405` restored and compiled the harness; all NV/HMAC checks passed.
+
+Evidence:
+- `NeedsHMAC=true` at the TSS.Net device boundary.
+- HMAC-session counts: 2 NV_Write, 4 NV_Read, 2 NV_Increment.
+- Zero password sessions for NV operations.
+- Nine FlushContext commands observed.
+- Exact 136-byte data roundtrip.
+- Counter increments `1 -> 2`.
+- One corrupted response HMAC was rejected with the expected `Bad response HMAC` validation path.
+- OpenSSL `3.0.13`.
+- TSS.Net assembly SHA-256: `5fe95253170475da8d33ad361b5b28eb9d2d5761f13bfb92a74204eec64ac622`.
+
+Artifact: [run #4 qualification evidence](https://github.com/LiberoNuvola/Cormia/actions/runs/49721602860/artifacts/16964552699), ZIP SHA-256 `85b02a363a4b5d36fb0a1341a8f576c86ff5c90803ddf6e294d007d1a7ee9ef4`.
+
+This closes the **software TPM HMAC conformance gate** for the pinned TSS.Net source under the tested simulator conditions. It is not a Windows TBS or real TPM qualification, does not approve the BouncyCastle dependency for production, and does not authorize implementation/deployment of the native adapter or provisioning. No hardware TPM context was opened; `productionEligible=false`.
