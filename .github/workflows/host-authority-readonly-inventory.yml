@@ -1,0 +1,58 @@
+name: Host Authority Read-only Inventory
+
+on:
+  push:
+    paths:
+      - ".github/workflows/host-authority-readonly-inventory.yml"
+      - "runtime/authority/host-authority-provider-preflight-v0.1.mjs"
+      - "runtime/authority/host-authority-provider-preflight-v0.1.test.mjs"
+      - "runtime/authority/windows/windows-process-principal-provider.mjs"
+      - "runtime/authority/windows/windows-process-principal-provider.test.mjs"
+      - "runtime/authority/windows/windows-installation-scope-provider.mjs"
+      - "runtime/authority/windows/windows-installation-scope-provider.test.mjs"
+      - "runtime/authority/windows/windows-host-authority-readonly-inventory-v0.1.mjs"
+      - "runtime/authority/windows/windows-host-authority-readonly-inventory-v0.1.test.mjs"
+      - "runtime/host/persistent-local-revocation-store.mjs"
+      - "runtime/host/windows-tpm-nv-dual-index-anchor-controller.mjs"
+      - "runtime/reference-worker/local-revocation-anchor-model.mjs"
+      - "runtime/reference-worker/windows-tpm-nv-anchor-record-codec.mjs"
+      - "scripts/probe-windows-host-authority-readonly-inventory-v0.1.mjs"
+      - "scripts/probe-windows-host-authority-service-identities-v0.1.1.ps1"
+  pull_request:
+    paths:
+      - ".github/workflows/host-authority-readonly-inventory.yml"
+      - "runtime/authority/**"
+      - "runtime/host/persistent-local-revocation-store.mjs"
+      - "runtime/host/windows-tpm-nv-dual-index-anchor-controller.mjs"
+      - "runtime/reference-worker/local-revocation-anchor-model.mjs"
+      - "runtime/reference-worker/windows-tpm-nv-anchor-record-codec.mjs"
+      - "scripts/probe-windows-host-authority-readonly-inventory-v0.1.mjs"
+      - "scripts/probe-windows-host-authority-service-identities-v0.1.1.ps1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  host-authority-readonly-inventory:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout Cormia
+        uses: actions/checkout@v4
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          check-latest: false
+      - name: Check syntax
+        shell: pwsh
+        run: |
+          node --check runtime/authority/host-authority-provider-preflight-v0.1.mjs
+          node --check runtime/authority/windows/windows-process-principal-provider.mjs
+          node --check runtime/authority/windows/windows-installation-scope-provider.mjs
+          node --check runtime/authority/windows/windows-host-authority-readonly-inventory-v0.1.mjs
+          node --check scripts/probe-windows-host-authority-readonly-inventory-v0.1.mjs
+      - name: Run Host Authority preflight and read-only inventory tests
+        shell: pwsh
+        run: |
+          node --test runtime/authority/host-authority-provider-preflight-v0.1.test.mjs runtime/authority/windows/windows-process-principal-provider.test.mjs runtime/authority/windows/windows-installation-scope-provider.test.mjs runtime/authority/windows/windows-host-authority-readonly-inventory-v0.1.test.mjs
