@@ -182,3 +182,13 @@ Compatibility, signature-verification and current NuGet vulnerability-query gate
 Pinned TSS.Net also emits non-fatal .NET 10 warnings for obsolete crypto APIs (`SHA1Managed`, `SHA256Managed`, `RNGCryptoServiceProvider`); assess and track them before production integration.
 
 No Windows TBS, hardware TPM, provisioning, DPAPI, service SID or Host Authority activation was performed. `productionEligible=false`.
+
+## 13. TSS.MSR upstream maintenance qualification — 2026-12-16
+
+The pinned source commit `52cb9f432318e8e95cdfeaf98b824ece89370744` is also the current `main` branch head of `microsoft/TSS.MSR` as checked on 2026-12-16. Its commit timestamp is `2025-07-19T22:21:35Z`; the repository is not marked archived and contains Microsoft's MIT `LICENSE` and `SECURITY.md`, but the default branch has no newer commit to pin. This creates a maintenance/freshness risk even though the source remains an official Microsoft repository and the pinned code passed the software simulator tests.
+
+Dependency adoption must therefore include a conscious owner decision about upstream freshness: monitor upstream changes, maintain a narrow reviewed fork/patch set, or select a more actively maintained TPM 2.0 stack. Do not equate a successful package signature, no current NuGet audit findings, or a passing simulator test with ongoing upstream maintenance.
+
+The pinned TSS.Net source also compiles with non-fatal .NET 10 warnings for `SHA1Managed`, `SHA256Managed` and `RNGCryptoServiceProvider` (SYSLIB0021/SYSLIB0023). Record these for source modernization and assess the intended algorithm compatibility before changing them; do not silently suppress the warnings.
+
+Official adapter boundary candidate is documented separately in [WINDOWS_TBS_HMAC_NV_ADAPTER_BOUNDARY_CANDIDATE_2026-12-16.md](WINDOWS_TBS_HMAC_NV_ADAPTER_BOUNDARY_CANDIDATE_2026-12-16.md). No TBS or hardware operation is authorized by that design note.
