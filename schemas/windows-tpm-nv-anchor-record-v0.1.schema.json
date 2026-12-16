@@ -1,0 +1,126 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:cormia:windows-tpm-nv-anchor-record:0.1.0",
+  "title": "Cormia Windows TPM NV dual-index anchor record projection",
+  "description": "Logical view of a fixed 136-byte TPM NV record. This is not a TPM provider descriptor and contains no authorization material.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "profileId",
+    "generationId",
+    "counterBaseHex",
+    "sequence",
+    "headEventDigest",
+    "previousEventDigest",
+    "checkpointDigest"
+  ],
+  "properties": {
+    "profileId": {
+      "const": "cormia.windows-tpm-nv-dual-index-anchor/v0.1"
+    },
+    "generationId": {
+      "type": "string",
+      "format": "uuid",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    },
+    "counterBaseHex": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{16}$",
+      "description": "8-byte unsigned TPM counter value captured after the counter index's first NV_Increment; big-endian hex."
+    },
+    "sequence": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "headEventDigest": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^sha256:[a-f0-9]{64}$"
+    },
+    "previousEventDigest": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^sha256:[a-f0-9]{64}$"
+    },
+    "checkpointDigest": {
+      "type": "string",
+      "pattern": "^sha256:[a-f0-9]{64}$"
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "sequence": {
+            "const": 0
+          }
+        },
+        "required": [
+          "sequence"
+        ]
+      },
+      "then": {
+        "properties": {
+          "headEventDigest": {
+            "type": "null"
+          },
+          "previousEventDigest": {
+            "type": "null"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "sequence": {
+            "const": 1
+          }
+        },
+        "required": [
+          "sequence"
+        ]
+      },
+      "then": {
+        "properties": {
+          "headEventDigest": {
+            "type": "string",
+            "pattern": "^sha256:[a-f0-9]{64}$"
+          },
+          "previousEventDigest": {
+            "type": "null"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "sequence": {
+            "minimum": 2
+          }
+        },
+        "required": [
+          "sequence"
+        ]
+      },
+      "then": {
+        "properties": {
+          "headEventDigest": {
+            "type": "string",
+            "pattern": "^sha256:[a-f0-9]{64}$"
+          },
+          "previousEventDigest": {
+            "type": "string",
+            "pattern": "^sha256:[a-f0-9]{64}$"
+          }
+        }
+      }
+    }
+  ]
+}

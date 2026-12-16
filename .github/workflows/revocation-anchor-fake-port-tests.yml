@@ -9,6 +9,7 @@ on:
       - runtime/reference-worker/local-revocation-anchor-model.test.mjs
       - runtime/reference-worker/windows-tpm-nv-anchor-record-codec.mjs
       - runtime/reference-worker/windows-tpm-nv-anchor-record-codec.test.mjs
+      - schemas/windows-tpm-nv-anchor-record-v0.1.schema.json
       - runtime/host/persistent-local-revocation-store.mjs
       - runtime/host/persistent-local-revocation-store.test.mjs
       - runtime/host/windows-tpm-nv-dual-index-anchor-controller.mjs
@@ -22,6 +23,7 @@ on:
       - runtime/reference-worker/local-revocation-anchor-model.test.mjs
       - runtime/reference-worker/windows-tpm-nv-anchor-record-codec.mjs
       - runtime/reference-worker/windows-tpm-nv-anchor-record-codec.test.mjs
+      - schemas/windows-tpm-nv-anchor-record-v0.1.schema.json
       - runtime/host/persistent-local-revocation-store.mjs
       - runtime/host/persistent-local-revocation-store.test.mjs
       - runtime/host/windows-tpm-nv-dual-index-anchor-controller.mjs
