@@ -8,6 +8,7 @@ on:
       - ".github/workflows/tpm-source-dependency-build-qualification.yml"
       - "docs/operations/WINDOWS_TBS_HMAC_ADAPTER_DEPENDENCY_DECISION_2026-12-16.md"
       - "tests/qualification/tss-net-hmac-simulator/**"
+      - "tests/qualification/go-tpm-hmac-simulator/**"
       - "docs/operations/TSS_NET_SOFTWARE_TPM_HMAC_CONFORMANCE_HARNESS_CANDIDATE_2026-12-16.md"
   pull_request:
     branches:
@@ -16,6 +17,7 @@ on:
       - ".github/workflows/tpm-source-dependency-build-qualification.yml"
       - "docs/operations/WINDOWS_TBS_HMAC_ADAPTER_DEPENDENCY_DECISION_2026-12-16.md"
       - "tests/qualification/tss-net-hmac-simulator/**"
+      - "tests/qualification/go-tpm-hmac-simulator/**"
       - "docs/operations/TSS_NET_SOFTWARE_TPM_HMAC_CONFORMANCE_HARNESS_CANDIDATE_2026-12-16.md"
   workflow_dispatch:
 
@@ -236,6 +238,23 @@ jobs:
             --configuration Release \
             --no-build
 
+      - name: Set up Go for go-tpm alternative qualification
+        uses: actions/setup-go@v6
+        with:
+          go-version: '1.27.4'
+          check-latest: false
+
+      - name: Qualify google/go-tpm TPMDirect HMAC NV authorization on software simulator
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd tests/qualification/go-tpm-hmac-simulator
+          test "$(go env GOVERSION)" = "go1.27.4"
+          go mod download
+          go mod tidy
+          go test -mod=readonly ./...
+          CORMIA_GO_TPM_OUTPUT=../../../qualification-output/go-tpm-hmac-simulator.json go run -mod=readonly .
+
       - name: Stop disposable TPM simulator
         if: always()
         shell: bash
@@ -281,6 +300,9 @@ jobs:
           signature_verification = Path("qualification-output/nuget-signature-verification.txt")
           vulnerability_audit = Path("qualification-output/nuget-vulnerability-audit.json")
           harness_evidence = Path("qualification-output/tss-hmac-simulator.json")
+          go_harness = Path("qualification-output/go-tpm-hmac-simulator.json")
+          go_module = Path("tests/qualification/go-tpm-hmac-simulator/go.mod")
+          go_sum = Path("tests/qualification/go-tpm-hmac-simulator/go.sum")
 
           Path("qualification-output").mkdir(exist_ok=True)
           def head(path):
@@ -330,8 +352,19 @@ jobs:
                       ),
                   },
                   "dotnetSdk": dotnet_sdk_version(),
+                  "go": {
+                      "toolchain": "go1.27.4",
+                      "moduleFileSha256": digest_or_none(go_module),
+                      "moduleSumSha256": digest_or_none(go_sum),
+                      "harnessEvidenceSha256": digest_or_none(go_harness),
+                      "harnessEvidence": (
+                          json.loads(go_harness.read_text(encoding="utf-8"))
+                          if go_harness.is_file() else None
+                      ),
+                  },
               },
               "hmacConformanceEvidenceSha256": digest_or_none(harness_evidence),
+              "goTpmHmacEvidenceSha256": digest_or_none(go_harness),
               "hmacConformanceEvidence": (
                   json.loads(harness_evidence.read_text(encoding="utf-8"))
                   if harness_evidence.is_file() else None
