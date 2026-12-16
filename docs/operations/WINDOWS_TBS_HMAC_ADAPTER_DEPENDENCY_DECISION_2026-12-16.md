@@ -148,3 +148,37 @@ Evidence:
 Artifact: [run #4 qualification evidence](https://github.com/LiberoNuvola/Cormia/actions/runs/49721602860/artifacts/16964552699), ZIP SHA-256 `85b02a363a4b5d36fb0a1341a8f576c86ff5c90803ddf6e294d007d1a7ee9ef4`.
 
 This closes the **software TPM HMAC conformance gate** for the pinned TSS.Net source under the tested simulator conditions. It is not a Windows TBS or real TPM qualification, does not approve the BouncyCastle dependency for production, and does not authorize implementation/deployment of the native adapter or provisioning. No hardware TPM context was opened; `productionEligible=false`.
+
+## 12. Dependency qualification closed for candidate — Bouncy Castle 2.7.0
+
+### Technical compatibility
+
+[Run #6](https://github.com/LiberoNuvola/Cormia/actions/runs/49722322745) established that the pinned TSS.Net source at `52cb9f432318e8e95cdfeaf98b824ece89370744` compiles against official `BouncyCastle.Cryptography 2.7.0`; four NIST AES-CMAC known-answer vectors passed, along with HMAC NV operations against the disposable software simulator.
+
+Substitution was made only in the CI job's ephemeral upstream checkout. Exactly one occurrence of `BouncyCastle.NetCore 1.8.8` was replaced. Original TSS.Net project SHA-256 `0267013682204906b092ebfe0f2a340f5ebc9d5117dc51ef164921db25c00869`; patched project SHA-256 `fce58b4141b9b95aa2ccab89d98f50de284afb5a046223fb97ca511a7c88915f`. The pinned upstream clone remained unmodified outside that disposable job.
+
+### Signature and dependency audit
+
+[Run #7](https://github.com/LiberoNuvola/Cormia/actions/runs/49722707292) successfully verified the NuGet author signature and repository countersignature and reported no known vulnerable package in the transitive graph. Review caught that the signature command was using the runner's default SDK 11.0.100; [run #8](https://github.com/LiberoNuvola/Cormia/actions/runs/49723030580) moved it under the harness `global.json` and repeated all checks under exact SDK `10.0.405`.
+
+Run #8 confirms:
+- NuGet author signer: `CN=Legion of the Bouncy Castle Inc.`.
+- Author-signing certificate SHA-256: `1B0E99F35B3A9199583538D36D5325607BB042FD47D29536FFA2ADD07B13AA5D`, issued by Sectigo Public Code Signing CA R36.
+- NuGet repository countersignature: `CN=NuGet.org Repository by Microsoft`; `dotnet nuget verify --all` ends successfully.
+- Package SHA-256: `f091ffccab4d03993e660bace277659a79dee0972f54d7f1f4bd46d680966241`.
+- Vulnerability audit: schema version 1, source `https://api.nuget.org/v3/index.json`, both `--vulnerable` and `--include-transitive`, one expected harness project and no vulnerable-package records.
+- SDK used by verification, audit, restore, build and run: `10.0.405`.
+
+The audit reports no known vulnerable package from the configured NuGet source at the time of the run; it cannot guarantee absence of future or unpublished advisories.
+
+### HMAC and NV regression
+
+The same run passed four CMAC vectors and the HMAC/NV suite: HMAC counts 2 `NV_Write`, 4 `NV_Read`, 2 `NV_Increment`; zero password sessions; exact 136-byte roundtrip; counter `1 -> 2`; one deliberately corrupted response HMAC rejected. Full evidence is in artifact [run #8](https://github.com/LiberoNuvola/Cormia/actions/runs/49723030580/artifacts/16964562083), ZIP SHA-256 `4345cdafdde7a009d5c1e3f101d10d65d0863af69875c58fc5ec58adad8a9148`.
+
+### Decision
+
+Compatibility, signature-verification and current NuGet vulnerability-query gates are closed for this candidate. This is **not production adoption**. The Cormia runtime package graph remains unchanged until the dependency is explicitly adopted under the repository's version/lock policy and its source/license/maintenance review is accepted.
+
+Pinned TSS.Net also emits non-fatal .NET 10 warnings for obsolete crypto APIs (`SHA1Managed`, `SHA256Managed`, `RNGCryptoServiceProvider`); assess and track them before production integration.
+
+No Windows TBS, hardware TPM, provisioning, DPAPI, service SID or Host Authority activation was performed. `productionEligible=false`.

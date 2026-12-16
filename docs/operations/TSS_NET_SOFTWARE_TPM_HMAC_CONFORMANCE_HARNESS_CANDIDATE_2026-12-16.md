@@ -119,3 +119,37 @@ The passing harness iteration uses `AuthValue.FromRandom(32)`, explicitly re-ass
 Provenance: OpenSSL `3.0.13`; .NET SDK `10.0.405`; TSS.Net assembly SHA-256 `5fe95253170475da8d33ad361b5b28eb9d2d5761f13bfb92a74204eec64ac622`. Artifact [tpm-source-hmac-qualification](https://github.com/LiberoNuvola/Cormia/actions/runs/49721602860/artifacts/16964552699), ZIP SHA-256 `85b02a363a4b5d36fb0a1341a8f576c86ff5c90803ddf6e294d007d1a7ee9ef4`.
 
 **Qualification boundary:** this demonstrates TSS.Net HMAC NV operations and response-HMAC rejection against the pinned disposable Microsoft software TPM simulator only. It does not qualify Windows TBS, a service SID, DPAPI custody, hardware TPM behavior, NV enrollment or the future Host Authority adapter. No hardware TPM was accessed; `productionEligible=false`. BouncyCastle provenance/lifecycle and the native Windows adapter remain separate gates.
+
+## 12. Official Bouncy Castle 2.7.0 and complete supply-chain qualification — 2026-12-16
+
+### Compatibility run #6
+
+GitHub Actions [run #6](https://github.com/LiberoNuvola/Cormia/actions/runs/49722322745) passed the pinned Microsoft simulator build, .NET SDK `10.0.405`, restore and compilation of the ephemeral TSS.Net project using official `BouncyCastle.Cryptography 2.7.0`, four AES-CMAC known-answer vectors, and the complete HMAC/NV simulator harness.
+
+The replacement occurs only in the temporary `microsoft/TSS.MSR` checkout at commit `52cb9f432318e8e95cdfeaf98b824ece89370744`; the source checkout is not committed or modified upstream. The script required exactly one original reference (`BouncyCastle.NetCore 1.8.8`) and recorded SHA-256 before/after: original project `0267013682204906b092ebfe0f2a340f5ebc9d5117dc51ef164921db25c00869`, patched project `fce58b4141b9b95aa2ccab89d98f50de284afb5a046223fb97ca511a7c88915f`.
+
+### Run #7 — initial signature and audit result
+
+[Run #7](https://github.com/LiberoNuvola/Cormia/actions/runs/49722707292) passed author/repository signature verification and the transitive vulnerability query. A later provenance review noticed the signature command had run from repository root and selected the runner's default .NET SDK `11.0.100`, while the build and audit used pinned `10.0.405`. This did not invalidate the successful package signature result, but the SDK mismatch was corrected and the complete gate was rerun.
+
+### Run #8 — final reproducible gate
+
+[Run #8](https://github.com/LiberoNuvola/Cormia/actions/runs/49723030580) passed every step with **all .NET commands executed under SDK `10.0.405`**. The signature command now runs from the harness directory containing the exact `global.json`; the audit report is pinned to JSON schema version 1 and validated to describe exactly the harness project and the `--vulnerable --include-transitive` query.
+
+Package signature evidence from `dotnet nuget verify --all`: author signer `CN=Legion of the Bouncy Castle Inc.`; SHA-256 certificate fingerprint `1B0E99F35B3A9199583538D36D5325607BB042FD47D29536FFA2ADD07B13AA5D`; issued by Sectigo Public Code Signing CA R36; author signature timestamp `2026-07-30 09:27:47`. NuGet repository countersignature: `CN=NuGet.org Repository by Microsoft`; validation completed successfully. The verification log ends with `Successfully verified package 'BouncyCastle.Cryptography.2.7.0'`.
+
+Package SHA-256: `f091ffccab4d03993e660bace277659a79dee0972f54d7f1f4bd46d680966241`. Signature-log SHA-256: `9e6d1f249641f7f682fde9e10f3cd8ee40323cb4be594d3d9b9f7fd54adbce62`. Vulnerability-audit report SHA-256: `c1cf98720678d481d1453654f96e9a4869cb2780d0376599608e346d05c15d2f`. The schema-v1 report identifies `https://api.nuget.org/v3/index.json`, records `--vulnerable --include-transitive`, and contains only the harness project entry with no vulnerable package records. This means no known vulnerable packages were reported by the NuGet audit source at the time of this run; it is not a guarantee against unpublished or future advisories.
+
+Run #8 conformance evidence: four AES-CMAC known-answer vectors passed; HMAC-session command counts `NV_Write=2`, `NV_Read=4`, `NV_Increment=2`; zero password sessions for NV operations; nine `FlushContext`; exact 136-byte data roundtrip; counter `1 -> 2`; one tampered response HMAC rejected. SDK `10.0.405`; TSS.Net assembly SHA-256 `d5d5300dfaf8b4de4e308dad3fd55f0a53c67bbaedee2b7ecd005f005ffd9ebc`.
+
+Artifact: [run #8 tpm-source-hmac-qualification](https://github.com/LiberoNuvola/Cormia/actions/runs/49723030580/artifacts/16964562083), ZIP SHA-256 `4345cdafdde7a009d5c1e3f101d10d65d0863af69875c58fc5ec58adad8a9148`. It contains the raw signature verification log, vulnerability audit report, source-patch record, lock file, HMAC/CMAC result and full provenance.
+
+### Decision and remaining qualifications
+
+**Closed:** source compatibility for the tested AES-CMAC and HMAC/NV paths; four NIST AES-CMAC vectors; NuGet author signature and repository countersignature verification; current NuGet transitive vulnerability query with no findings.
+
+**Not adopted:** `BouncyCastle.Cryptography 2.7.0` has not been added to the Cormia production/runtime dependency graph. This was an ephemeral source-compatibility and supply-chain qualification only. Adoption still requires explicit dependency ownership/version policy, source/license review, repository lock-file change and a separate review of upstream TSS.Net maintenance.
+
+Compile warnings remain in pinned TSS.Net for obsolete .NET cryptographic APIs (`SHA1Managed`, `SHA256Managed`, `RNGCryptoServiceProvider`; SYSLIB0021/SYSLIB0023). They are not test failures but must be assessed before production adapter work; no upstream code was patched to silence them.
+
+**Qualification boundary:** disposable Microsoft software TPM only. No Windows TBS context, TPM hardware, index provisioning, DPAPI, service SID or Host Authority activation. `productionEligible=false`.
