@@ -1,0 +1,111 @@
+# Task Route Issuance — PA-04 and Host Authority dependency crosswalk
+
+**Date:** 2026-12-16  
+**Status:** source-grounded reconciliation; candidate only  
+**Branch:** `work/reconcile-exp-generalization-20261212`
+
+## 1. Purpose and scope
+
+The Persistent Task Route Catalog and Authenticated Task Route Issuer candidate are now published and pass the dedicated Windows CI suite (72/72). The issuer is not independently authoritative: it requires host-owned ports for task admission, active project registration, Project Binding, mandate, operator identity, operator consent, mandate revocation, installation scope and signing identity.
+
+This crosswalk reconciles those dependencies with the existing Cormia source contracts and the PA-04 decisions/evidence recorded in the 13–15 December architecture baseline. Its purpose is to prevent parallel implementations and to make the remaining route-issuance blockers explicit.
+
+This is not an ADR, does not adopt PA-04 v0.2, and does not change the active v0.1 schemas or resolver.
+
+## 2. Route issuer's exact trust dependency seam
+
+The candidate `runtime/host/authenticated-task-route-issuer.mjs` accepts separate ports for:
+
+- verified task admission / manifest binding;
+- project catalog and active project resolution;
+- independent Project Binding receipt verification;
+- signed Project Mandate verification;
+- authenticated operator principal;
+- independently verified operator consent;
+- mandate-specific revocation status;
+- installation scope;
+- signing identity/key;
+- persistent route catalog.
+
+The issuer's trust-port gate rejects missing ports and rejects non-production ports unless the explicit test-only seam is enabled. It rechecks admission and the relevant authorities before signing/persisting; it does not implement operator consent or anti-rollback revocation itself. The issuer is hard-coded `productionEligible=false` and must remain candidate-only until a separately reviewed production composition exists.
+
+A route receipt is routing metadata. It is not a mandate, a consent receipt, a Project Registration, an IMMORTAL normative decision, or permission to execute a task without the existing Registry/Supervisor/Host Authority checks.
+
+## 3. Five direct route-issuance blockers
+
+| Host Authority role | Existing related work | What is still missing | Do not conflate with |
+| --- | --- | --- | --- |
+| `host.operator.consent` | PA-04 operator broker, private bridge and peer-incarnation candidates; process-principal provider; Runtime Named Pipe authentication | A distinct interactive operator-session identity source, host-enrolled operator SID/accountability, user-session consent channel, durable replay/anti-rollback, and an independently verified consent decision | Current process principal (service/process identity); Runtime pipe (authenticates Runtime service); project mandate; Route Catalog writer |
+| `project.consent.receipt-verifier` | Active mandate/receipt v0.1 and PA-04 v0.2 candidate schemas; two-phase signing/migration fixtures; fake transaction/recovery models | A frozen, adopted receipt profile and independent version-specific verifier bound to operator identity, consent intent, exact mandate claims, validity and replay state | Project Binding receipt verifier; task route JWS verifier; fake Map-based transaction model |
+| `project.mandate.revocation` | Local revocation-chain/checkpoint model and TPM NV record/controller candidates; route issuer already consumes a `mandateRevocationAuthority` port | A mandate-specific durable revocation source, authenticated status, key/mandate sequence and independently qualified anti-rollback/restore behavior | Generic revocation-chain algorithm alone; PA-04 consent sequence; Task Route Catalog journal; TPM NV codec/classifier |
+| `project.registration-verifier` | Project Catalog and lifecycle components; signed Project Binding receipt verifier | Independent verification that the host registration is active, steward/accountability evidence is valid, and the registration is bound to the exact repository/workspace/installation scope | Project Catalog data store (record existence is not independent verification); Project Binding alone; model-supplied project selectors |
+| `project.host-policy` | Mandate claim validator, host-policy input shape in the trusted project resolver, separate Mission/Resource policies and execution profiles | A host-owned, project-bound policy provider with versioned operations, workspace/path/network restrictions, protected actions and approved resource ceilings; policy provenance and independent evidence | Mandate alone; Mission limits; ResourceManager operation mapping; model-proposed plan or a default policy object |
+
+### Important PA-04 status
+
+The active consent/mandate v0.1 relationship has a circular digest issue for real issuance. PA-04 v0.2 introduces separate `consentIntentDigest` and `operatorConsentDigest` commitments and has passed candidate schema/migration/fake-transaction tests. However, the domain tags/projection and the v0.2 resolver remain provisional; v0.2 is **NOT ADOPTED**. The active v0.1 schemas and resolver must not be changed or bypassed during this route work.
+
+The cross-store PA-04 model (including PREPARED state, exact receipt/mandate byte retention, read-back and anchor-only activation) is fake-only: its stores are in-memory Maps, locking is same-process, and the model does not exercise the actual native Mandate Store or a real monotonic anchor. It is not evidence of production consent or mandate persistence.
+
+The existing Windows process-principal provider authenticates the calling process token. It is not an interactive operator identity source for a Host Authority service. The Runtime pipe authenticates the Runtime service; it must not be widened to double as the operator consent channel. The separate operator broker/user-session channel and host-owned SID enrollment remain open.
+
+## 4. Five downstream execution/evidence blockers
+
+These roles are not the first gate for issuing a route, but they remain required for the broader autonomous Runtime.
+
+| Host Authority role | Existing related work | Remaining qualification |
+| --- | --- | --- |
+| `immortal.gov29.canonical-replay` | External GOV-29 source/contract investigation and focused temporary harness assertions | Official upstream suite/provenance alignment and a Cormia-owned, independently verifiable replay provider; temporary harness results are not a production provider |
+| `immortal.operation-decision-evidence` | JEV / DoD evidence gate; prior-art candidates for Orynq, in-toto/DSSE, SLSA build provenance and SCITT | A producer/verifier composition binding decisions and evidence to real runs, sources, candidate digests and policy outcomes; telemetry/DoD alone is not cryptographic attestation |
+| `task.result-verifier` | Project Task Store, Supervisor, task manifest and evidence-sidecar contracts | Independent verification of task output against task manifest, mandate, run receipts and declared evidence; task completion cannot be self-certified by the worker/model |
+| `task.evidence-writer` | Agent-owned Task Store/Evidence Sidecars and separate advisory evidence-store candidates | A host-owned, append-only, provenance-bound writer and commit/read-back contract. The existing Cormia sidecar adapter is read-only and does not supply this authority |
+| `resource.independent-lease-provider` | IMMORTAL ResourceManager, fixed operation/resource mapping, worker-local callback-scoped Local Resource Provider, Docker test-runner isolation | An independently host-owned lease provider with durable identity, expiry, concurrency, acquire/release evidence and process/resource fencing; a worker-local callback is not an independent Host Authority lease |
+
+## 5. Ordered next gates
+
+### Gate A — freeze the consent decision boundary, without adopting it
+
+Reconcile PA-04 owner decisions for:
+- whether and when v0.2 may be adopted;
+- exact consent intent/receipt claim projection and domain separation;
+- operator identity enrollment and user-session proof;
+- nonce/replay namespace and anti-rollback authority;
+- trusted UTC/TTL, expiry recovery and terminalization;
+- denial receipt form and key-history/compromise semantics.
+
+Until the owner decision is recorded, keep v0.2 NOT ADOPTED and active v0.1 unchanged. Do not implement an issuer that guesses these normative choices.
+
+### Gate B — separate operator identity from Runtime identity
+
+Specify and qualify a local user-session consent broker/channel. The operator SID must come from a host-owned enrollment/identity source and the actual authenticated interactive token; it must not be supplied by task/IPC/model JSON. Keep the existing Runtime pipe and Service SID trust unchanged. Peer process PID/creation-time/epoch evidence is useful for Runtime peer binding but is not, by itself, operator identity or operator consent.
+
+### Gate C — independent consent receipt and mandate revocation authorities
+
+Build or adapt version-specific providers only after Gate A. They must verify signed claims and binding, durable replay/sequence, expiry/trusted-time evidence, mandate status and key status. Consent continuity and mandate-revocation continuity are separate logical domains; neither reuses the Task Route journal or a generic revocation anchor without an explicit profile and review.
+
+### Gate D — project registration and host policy
+
+Resolve active registration and steward/accountability from a host-owned catalog with independent receipts, then load a separately versioned host policy bound to that registration and installation scope. Keep Project Binding as its own signed relation; the three contracts are complementary, not interchangeable.
+
+### Gate E — route issuer production review
+
+Only after A–D and native storage/service/key qualification can a new production issuer/composition be reviewed. The current candidate remains `productionEligible=false`. The current Route Catalog must not be activated as a production store or used to paper over missing consent, registration, policy or revocation authority.
+
+## 6. Reuse / no-duplicate rules
+
+- Reuse the async ES256 JWS profile and existing signed Project Binding verifier; do not build a second JWS engine or resolver.
+- Reuse the existing mandate claim verifier and native read-only Mandate Store design; do not widen that reader into a route/mandate writer.
+- Reuse PA-04 candidate analysis and peer-exit models only for the specific claims they prove; do not treat peer Runtime authentication as human operator consent.
+- Keep task route persistence, mandate persistence, PA-04 consent/replay, mandate revocation, trusted UTC and Execution & Budget Ledger continuity as distinct namespaces/domains.
+- Do not create another Project Catalog, Project Runtime Registry, Supervisor, Task Store, route registry, ResourceManager or Windows service.
+
+## 7. Current evidence and status
+
+- Task Route Catalog + authenticated issuer + verifier + inventory source map: published in commit `78404152f4bc93ff020722696e1e84e54c69fe88`.
+- Host Authority route/inventory Windows CI: [run #3 SUCCESS, 72/72](https://github.com/LiberoNuvola/Cormia/actions/runs/49886615144).
+- Broader Core/EXP contracts: [run #807 SUCCESS](https://github.com/LiberoNuvola/Cormia/actions/runs/49886615282); this is not a real autonomous task.
+- Storage/write boundary candidate: [Task Route Catalog Windows-native storage contract](TASK_ROUTE_CATALOG_WINDOWS_NATIVE_STORAGE_AND_WRITER_BOUNDARY_V0.1_CANDIDATE_2026-12-16.md).
+- Current Host Authority source-map live observation (from a dirty local snapshot, not a clean remote checkout): 10 unmapped roles, 304 blockers, preflight BLOCKED.
+- No production provider graph, Host Authority service, user consent broker, operator SID enrollment, CNG route key, ProgramData route namespace, mandate, consent receipt, project route, task session, Resource Lease or TPM/TBS operation has been activated.
+
+**No adoption claim:** tests validate candidate contracts and failure behavior only. Every role above remains unavailable or unqualified for production until its independent provider, host identity and evidence requirements are met.
