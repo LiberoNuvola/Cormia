@@ -120,6 +120,52 @@ jobs:
             -p:TargetFrameworks=net10.0 \
             --locked-mode
 
+      - name: Verify Bouncy Castle package signature and hash
+        shell: bash
+        run: |
+          set -euo pipefail
+          package="$HOME/.nuget/packages/bouncycastle.cryptography/2.7.0/bouncycastle.cryptography.2.7.0.nupkg"
+          test -f "$package"
+          dotnet nuget verify "$package" --all --verbosity detailed \
+            2>&1 | tee qualification-output/nuget-signature-verification.txt
+
+      - name: Audit the transitive NuGet dependency graph
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd tests/qualification/tss-net-hmac-simulator
+          dotnet package list \
+            --project TssHmacSimulatorQualification.csproj \
+            --vulnerable --include-transitive --format json --no-restore \
+            > ../../../qualification-output/nuget-vulnerability-audit.json
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+
+          report = json.loads(
+              Path("../../../qualification-output/nuget-vulnerability-audit.json")
+              .read_text(encoding="utf-8")
+          )
+          findings = []
+
+          def walk(value, location="$"):
+              if isinstance(value, dict):
+                  vulnerabilities = value.get("vulnerabilities")
+                  if isinstance(vulnerabilities, list):
+                      findings.extend((location, item) for item in vulnerabilities)
+                  for key, child in value.items():
+                      walk(child, f"{location}.{key}")
+              elif isinstance(value, list):
+                  for index, child in enumerate(value):
+                      walk(child, f"{location}[{index}]")
+
+          walk(report)
+          if findings:
+              print(json.dumps(findings, indent=2))
+              raise SystemExit("Known NuGet vulnerabilities were found in the transitive graph.")
+          print("PASS: no known vulnerabilities reported for the audited transitive NuGet graph.")
+          PY
+
       - name: Build TSS.Net and HMAC qualification harness
         shell: bash
         run: |
@@ -217,6 +263,8 @@ jobs:
           harness_lock = Path("tests/qualification/tss-net-hmac-simulator/packages.lock.json")
           package = Path.home() / ".nuget/packages/bouncycastle.cryptography/2.7.0/bouncycastle.cryptography.2.7.0.nupkg"
           dependency_patch = Path("qualification-output/tssnet-cmac-dependency-patch.json")
+          signature_verification = Path("qualification-output/nuget-signature-verification.txt")
+          vulnerability_audit = Path("qualification-output/nuget-vulnerability-audit.json")
           harness_evidence = Path("qualification-output/tss-hmac-simulator.json")
 
           Path("qualification-output").mkdir(exist_ok=True)
@@ -259,6 +307,8 @@ jobs:
                       "packageId": "BouncyCastle.Cryptography",
                       "version": "2.7.0",
                       "nupkgSha256": digest_or_none(package),
+                      "signatureVerificationLogSha256": digest_or_none(signature_verification),
+                      "vulnerabilityAuditReportSha256": digest_or_none(vulnerability_audit),
                       "ephemeralProjectPatch": (
                           json.loads(dependency_patch.read_text(encoding="utf-8"))
                           if dependency_patch.is_file() else None
