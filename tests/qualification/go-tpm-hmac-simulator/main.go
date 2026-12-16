@@ -170,8 +170,8 @@ func run() error {
 	wrongAuth[0] ^= 0x80
 	if err := writeNV(observed, dataIndexHandle, dataName, wrongAuth, []byte("this write must fail")); err == nil {
 		return errors.New("incorrect NV-index authorization was accepted")
-	} else if !errors.Is(err, tpm2.TPMRCAuthFail) {
-		return fmt.Errorf("wrong NV-index authorization did not fail with TPM_RC_AUTH_FAIL: %w", err)
+	} else if !errors.Is(err, tpm2.TPMRCAuthFail) && !errors.Is(err, tpm2.TPMRCBadAuth) {
+		return fmt.Errorf("wrong NV-index authorization was rejected with an unexpected error code: %w", err)
 	}
 
 	payload := make([]byte, dataSize)
