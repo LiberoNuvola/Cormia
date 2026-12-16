@@ -26,37 +26,34 @@ internal static class Program
             device.PowerCycle();
             tpm.Startup(Su.Clear);
 
-            var dataAuth = new AuthValue(RandomNumberGenerator.GetBytes(32));
+            var dataAuth = AuthValue.FromRandom(32);
             var dataHandle = TpmHandle.NV(NvDataIndex);
             tpm.NvDefineSpace(TpmRh.Owner, dataAuth,
                 new NvPublic(dataHandle, TpmAlgId.Sha256,
                     NvAttr.Authread | NvAttr.Authwrite, Array.Empty<byte>(), 136));
 
-            byte[] dataName;
-            _ = tpm.NvReadPublic(dataHandle, out dataName);
-            dataHandle.SetName(dataName);
             dataHandle.SetAuth(dataAuth);
 
             var payload = Enumerable.Range(0, 136).Select(i => (byte)(i ^ 0xA5)).ToArray();
             tpm.NvWrite(dataHandle, dataHandle, payload, 0);
+            RefreshNvIndex(tpm, dataHandle, dataAuth, "data after NV_Write");
             var readBack = tpm.NvRead(dataHandle, dataHandle, 136, 0);
             if (!CryptographicOperations.FixedTimeEquals(payload, readBack))
                 throw new InvalidOperationException("NV_Read did not return the exact 136-byte payload.");
 
-            var counterAuth = new AuthValue(RandomNumberGenerator.GetBytes(32));
+            var counterAuth = AuthValue.FromRandom(32);
             var counterHandle = TpmHandle.NV(NvCounterIndex);
             tpm.NvDefineSpace(TpmRh.Owner, counterAuth,
                 new NvPublic(counterHandle, TpmAlgId.Sha256,
                     NvAttr.Counter | NvAttr.Authread | NvAttr.Authwrite, Array.Empty<byte>(), 8));
 
-            byte[] counterName;
-            _ = tpm.NvReadPublic(counterHandle, out counterName);
-            counterHandle.SetName(counterName);
             counterHandle.SetAuth(counterAuth);
 
             tpm.NvIncrement(counterHandle, counterHandle);
+            RefreshNvIndex(tpm, counterHandle, counterAuth, "counter after first NV_Increment");
             var firstCounter = ReadCounter(tpm, counterHandle);
             tpm.NvIncrement(counterHandle, counterHandle);
+            RefreshNvIndex(tpm, counterHandle, counterAuth, "counter after second NV_Increment");
             var secondCounter = ReadCounter(tpm, counterHandle);
             if (firstCounter != 1 || secondCounter != 2)
                 throw new InvalidOperationException($"Unexpected counter transition {firstCounter} -> {secondCounter}.");
@@ -90,6 +87,8 @@ internal static class Program
                 passwordSessionsUsedForNvOperations = device.PasswordSessionCount,
                 flushContextCommandCount = device.FlushContextCommandCount,
                 dataPayloadBytes = readBack.Length,
+                dataAuthValueBytes = dataAuth.AuthVal.Length,
+                counterAuthValueBytes = counterAuth.AuthVal.Length,
                 counterTransition = new[] { firstCounter, secondCounter },
                 tamperedResponseCount = device.TamperedResponseCount,
                 tamperedResponseHmacRejected = tamperedResponseRejected
@@ -117,8 +116,30 @@ internal static class Program
         catch (Exception ex)
         {
             Console.Error.WriteLine($"FAIL: {ex.GetType().Name}: {ex.Message}");
+            Console.Error.WriteLine(
+                $"DIAGNOSTIC: NV_Write HMAC={device.NvWriteHmacSessionCount}; " +
+                $"NV_Read HMAC={device.NvReadHmacSessionCount}; " +
+                $"NV_Increment HMAC={device.NvIncrementHmacSessionCount}; " +
+                $"password sessions={device.PasswordSessionCount}; " +
+                $"FlushContext={device.FlushContextCommandCount}; " +
+                $"tampered responses={device.TamperedResponseCount}.");
             return 1;
         }
+    }
+
+    private static void RefreshNvIndex(Tpm2 tpm, TpmHandle handle, AuthValue auth, string label)
+    {
+        var publicArea = tpm.NvReadPublic(handle, out var name);
+        if (!publicArea.attributes.HasFlag(NvAttr.Written))
+            throw new InvalidOperationException($"{label}: NV index is not marked Written.");
+
+        handle.SetName(name);
+        handle.SetAuth(auth);
+
+        var attachedAuth = handle.Auth;
+        if (attachedAuth is null ||
+            !CryptographicOperations.FixedTimeEquals(attachedAuth, auth.AuthVal))
+            throw new InvalidOperationException($"{label}: TSS.Net handle lost its associated authorization value.");
     }
 
     private static ulong ReadCounter(Tpm2 tpm, TpmHandle handle) =>
