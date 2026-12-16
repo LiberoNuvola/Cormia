@@ -124,19 +124,22 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          cd tests/qualification/tss-net-hmac-simulator
+          test "$(dotnet --version)" = "10.0.405"
           package="$HOME/.nuget/packages/bouncycastle.cryptography/2.7.0/bouncycastle.cryptography.2.7.0.nupkg"
           test -f "$package"
           dotnet nuget verify "$package" --all --verbosity detailed \
-            2>&1 | tee qualification-output/nuget-signature-verification.txt
+            2>&1 | tee ../../../qualification-output/nuget-signature-verification.txt
 
       - name: Audit the transitive NuGet dependency graph
         shell: bash
         run: |
           set -euo pipefail
           cd tests/qualification/tss-net-hmac-simulator
+          test "$(dotnet --version)" = "10.0.405"
           dotnet package list \
             --project TssHmacSimulatorQualification.csproj \
-            --vulnerable --include-transitive --format json --no-restore \
+            --vulnerable --include-transitive --format json --output-version 1 --no-restore \
             > ../../../qualification-output/nuget-vulnerability-audit.json
           python3 - <<'PY'
           import json
@@ -146,6 +149,18 @@ jobs:
               Path("../../../qualification-output/nuget-vulnerability-audit.json")
               .read_text(encoding="utf-8")
           )
+          if report.get("version") != 1:
+              raise SystemExit("Unexpected NuGet vulnerability report schema version.")
+          parameters = report.get("parameters", "")
+          if "--vulnerable" not in parameters or "--include-transitive" not in parameters:
+              raise SystemExit("NuGet audit report does not record the required vulnerability/transitive flags.")
+          projects = report.get("projects")
+          if not isinstance(projects, list) or len(projects) != 1:
+              raise SystemExit("NuGet audit report does not contain exactly the harness project.")
+          expected_project = str(Path("TssHmacSimulatorQualification.csproj").resolve())
+          actual_project = projects[0].get("path") if isinstance(projects[0], dict) else None
+          if actual_project != expected_project:
+              raise SystemExit(f"NuGet audit reported an unexpected project: {actual_project!r}")
           findings = []
 
           def walk(value, location="$"):
