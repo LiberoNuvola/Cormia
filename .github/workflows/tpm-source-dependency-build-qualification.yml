@@ -241,7 +241,7 @@ jobs:
       - name: Set up Go for go-tpm alternative qualification
         uses: actions/setup-go@v6
         with:
-          go-version: '1.27.4'
+          go-version: '1.27.5'
           check-latest: false
 
       - name: Qualify google/go-tpm TPMDirect HMAC NV authorization on software simulator
@@ -249,12 +249,12 @@ jobs:
         run: |
           set -euo pipefail
           cd tests/qualification/go-tpm-hmac-simulator
-          test "$(go env GOVERSION)" = "go1.27.4"
+          test "$(go env GOVERSION)" = "go1.27.5"
           go mod download
           go mod tidy -diff
           go mod verify
           go test -mod=readonly ./...
-          go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./... 2>&1 | tee ../../../qualification-output/go-vulnerability-audit.txt
+          go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 -show verbose ./... 2>&1 | tee ../../../qualification-output/go-vulnerability-audit.txt
           CORMIA_GO_TPM_OUTPUT=../../../qualification-output/go-tpm-hmac-simulator.json go run -mod=readonly .
 
       - name: Stop disposable TPM simulator
