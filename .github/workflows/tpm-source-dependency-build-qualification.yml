@@ -293,7 +293,7 @@ jobs:
               "testUsesTPM2DirectOnly": True,
           }
           Path("../../../qualification-output/go-tpm-tpm12-advisory-fix.json").write_text(
-              json.dumps(evidence, indent=2) + "\\n", encoding="utf-8"
+              json.dumps(evidence, indent=2) + "\n", encoding="utf-8"
           )
           print(json.dumps(evidence, indent=2))
           PY
