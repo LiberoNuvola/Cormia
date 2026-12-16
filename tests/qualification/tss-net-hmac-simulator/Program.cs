@@ -15,6 +15,7 @@ internal static class Program
 
     private static int Main()
     {
+        var cmacVectorCount = VerifyAesCmacKnownAnswerVectors();
         var device = new ObservingTcpTpmDevice("127.0.0.1", 2321) { NeedsHMAC = true };
         try
         {
@@ -87,6 +88,7 @@ internal static class Program
                 passwordSessionsUsedForNvOperations = device.PasswordSessionCount,
                 flushContextCommandCount = device.FlushContextCommandCount,
                 dataPayloadBytes = readBack.Length,
+                aesCmacKnownAnswerVectorCount = cmacVectorCount,
                 dataAuthValueBytes = dataAuth.AuthVal.Length,
                 counterAuthValueBytes = counterAuth.AuthVal.Length,
                 counterTransition = new[] { firstCounter, secondCounter },
@@ -125,6 +127,38 @@ internal static class Program
                 $"tampered responses={device.TamperedResponseCount}.");
             return 1;
         }
+    }
+
+    private static int VerifyAesCmacKnownAnswerVectors()
+    {
+        var key = Convert.FromHexString("2b7e151628aed2a6abf7158809cf4f3c");
+        var vectors = new[]
+        {
+            (MessageHex: "", ExpectedMacHex: "bb1d6929e95937287fa37d129b756746"),
+            (MessageHex: "6bc1bee22e409f96e93d7e117393172a",
+             ExpectedMacHex: "070a16b46b4d4144f79bdd9dd04a287c"),
+            (MessageHex: "6bc1bee22e409f96e93d7e117393172a" +
+                         "ae2d8a571e03ac9c9eb76fac45af8e51" +
+                         "30c81c46a35ce411",
+             ExpectedMacHex: "dfa66747de9ae63030ca32611497c827"),
+            (MessageHex: "6bc1bee22e409f96e93d7e117393172a" +
+                         "ae2d8a571e03ac9c9eb76fac45af8e51" +
+                         "30c81c46a35ce411e5fbc1191a0a52ef" +
+                         "f69f2445df4f9b17ad2b417be66c3710",
+             ExpectedMacHex: "51f0bebf7e3b9d92fc49741779363cfe")
+        };
+
+        foreach (var vector in vectors)
+        {
+            var message = Convert.FromHexString(vector.MessageHex);
+            var expected = Convert.FromHexString(vector.ExpectedMacHex);
+            var actual = CryptoLib.Mac(TpmAlgId.Aes, TpmAlgId.Cmac, key, message);
+            if (!CryptographicOperations.FixedTimeEquals(expected, actual))
+                throw new InvalidOperationException(
+                    $"AES-CMAC NIST known-answer vector failed for a {message.Length}-byte message.");
+        }
+
+        return vectors.Length;
     }
 
     private static void RefreshNvIndex(Tpm2 tpm, TpmHandle handle, AuthValue auth, string label)

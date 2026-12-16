@@ -52,6 +52,12 @@ jobs:
           ref: 52cb9f432318e8e95cdfeaf98b824ece89370744
           path: deps/TSS.MSR
 
+      - name: Patch ephemeral TSS.Net checkout to official Bouncy Castle 2.7.0
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 tests/qualification/tss-net-hmac-simulator/patch_tssnet_bouncycastle.py
+
       - name: Install software TPM build prerequisites
         shell: bash
         run: |
@@ -209,7 +215,8 @@ jobs:
           tss_assembly = tss_root / "TSS.NET/bin/TSS.Net/Release/net10.0/TSS.Net.dll"
           tss_lock = tss_root / "TSS.NET/TSS.Net/packages.lock.json"
           harness_lock = Path("tests/qualification/tss-net-hmac-simulator/packages.lock.json")
-          package = Path.home() / ".nuget/packages/bouncycastle.netcore/1.8.8/bouncycastle.netcore.1.8.8.nupkg"
+          package = Path.home() / ".nuget/packages/bouncycastle.cryptography/2.7.0/bouncycastle.cryptography.2.7.0.nupkg"
+          dependency_patch = Path("qualification-output/tssnet-cmac-dependency-patch.json")
           harness_evidence = Path("qualification-output/tss-hmac-simulator.json")
 
           Path("qualification-output").mkdir(exist_ok=True)
@@ -248,7 +255,15 @@ jobs:
                   "tssAssemblySha256": digest_or_none(tss_assembly),
                   "tssLockSha256": digest_or_none(tss_lock),
                   "harnessLockSha256": digest_or_none(harness_lock),
-                  "bouncyCastleNetCore1_8_8NupkgSha256": digest_or_none(package),
+                  "bouncyCastleDependency": {
+                      "packageId": "BouncyCastle.Cryptography",
+                      "version": "2.7.0",
+                      "nupkgSha256": digest_or_none(package),
+                      "ephemeralProjectPatch": (
+                          json.loads(dependency_patch.read_text(encoding="utf-8"))
+                          if dependency_patch.is_file() else None
+                      ),
+                  },
                   "dotnetSdk": dotnet_sdk_version(),
               },
               "hmacConformanceEvidenceSha256": digest_or_none(harness_evidence),
@@ -272,6 +287,7 @@ jobs:
           path: |
             qualification-output/
             deps/TSS.MSR/TSS.NET/TSS.Net/packages.lock.json
+            deps/TSS.MSR/TSS.NET/TSS.Net/TSS.Net.csproj
             tests/qualification/tss-net-hmac-simulator/packages.lock.json
             deps/TSS.MSR/TSS.NET/bin/TSS.Net/Release/net10.0/TSS.Net.dll
             deps/ms-tpm-20-ref/TPMCmd/Simulator/src/tpm2-simulator
