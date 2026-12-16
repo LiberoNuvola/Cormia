@@ -1,0 +1,247 @@
+name: TPM Source Dependency and HMAC Qualification
+
+on:
+  push:
+    branches:
+      - work/reconcile-exp-generalization-20261212
+    paths:
+      - ".github/workflows/tpm-source-dependency-build-qualification.yml"
+      - "docs/operations/WINDOWS_TBS_HMAC_ADAPTER_DEPENDENCY_DECISION_2026-12-16.md"
+      - "tests/qualification/tss-net-hmac-simulator/**"
+      - "docs/operations/TSS_NET_SOFTWARE_TPM_HMAC_CONFORMANCE_HARNESS_CANDIDATE_2026-12-16.md"
+  pull_request:
+    branches:
+      - main
+    paths:
+      - ".github/workflows/tpm-source-dependency-build-qualification.yml"
+      - "docs/operations/WINDOWS_TBS_HMAC_ADAPTER_DEPENDENCY_DECISION_2026-12-16.md"
+      - "tests/qualification/tss-net-hmac-simulator/**"
+      - "docs/operations/TSS_NET_SOFTWARE_TPM_HMAC_CONFORMANCE_HARNESS_CANDIDATE_2026-12-16.md"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tpm-source-hmac-qualification-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  software-tpm-hmac:
+    name: TSS.Net HMAC NV conformance on disposable Microsoft TPM simulator
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      DOTNET_NOLOGO: true
+      DOTNET_CLI_TELEMETRY_OPTOUT: true
+    steps:
+      - name: Checkout Cormia candidate
+        uses: actions/checkout@v4
+
+      - name: Checkout pinned Microsoft TPM 2.0 reference simulator
+        uses: actions/checkout@v4
+        with:
+          repository: microsoft/ms-tpm-20-ref
+          ref: ee21db0a941decd3cac67925ea3310873af60ab3
+          path: deps/ms-tpm-20-ref
+
+      - name: Checkout pinned Microsoft TSS.MSR
+        uses: actions/checkout@v4
+        with:
+          repository: microsoft/TSS.MSR
+          ref: 52cb9f432318e8e95cdfeaf98b824ece89370744
+          path: deps/TSS.MSR
+
+      - name: Install software TPM build prerequisites
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            autoconf-archive automake build-essential gcc libssl-dev pkg-config
+          openssl version
+          python3 - <<'PY'
+          import subprocess
+          version = subprocess.check_output(
+              ["pkg-config", "--modversion", "openssl"], text=True
+          ).strip()
+          parts = version.split(".")
+          if len(parts) < 3 or tuple(int(part) for part in parts[:3]) < (3, 0, 10):
+              raise SystemExit(f"OpenSSL 3.0.10 or later is required; found {version}")
+          print(f"PASS: OpenSSL {version}")
+          PY
+
+      - name: Build Microsoft reference TPM simulator from pinned source
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd deps/ms-tpm-20-ref/TPMCmd
+          ./bootstrap
+          ./configure
+          make -j2
+          test -x Simulator/src/tpm2-simulator
+          file Simulator/src/tpm2-simulator
+
+      - name: Set up .NET 10 LTS SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.405
+
+      - name: Restore TSS.Net and HMAC harness dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          project="tests/qualification/tss-net-hmac-simulator/TssHmacSimulatorQualification.csproj"
+          dotnet restore "$project" \
+            -p:TargetFrameworks=net10.0 \
+            -p:RestorePackagesWithLockFile=true
+          # Re-run in locked mode to prove the generated graph is stable within this run.
+          # The resulting lock file is a candidate artifact pending source review, not yet
+          # an approved repository lock.
+          dotnet restore "$project" \
+            -p:TargetFrameworks=net10.0 \
+            --locked-mode
+
+      - name: Build TSS.Net and HMAC qualification harness
+        shell: bash
+        run: |
+          set -euo pipefail
+          dotnet build tests/qualification/tss-net-hmac-simulator/TssHmacSimulatorQualification.csproj \
+            --configuration Release \
+            --no-restore \
+            -p:TargetFrameworks=net10.0
+
+      - name: Start fresh disposable TPM simulator
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/cormia-tpm-simulator-state"
+          cd "$RUNNER_TEMP/cormia-tpm-simulator-state"
+          simulator="$GITHUB_WORKSPACE/deps/ms-tpm-20-ref/TPMCmd/Simulator/src/tpm2-simulator"
+          "$simulator" 2321 -m > "$RUNNER_TEMP/cormia-tpm-simulator.log" 2>&1 &
+          echo "$!" > "$RUNNER_TEMP/cormia-tpm-simulator.pid"
+          python3 - <<'PY'
+          import socket
+          import time
+          ports = (2321, 2322)
+          for attempt in range(60):
+              try:
+                  sockets = []
+                  for port in ports:
+                      conn = socket.create_connection(("127.0.0.1", port), timeout=1)
+                      sockets.append(conn)
+                  for conn in sockets:
+                      conn.close()
+                  print("PASS: simulator command and platform ports are accepting connections")
+                  break
+              except OSError:
+                  for conn in locals().get("sockets", []):
+                      conn.close()
+                  time.sleep(1)
+          else:
+              raise SystemExit("TPM simulator did not open both TCP ports")
+          PY
+
+      - name: Run HMAC NV conformance and response-tamper rejection
+        env:
+          CORMIA_QUALIFICATION_OUTPUT_DIR: ${{ github.workspace }}/qualification-output
+        shell: bash
+        run: |
+          set -euo pipefail
+          dotnet run \
+            --project tests/qualification/tss-net-hmac-simulator/TssHmacSimulatorQualification.csproj \
+            --configuration Release \
+            --no-build
+
+      - name: Stop disposable TPM simulator
+        if: always()
+        shell: bash
+        run: |
+          set +e
+          pid_file="$RUNNER_TEMP/cormia-tpm-simulator.pid"
+          if [ -f "$pid_file" ]; then
+            pid="$(cat "$pid_file")"
+            kill "$pid" 2>/dev/null
+            wait "$pid" 2>/dev/null
+          fi
+          if [ -f "$RUNNER_TEMP/cormia-tpm-simulator.log" ]; then
+            tail -n 40 "$RUNNER_TEMP/cormia-tpm-simulator.log"
+          fi
+
+      - name: Record source, dependency and HMAC evidence
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import subprocess
+          from pathlib import Path
+
+          def sha256(path):
+              digest = hashlib.sha256()
+              with path.open("rb") as stream:
+                  for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                      digest.update(chunk)
+              return digest.hexdigest()
+
+          tpm_root = Path("deps/ms-tpm-20-ref")
+          tss_root = Path("deps/TSS.MSR")
+          tpm_binary = tpm_root / "TPMCmd/Simulator/src/tpm2-simulator"
+          tss_assembly = tss_root / "TSS.NET/TSS.Net/bin/Release/net10.0/TSS.Net.dll"
+          tss_lock = tss_root / "TSS.NET/TSS.Net/packages.lock.json"
+          harness_lock = Path("tests/qualification/tss-net-hmac-simulator/packages.lock.json")
+          package = Path.home() / ".nuget/packages/bouncycastle.netcore/1.8.8/bouncycastle.netcore.1.8.8.nupkg"
+          harness_evidence = Path("qualification-output/tss-hmac-simulator.json")
+
+          Path("qualification-output").mkdir(exist_ok=True)
+          def head(path):
+              return subprocess.check_output(
+                  ["git", "-C", str(path), "rev-parse", "HEAD"], text=True
+              ).strip()
+
+          def digest_or_none(path):
+              return sha256(path) if path.is_file() else None
+
+          manifest = {
+              "qualificationMode": "software-tpm-hmac-conformance",
+              "hardwareTpmAccess": False,
+              "tbsContextOpened": False,
+              "hardwareTpmCommandsSubmitted": False,
+              "source": {
+                  "tpmSimulatorCommit": head(tpm_root),
+                  "tssMsrCommit": head(tss_root),
+              },
+              "build": {
+                  "simulatorSha256": digest_or_none(tpm_binary),
+                  "tssAssemblySha256": digest_or_none(tss_assembly),
+                  "tssLockSha256": digest_or_none(tss_lock),
+                  "harnessLockSha256": digest_or_none(harness_lock),
+                  "bouncyCastleNetCore1_8_8NupkgSha256": digest_or_none(package),
+                  "dotnetSdk": (subprocess.check_output(["dotnet", "--version"], text=True).strip() if __import__("shutil").which("dotnet") else None),
+              },
+              "hmacConformanceEvidenceSha256": digest_or_none(harness_evidence),
+              "hmacConformanceEvidence": (
+                  json.loads(harness_evidence.read_text(encoding="utf-8"))
+                  if harness_evidence.is_file() else None
+              ),
+          }
+          Path("qualification-output/provenance.json").write_text(
+              json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
+          )
+          print(json.dumps(manifest, indent=2))
+          PY
+
+      - name: Upload source build and HMAC qualification evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tpm-source-hmac-qualification-${{ github.sha }}
+          if-no-files-found: warn
+          path: |
+            qualification-output/
+            deps/TSS.MSR/TSS.NET/TSS.Net/packages.lock.json
+            tests/qualification/tss-net-hmac-simulator/packages.lock.json
+            deps/TSS.MSR/TSS.NET/TSS.Net/bin/Release/net10.0/TSS.Net.dll
+            deps/ms-tpm-20-ref/TPMCmd/Simulator/src/tpm2-simulator

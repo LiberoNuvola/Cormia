@@ -1,0 +1,83 @@
+# TSS.Net software TPM HMAC conformance harness — candidate
+
+**Date:** 2026-12-16
+**Status:** Candidate implementation written; not compiled or executed
+**Related:** ADR-0009; ADR-0013; ADR-0015; Windows TBS/HMAC adapter dependency decision 2026-12-16
+
+## 1. Purpose
+
+This slice moves the TSS.MSR decision from a build-only proposal toward an executable conformance test. The test is deliberately limited to Microsoft's disposable software TPM simulator. It is not a Windows TBS adapter, hardware qualification, or production Host Authority provider.
+
+## 2. Pinned upstream inputs
+
+- Microsoft TSS.MSR: `52cb9f432318e8e95cdfeaf98b824ece89370744`.
+- Microsoft TPM 2.0 reference simulator: `ee21db0a941decd3cac67925ea3310873af60ab3`.
+- .NET LTS SDK: `10.0.405` (10.0.16 patch released 2026-12-08).
+- Software simulator build: Ubuntu 24.04, Autotools, OpenSSL >= 3.0.10.
+- TSS.Net target: experimental `net10.0` override over the upstream SDK-style project. This tests source compatibility; it does not modify or fork upstream project files.
+
+## 3. Candidate files
+
+- `.github/workflows/tpm-source-dependency-build-qualification.yml`
+- `tests/qualification/tss-net-hmac-simulator/TssHmacSimulatorQualification.csproj`
+- `tests/qualification/tss-net-hmac-simulator/Program.cs`
+
+The workflow checks out the two upstream sources at fixed commits, builds the simulator, restores/builds TSS.Net and the harness, starts a fresh simulator instance on its localhost command/platform endpoints, runs the harness, records SHA-256/provenance and uploads evidence.
+
+The first NuGet restore generates candidate lock files; a second restore in locked mode checks consistency within the same CI job. The resulting lock files are artifacts for review, not yet approved/committed dependency locks.
+
+## 4. HMAC evidence the harness requires
+
+The harness sets `NeedsHMAC=true` on the TSS.Net device boundary before constructing `Tpm2`. It observes outgoing TPM command frames for `NV_Read`, `NV_Write` and `NV_Increment` and requires:
+
+- TPM session command tag `TPM_ST_SESSIONS`;
+- an authorization handle of HMAC session type (`0x02xxxxxx`);
+- no password session handle (`TPM_RS_PW = 0x40000009`);
+- the expected 136-byte data write/read roundtrip;
+- NV counter transition `1 -> 2`;
+- temporary session flush traffic.
+
+The response-integrity negative test intercepts the simulator TCP response to a later `NV_Read`, flips one bit in the trailing response HMAC, and requires TSS.Net to throw the exact validation error `Bad response HMAC`. This is intended to show both HMAC request use and response authentication enforcement, not merely the presence of a session handle.
+
+## 5. Safety and isolation boundaries
+
+- The simulator runs in a newly created temporary working directory and is explicitly manufactured for the run (`-m`).
+- The two test NV indexes exist only in this throwaway software TPM instance.
+- No Windows `TbsDevice` or TBS context is instantiated.
+- No real workstation TPM command is sent; no real NV handle is read, defined, written or incremented.
+- No OwnerAuth retrieval API is referenced.
+- The harness exposes no production API and creates no Host Authority service, key, pin, DPAPI secret, service SID or consent receipt.
+- Hardware enrollment remains a separate operator-approved action.
+
+## 6. Source-level basis
+
+The pinned TSS.Net source contains an explicit `NeedsHMAC` device property. Its command path creates HMAC sessions when the session is default and `NeedsHMAC` is true. Its response validation compares the received response HMAC with the locally calculated value and throws `TpmFailure("Bad response HMAC")` on mismatch.
+
+References:
+
+- [Pinned TSS.Net device/session source](https://github.com/microsoft/TSS.MSR/blob/52cb9f432318e8e95cdfeaf98b824ece89370744/TSS.NET/TSS.Net/Tpm2.cs)
+- [Pinned TSS.Net HMAC response validation](https://github.com/microsoft/TSS.MSR/blob/52cb9f432318e8e95cdfeaf98b824ece89370744/TSS.NET/TSS.Net/Tpm2.cs)
+- [Microsoft TPM reference simulator](https://github.com/microsoft/ms-tpm-20-ref/tree/ee21db0a941decd3cac67925ea3310873af60ab3)
+
+The upstream Windows NV sample also demonstrates OwnerAuth retrieval and NV provisioning. Those parts are expressly not reused.
+
+## 7. Current qualification state
+
+**Not yet qualified.** The harness and workflow have only been written. The workstation has no .NET SDK, so no local compilation was possible. The workflow has not run because the local work branch has not been published. No CI artifact or simulator runtime result exists yet.
+
+Local `git diff --check` returned no whitespace errors; normal pre-existing LF/CRLF normalization warnings remain. Local YAML parsing did not complete because the attempted Python parser command failed. Treat workflow syntax and C# compilation as unverified until the CI result is available.
+
+A successful run would qualify only TSS.Net HMAC behavior against the reference software simulator. It would not qualify TBS, Windows service identity, DPAPI custody, hardware TPM behavior, NV index enrollment, the four-operation native adapter, or `productionEligible`. All those remain blocked.
+
+
+## 8. Review corrections — 2026-12-16
+
+A pinned-source API review caught and corrected the `NvReadPublic` call shape before compilation: TSS.Net returns `NvPublic` and supplies the NV Name through an `out byte[]` parameter. Both data and counter setup now use this exact API, then bind the returned name and their own AuthValue to the TpmHandle.
+
+The harness fixes `Tpm2.AutoAuthHashAlg = TpmAlgId.Sha256` rather than inheriting the library's default largest-supported hash selection. This makes the test HMAC hash explicit and aligned with the SHA-256 NV Name algorithm.
+
+The .NET SDK pin was re-checked against Microsoft's current download/release pages: SDK `10.0.405` is the December 8, 2026 SDK shipping the .NET 10.0.16 servicing runtime. The pin remains valid and is the current .NET 10 LTS SDK at this date. The workflow path filters now include this report, and the provenance step records a null SDK version rather than failing before artifact generation if SDK installation itself failed.
+
+The pinned TSS.Net project still references `BouncyCastle.NetCore 1.8.8`. NuGet lists a newer `2.2.1` package (last updated 2023-09-02); no automatic upgrade was made because the source compatibility and CMAC usage need a separate equivalence/security review. The dependency remains an adoption blocker, not an accepted production dependency.
+
+**Verification status is unchanged:** these edits are statically checked against the pinned source API but the C# harness is not compiled; the workflow is not executed. The local YAML parser attempt did not complete. `git diff --check` passes with the existing line-ending warnings only.

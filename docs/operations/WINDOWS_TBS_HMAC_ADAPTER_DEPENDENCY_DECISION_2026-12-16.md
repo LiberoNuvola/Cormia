@@ -1,0 +1,116 @@
+# Windows TBS/HMAC adapter â€” dependency qualification decision
+
+**Date:** 2026-12-16
+**Status:** Dependency candidate reviewed; no dependency adopted; native adapter not implemented
+**Related:** ADR-0009; ADR-0013; ADR-0015; Windows TPM NV Dual-Index controller candidate 2026-12-16
+
+## 1. Decision
+
+Use Microsoft TSS.MSR / TSS.Net as the leading implementation candidate for the authenticated TPM 2.0 command/session layer. Do not write a second TPM command marshaller or HMAC-session engine before this candidate is fully qualified.
+
+Do not adopt the prebuilt NuGet package `Microsoft.TSS 2.1.1` automatically. The NuGet Gallery records its last update as 2019-06-03. The repository source inspected for this review is pinned at commit `52cb9f432318e8e95cdfeaf98b824ece89370744`, and the local TSS.Net project metadata reports version `20220422`. The two are not assumed to be byte-identical or interchangeable.
+
+No package was installed and no dependency was added to Cormia.
+
+## 2. Source-level HMAC findings
+
+Inspected upstream files at the pinned TSS.MSR commit:
+
+- `TSS.NET/TSS.Net/TbsDevice.cs`
+- `TSS.NET/TSS.Net/Tpm2Device.cs`
+- `TSS.NET/TSS.Net/Tpm2.cs`
+- `TSS.NET/Samples/Hash/Program.cs`
+- `TSS.NET/Samples/NV (Windows)/Program.cs`
+- `TSS.NET/Samples/Authorization/Program.cs`
+
+Relevant behavior:
+
+- `TbsDevice` connects through Windows TBS and explicitly initializes `NeedsHMAC = false`.
+- `Tpm2` uses HMAC authorization sessions when the command requests `SessionBase.Hmac`, or when its default session is used and the underlying device reports `NeedsHMAC == true`.
+- The TSS.Net HMAC sample shows `StartAuthSessionEx(TpmSe.Hmac, TpmAlgId.Sha256)`.
+- The NV sample demonstrates that `NvRead` / `NvWrite` accept an `AuthValue` authorization object. The service adapter must ensure these operations execute with HMAC sessions, not password sessions.
+- `TbsDevice` also exposes Owner, Lockout and Endorsement authorization retrieval via `Tbsi_Get_OwnerAuth`; Cormia must never call these APIs.
+- `Tpm2.RetrieveHierarchyAuthValues()` calls the hierarchy-authorization getters and is prohibited. The future adapter must not expose the `Tpm2` or `TbsDevice` objects to callers.
+
+The future adapter must set and verify HMAC mode internally before any authenticated NV command, use only the two per-index authorization values resolved by opaque references, explicitly flush temporary TPM sessions, and expose only the four command operations required by the existing controller. It must not expose provisioning, hierarchy authorization, arbitrary command dispatch or a general-purpose sign/authorization oracle.
+
+## 3. NuGet package comparison
+
+The NuGet Gallery's `Microsoft.TSS 2.1.1` entry states:
+
+- supported package targets include .NET Standard 2.0 and .NET Framework 4.6 or higher;
+- no package dependencies are declared;
+- the last package update shown is 2019-06-03.
+
+The package is useful as an API/build comparison, but its age makes it an unsuitable default for the native Host Authority dependency without a source-to-package equivalence review and explicit lifecycle/security review.
+
+The pinned TSS.MSR source project reports:
+
+- project version `20220422`;
+- target frameworks `net472;net5`;
+- package reference `BouncyCastle.NetCore 1.8.8`.
+
+The BouncyCastle version, TSS.Net build target, package provenance, and supported maintenance status require separate review. No upstream source has been copied into Cormia.
+
+## 4. Host and build preflight
+
+Read-only preflight on `DESKTOP-SK3NLLD` found:
+
+- .NET 8 runtimes present;
+- no `dotnet` SDK;
+- no MSBuild executable on PATH or in the checked Visual Studio 2022 BuildTools/Community locations;
+- no NuGet CLI;
+- .NET Framework C# compiler present at the Windows Framework v4.0.30319 path;
+- no cached `TSS.Net` or `BouncyCastle.NetCore` package;
+- no `swtpm`, `tpm2_startup` or `tpm2_getcap` command.
+
+The Framework C# compiler alone does not qualify the current TSS.Net source or prove its package dependency graph can be built. No SDK, package, compiler, simulator or other tool was installed.
+
+## 5. Authority placement
+
+The TBS adapter belongs inside the future `CormiaHostAuthority` process under the dedicated service identity from ADR-0013/ADR-0015.
+
+It must not run inside:
+- the ordinary Agent/model process;
+- the Node Project Runtime worker;
+- an interactive user shell;
+- a generic public IPC dispatcher.
+
+The service must resolve opaque auth references to DPAPI-protected values from service-owned storage. It must never return the auth values through IPC or log them. Runtime communicates with the Host Authority through the already defined narrow IPC contract; the TPM itself is not a new model-visible tool.
+
+## 6. Qualification gate before adapter implementation
+
+1. Establish an isolated, reproducible Windows build lane for the pinned TSS.MSR source. Prefer the upstream source revision over the older NuGet binary unless equivalence and maintenance are proven.
+2. Resolve and pin every transitive dependency, especially the TSS.Net BouncyCastle dependency; preserve package hashes and license notices.
+3. Build the TSS.Net assembly and a tiny test harness without invoking the system TPM.
+4. Run the harness only against a disposable software TPM simulator. Verify actual HMAC session use for NV_Read and NV_Write and test NV_Increment, response codes, session cleanup and restart behavior.
+5. Inspect the built binary/API surface to prove Owner/Auth retrieval and arbitrary raw-command APIs are unreachable from the Cormia adapter.
+6. Only after these checks, implement the thin adapter with exact TBS response parsing and the existing four-method TPM port contract.
+7. Keep actual hardware enrollment, index definition, authorization generation and DPAPI secret creation behind a separate explicit operator-approved ceremony.
+
+## 7. Current result and non-actions
+
+This slice is a dependency decision, not a native provider. The existing JS controller remains the only new executable protocol layer and remains `testOnly: true`, `productionEligible: false`.
+
+No TBS context was opened. No TPM command was submitted. No NV index was defined, read or modified. No authorization value, key, pin, DPAPI envelope, service, consent, route, project, task session or Resource Lease was created. No package was installed, no repository dependency was added, and no commit or push was made.
+
+
+## 8. Software TPM HMAC harness candidate â€” 2026-12-16
+
+A candidate conformance harness has now been written under `tests/qualification/tss-net-hmac-simulator/`, with its workflow in `.github/workflows/tpm-source-dependency-build-qualification.yml`. It pins the reviewed TSS.MSR commit and the Microsoft reference simulator commit, builds both source trees in an Ubuntu 24.04 CI job, and targets .NET SDK 10.0.405 / net10.0 as an explicit compatibility experiment.
+
+The harness asserts HMAC-session handle types for NV_Read, NV_Write and NV_Increment, rejects password-session use, checks a 136-byte NV read/write and counter 1â†’2, and flips one response-HMAC bit expecting the exact TSS.Net error `Bad response HMAC`. Test indexes exist only in a freshly manufactured disposable software simulator. No TBS or hardware TPM access is part of this test.
+
+Full test contract and boundary: `docs/operations/TSS_NET_SOFTWARE_TPM_HMAC_CONFORMANCE_HARNESS_CANDIDATE_2026-12-16.md`. This is written but not compiled or executed. The workflow has not run because the branch remains local/unpublished; no CI evidence or reviewed lockfile exists. Local YAML parsing is unverified. No commit/push, dependency adoption, service, key, pin, DPAPI secret or real TPM operation occurred. The adapter and controller remain non-production-eligible.
+
+
+
+## 8. Follow-up review corrections â€” 2026-12-16
+
+The candidate harness now uses the pinned TSS.Net `NvReadPublic(handle, out nvName)` API shape for both NV indexes, binds the returned Name and associated AuthValue to each handle, and explicitly sets `AutoAuthHashAlg = SHA256`. The response-tamper assertion accepts only the exact `Bad response HMAC` validation error after one byte of the session response is corrupted.
+
+Current Microsoft .NET release metadata confirms SDK `10.0.405` is the December 8, 2026 SDK for the .NET 10.0.16 servicing release. The pin is current and remains an LTS choice. The workflow now includes the harness report in both push and pull-request path filters and makes provenance generation tolerate missing SDK installation.
+
+Supply-chain note: the upstream source's `BouncyCastle.NetCore 1.8.8` pin is old; NuGet lists version 2.2.1, last updated 2023-09-02. This does not justify silently substituting another package. Record and hash the exact package used, review source/provenance/license and verify the TSS.Net CMAC code against any proposed replacement before adoption.
+
+No CI result exists yet; the harness is not compiled. No push, TBS context, real TPM command, hardware NV index or production authority activation occurred.
