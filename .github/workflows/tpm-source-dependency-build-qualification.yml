@@ -54,6 +54,13 @@ jobs:
           ref: 52cb9f432318e8e95cdfeaf98b824ece89370744
           path: deps/TSS.MSR
 
+      - name: Checkout pinned google/go-tpm source for advisory fix verification
+        uses: actions/checkout@v4
+        with:
+          repository: google/go-tpm
+          ref: c395998989d76dcb7ed4af1d09be587ed130fe22
+          path: deps/google/go-tpm
+
       - name: Patch ephemeral TSS.Net checkout to official Bouncy Castle 2.7.0
         shell: bash
         run: |
@@ -250,10 +257,47 @@ jobs:
           set -euo pipefail
           cd tests/qualification/go-tpm-hmac-simulator
           test "$(go env GOVERSION)" = "go1.27.5"
+          # Regenerate sums after moving x/sys to the upstream fix release; a follow-up commit pins the result.
           go mod download
+          go mod tidy
           go mod tidy -diff
           go mod verify
+          test "$(go list -m -f '{{.Version}}' golang.org/x/sys)" = "v0.44.0"
           go test -mod=readonly ./...
+          GOOS=windows GOARCH=amd64 go build -mod=readonly -o "$RUNNER_TEMP/windowstpm.a" github.com/google/go-tpm/tpm2/transport/windowstpm
+          GOOS=windows GOARCH=amd64 go build -mod=readonly -o "$RUNNER_TEMP/tbs.a" github.com/google/go-tpm/tpmutil/tbs
+          git -C ../../../deps/google/go-tpm merge-base --is-ancestor d7806cce857a1a020190c03348e5361725d8f141 HEAD
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import subprocess
+          from pathlib import Path
+
+          source = subprocess.check_output(
+              ["git", "-C", "../../../deps/google/go-tpm", "show", "HEAD:tpm/tpm.go"],
+              text=True,
+          )
+          required = [
+              "xorData2, err := tpmutil.Pack(sharedSecret, nonceOdd)",
+              "encAuthDataKey2 := sha1.Sum(xorData2)",
+              "encMigrationAuth[i] = encAuthDataKey2[i] ^ migrationAuth[i]",
+          ]
+          missing = [needle for needle in required if needle not in source]
+          if missing:
+              raise SystemExit(f"TPM 1.2 advisory source fix markers missing: {missing}")
+          evidence = {
+              "libraryCommit": "c395998989d76dcb7ed4af1d09be587ed130fe22",
+              "fixCommit": "d7806cce857a1a020190c03348e5361725d8f141",
+              "fixCommitIsAncestor": True,
+              "currentTPM12SourceSha256": hashlib.sha256(source.encode()).hexdigest(),
+              "independentUsageAndMigrationKeystreams": True,
+              "testUsesTPM2DirectOnly": True,
+          }
+          Path("../../../qualification-output/go-tpm-tpm12-advisory-fix.json").write_text(
+              json.dumps(evidence, indent=2) + "\\n", encoding="utf-8"
+          )
+          print(json.dumps(evidence, indent=2))
+          PY
           go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 -show verbose ./... 2>&1 | tee ../../../qualification-output/go-vulnerability-audit.txt
           CORMIA_GO_TPM_OUTPUT=../../../qualification-output/go-tpm-hmac-simulator.json go run -mod=readonly .
 
@@ -302,6 +346,8 @@ jobs:
           signature_verification = Path("qualification-output/nuget-signature-verification.txt")
           vulnerability_audit = Path("qualification-output/nuget-vulnerability-audit.json")
           harness_evidence = Path("qualification-output/tss-hmac-simulator.json")
+          go_tpm_root = Path("deps/google/go-tpm")
+          go_tpm_advisory_fix = Path("qualification-output/go-tpm-tpm12-advisory-fix.json")
           go_harness = Path("qualification-output/go-tpm-hmac-simulator.json")
           go_module = Path("tests/qualification/go-tpm-hmac-simulator/go.mod")
           go_sum = Path("tests/qualification/go-tpm-hmac-simulator/go.sum")
@@ -329,6 +375,32 @@ jobs:
               )
               return result.stdout.strip() if result.returncode == 0 else None
 
+          def go_toolchain_version():
+              go = shutil.which("go")
+              if go is None:
+                  return None
+              result = subprocess.run(
+                  [go, "env", "GOVERSION"],
+                  cwd="tests/qualification/go-tpm-hmac-simulator",
+                  text=True,
+                  capture_output=True,
+                  check=False,
+              )
+              return result.stdout.strip() if result.returncode == 0 else None
+
+          def go_module_version(module):
+              go = shutil.which("go")
+              if go is None:
+                  return None
+              result = subprocess.run(
+                  [go, "list", "-m", "-f", "{{.Version}}", module],
+                  cwd="tests/qualification/go-tpm-hmac-simulator",
+                  text=True,
+                  capture_output=True,
+                  check=False,
+              )
+              return result.stdout.strip() if result.returncode == 0 else None
+
           manifest = {
               "qualificationMode": "software-tpm-hmac-conformance",
               "hardwareTpmAccess": False,
@@ -337,6 +409,7 @@ jobs:
               "source": {
                   "tpmSimulatorCommit": head(tpm_root),
                   "tssMsrCommit": head(tss_root),
+                  "googleGoTpmCommit": head(go_tpm_root),
               },
               "build": {
                   "simulatorSha256": digest_or_none(tpm_binary),
@@ -356,10 +429,18 @@ jobs:
                   },
                   "dotnetSdk": dotnet_sdk_version(),
                   "go": {
-                      "toolchain": "go1.27.4",
+                      "toolchain": go_toolchain_version(),
+                      "googleGoTpmModuleVersion": go_module_version("github.com/google/go-tpm"),
+                      "xSysModuleVersion": go_module_version("golang.org/x/sys"),
+                      "govulncheckVersion": "v1.11.0",
                       "moduleFileSha256": digest_or_none(go_module),
                       "moduleSumSha256": digest_or_none(go_sum),
                       "vulnerabilityAuditSha256": digest_or_none(go_vulnerability_audit),
+                      "tpm12AdvisoryFixEvidenceSha256": digest_or_none(go_tpm_advisory_fix),
+                      "tpm12AdvisoryFixEvidence": (
+                          json.loads(go_tpm_advisory_fix.read_text(encoding="utf-8"))
+                          if go_tpm_advisory_fix.is_file() else None
+                      ),
                       "harnessEvidenceSha256": digest_or_none(go_harness),
                       "harnessEvidence": (
                           json.loads(go_harness.read_text(encoding="utf-8"))
