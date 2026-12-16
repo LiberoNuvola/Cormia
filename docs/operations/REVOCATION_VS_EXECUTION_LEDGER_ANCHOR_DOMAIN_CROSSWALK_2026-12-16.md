@@ -50,4 +50,10 @@ This is fake-port-only evidence. No TBS context, Windows service, DPAPI, actual 
 - `docs/adr/0017-proposed-ledger-commit-receipt-profile.md` — proposed external Ledger commit receipt.
 - `docs/adr/0018-proposed-ledger-provider-receipt-envelopes.md` — proposed internal provider receipts.
 - `docs/operations/HOST_AUTHORITY_PROVIDER_GRAPH_CONTRACT_2026-12-13.md` — 43-role graph and fail-closed composition boundary.
+## Source inventory synchronization gap — 2026-12-16
 
+The local worktree's 43-role preflight and read-only Windows inventory collector are not yet present on this remote candidate branch. The current local source-artifact map for `host.revocation.anti-rollback-anchor` still lists only `local-revocation-anchor-model.mjs` and `windows-tpm-nv-anchor-record-codec.mjs`; it needs to add `runtime/host/persistent-local-revocation-store.mjs` and `runtime/host/windows-tpm-nv-dual-index-anchor-controller.mjs`.
+
+The four preflight/inventory source and test files were checked on the branch and returned not found. They were not copied in isolation because the inventory collector imports additional Windows authority/provider dependencies that also need a coordinated source/test bundle. Publish that bundle as a separate reconciliation step; do not mark the role available merely from source-file presence.
+
+Until then the remote branch's fake-port tests establish code-level revocation integration only. The production provider role remains unavailable; the protected Host Authority provider composition remains absent. This is a repository synchronization gap, not an additional production readiness claim.
