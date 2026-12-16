@@ -273,3 +273,61 @@ test("bounds the journal size and event shape before reconciliation", async () =
   assert.equal(sizeResult.allowed, false);
   assert.equal(sizeResult.reason, "invalid-journal-size");
 });
+
+
+test("recovers a TPM pending record only when the verified journal and checkpoint confirm its exact next head", async () => {
+  const fixture = makeFixture(2, 1);
+  const pendingHead = computeLocalRevocationEventDigest(fixture.events[1]);
+  fixture.options.readAnchor = async () => ({
+    ...fixture.state,
+    pendingAnchor: {
+      sequence: 2,
+      headEventDigest: pendingHead
+    }
+  });
+
+  let advanceContext;
+  const advance = fixture.options.advanceAnchor;
+  fixture.options.advanceAnchor = async (expected, next, context) => {
+    advanceContext = context;
+    return advance(expected, next);
+  };
+
+  const result = await verifyAndReconcileLocalRevocationJournal(fixture.options);
+  assert.equal(result.allowed, true);
+  assert.equal(result.status, "RECOVERED_AHEAD");
+  assert.equal(fixture.state.sequence, 2);
+  assert.equal(advanceContext.checkpointToken, "synthetic-signed-checkpoint");
+});
+
+test("rejects a pending TPM record when journal/checkpoint do not confirm its candidate", async () => {
+  const fixture = makeFixture(1, 1);
+  fixture.options.readAnchor = async () => ({
+    ...fixture.state,
+    pendingAnchor: {
+      sequence: 2,
+      headEventDigest: "sha256:" + "f".repeat(64)
+    }
+  });
+
+  const result = await verifyAndReconcileLocalRevocationJournal(fixture.options);
+  assert.equal(result.allowed, false);
+  assert.equal(result.status, "ANCHOR_PENDING_MISMATCH");
+  assert.equal(fixture.advanceCalls(), 0);
+});
+
+test("rejects more than one journal event beyond a TPM pending record", async () => {
+  const fixture = makeFixture(3, 1);
+  fixture.options.readAnchor = async () => ({
+    ...fixture.state,
+    pendingAnchor: {
+      sequence: 2,
+      headEventDigest: computeLocalRevocationEventDigest(fixture.events[1])
+    }
+  });
+
+  const result = await verifyAndReconcileLocalRevocationJournal(fixture.options);
+  assert.equal(result.allowed, false);
+  assert.equal(result.status, "ANCHOR_PENDING_MISMATCH");
+  assert.equal(fixture.advanceCalls(), 0);
+});

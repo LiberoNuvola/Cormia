@@ -24,12 +24,25 @@ function exactKeys(value, expected) {
 }
 
 function validAnchor(anchor) {
-  if (!exactKeys(anchor, ["providerId", "sequence", "headEventDigest"])) return false;
+  if (!anchor || typeof anchor !== "object" || Array.isArray(anchor)) return false;
+  const hasPending = Object.hasOwn(anchor, "pendingAnchor");
+  const expectedKeys = hasPending
+    ? ["providerId", "sequence", "headEventDigest", "pendingAnchor"]
+    : ["providerId", "sequence", "headEventDigest"];
+  if (!exactKeys(anchor, expectedKeys)) return false;
   if (typeof anchor.providerId !== "string" || anchor.providerId.length < 1) return false;
   if (!Number.isSafeInteger(anchor.sequence) || anchor.sequence < 0) return false;
-  if (anchor.sequence === 0) return anchor.headEventDigest === null;
-  return typeof anchor.headEventDigest === "string" &&
-    SHA256_PATTERN.test(anchor.headEventDigest);
+  const baseValid = anchor.sequence === 0
+    ? anchor.headEventDigest === null
+    : typeof anchor.headEventDigest === "string" &&
+      SHA256_PATTERN.test(anchor.headEventDigest);
+  if (!baseValid) return false;
+  if (!hasPending) return true;
+  return exactKeys(anchor.pendingAnchor, ["sequence", "headEventDigest"]) &&
+    Number.isSafeInteger(anchor.pendingAnchor.sequence) &&
+    anchor.pendingAnchor.sequence === anchor.sequence + 1 &&
+    typeof anchor.pendingAnchor.headEventDigest === "string" &&
+    SHA256_PATTERN.test(anchor.pendingAnchor.headEventDigest);
 }
 
 export function computeLocalRevocationEventDigest(event) {
@@ -77,8 +90,11 @@ export function createLocalRevocationJournalEvent({
  *
  * verifyRevocationToken(token) -> { valid, issuerId, claims }
  * verifyCheckpointToken(token) -> { valid, issuerId, claims }
- * readAnchor() -> { providerId, sequence, headEventDigest }
- * advanceAnchor(expectedAnchor, nextAnchor) -> true only after atomic CAS commit
+ * readAnchor() -> { providerId, sequence, headEventDigest, pendingAnchor? }
+ * pendingAnchor is one uncommitted next record; it is accepted only when the
+ * verified journal and checkpoint confirm that exact one-event candidate.
+ * advanceAnchor(expectedAnchor, nextAnchor, { checkpointToken }) -> true only
+ * after the monotonic provider confirms the exact committed pair.
  */
 export async function verifyAndReconcileLocalRevocationJournal({
   events,
@@ -194,6 +210,16 @@ export async function verifyAndReconcileLocalRevocationJournal({
       return { allowed: false, status: "ANCHOR_MISMATCH", reason: "checkpoint-provider-mismatch" };
     }
 
+    if (anchor.pendingAnchor &&
+        (journalHead.sequence !== anchor.pendingAnchor.sequence ||
+         journalHead.headEventDigest !== anchor.pendingAnchor.headEventDigest)) {
+      return {
+        allowed: false,
+        status: "ANCHOR_PENDING_MISMATCH",
+        reason: "journal-and-checkpoint-do-not-confirm-pending-anchor-record"
+      };
+    }
+
     if (journalHead.sequence < anchor.sequence) {
       return { allowed: false, status: "ROLLBACK", reason: "journal-behind-monotonic-anchor" };
     }
@@ -237,7 +263,7 @@ export async function verifyAndReconcileLocalRevocationJournal({
     };
     let committed;
     try {
-      committed = await advanceAnchor(anchor, nextAnchor);
+      committed = await advanceAnchor(anchor, nextAnchor, { checkpointToken });
     } catch {
       return {
         allowed: false,
