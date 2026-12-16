@@ -114,3 +114,11 @@ Current Microsoft .NET release metadata confirms SDK `10.0.405` is the December 
 Supply-chain note: the upstream source's `BouncyCastle.NetCore 1.8.8` pin is old; NuGet lists version 2.2.1, last updated 2023-09-02. This does not justify silently substituting another package. Record and hash the exact package used, review source/provenance/license and verify the TSS.Net CMAC code against any proposed replacement before adoption.
 
 No CI result exists yet; the harness is not compiled. No push, TBS context, real TPM command, hardware NV index or production authority activation occurred.
+
+## 9. First CI execution and narrow harness fix — 2026-12-16
+
+GitHub Actions run [#49719756770](https://github.com/LiberoNuvola/Cormia/actions/runs/49719756770) successfully built the pinned Microsoft simulator, restored and compiled the pinned TSS.Net source against `net10.0`, compiled the harness, and started the disposable simulator. Runtime stopped on the initial `NV_DefineSpace`: `TPM_RC_VALUE` was returned for the `publicInfo` parameter, before any NV operation or HMAC rejection check.
+
+The source review of the pinned TSS.Net `TpmHandle.NV(uint slotIndex)` implementation identified the mismatch: the factory accepts a 24-bit offset, not a fully qualified TPM handle. The fixture now uses `0x00C0FF01` and `0x00C0FF02`; TSS.Net adds the NV handle prefix. The workflow also now pins .NET SDK `10.0.405` through a project-local `global.json` with roll-forward disabled and checks the selected version in each .NET step. The provenance DLL path and SDK query location were corrected after the first artifact showed a null TSS assembly digest and a mismatched reported SDK version.
+
+This is a fixture/workflow correction only. The dependency decision remains candidate-only; no TSS.Net dependency has been adopted, no native TBS adapter exists, and no real TPM/TBS operation has taken place. HMAC NV conformance awaits the rerun.

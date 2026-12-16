@@ -85,13 +85,15 @@ jobs:
       - name: Set up .NET 10 LTS SDK
         uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: 10.0.405
+          global-json-file: tests/qualification/tss-net-hmac-simulator/global.json
 
       - name: Restore TSS.Net and HMAC harness dependencies
         shell: bash
         run: |
           set -euo pipefail
-          project="tests/qualification/tss-net-hmac-simulator/TssHmacSimulatorQualification.csproj"
+          cd tests/qualification/tss-net-hmac-simulator
+          test "$(dotnet --version)" = "10.0.405"
+          project="TssHmacSimulatorQualification.csproj"
           dotnet restore "$project" \
             -p:TargetFrameworks=net10.0 \
             -p:RestorePackagesWithLockFile=true
@@ -106,7 +108,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          dotnet build tests/qualification/tss-net-hmac-simulator/TssHmacSimulatorQualification.csproj \
+          cd tests/qualification/tss-net-hmac-simulator
+          test "$(dotnet --version)" = "10.0.405"
+          dotnet build TssHmacSimulatorQualification.csproj \
             --configuration Release \
             --no-restore \
             -p:TargetFrameworks=net10.0
@@ -148,8 +152,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          cd tests/qualification/tss-net-hmac-simulator
+          test "$(dotnet --version)" = "10.0.405"
           dotnet run \
-            --project tests/qualification/tss-net-hmac-simulator/TssHmacSimulatorQualification.csproj \
+            --project TssHmacSimulatorQualification.csproj \
             --configuration Release \
             --no-build
 
@@ -189,7 +195,7 @@ jobs:
           tpm_root = Path("deps/ms-tpm-20-ref")
           tss_root = Path("deps/TSS.MSR")
           tpm_binary = tpm_root / "TPMCmd/Simulator/src/tpm2-simulator"
-          tss_assembly = tss_root / "TSS.NET/TSS.Net/bin/Release/net10.0/TSS.Net.dll"
+          tss_assembly = tss_root / "TSS.NET/bin/TSS.Net/Release/net10.0/TSS.Net.dll"
           tss_lock = tss_root / "TSS.NET/TSS.Net/packages.lock.json"
           harness_lock = Path("tests/qualification/tss-net-hmac-simulator/packages.lock.json")
           package = Path.home() / ".nuget/packages/bouncycastle.netcore/1.8.8/bouncycastle.netcore.1.8.8.nupkg"
@@ -219,7 +225,7 @@ jobs:
                   "tssLockSha256": digest_or_none(tss_lock),
                   "harnessLockSha256": digest_or_none(harness_lock),
                   "bouncyCastleNetCore1_8_8NupkgSha256": digest_or_none(package),
-                  "dotnetSdk": (subprocess.check_output(["dotnet", "--version"], text=True).strip() if __import__("shutil").which("dotnet") else None),
+                  "dotnetSdk": (subprocess.check_output(["dotnet", "--version"], cwd="tests/qualification/tss-net-hmac-simulator", text=True).strip() if __import__("shutil").which("dotnet") else None),
               },
               "hmacConformanceEvidenceSha256": digest_or_none(harness_evidence),
               "hmacConformanceEvidence": (
@@ -243,5 +249,5 @@ jobs:
             qualification-output/
             deps/TSS.MSR/TSS.NET/TSS.Net/packages.lock.json
             tests/qualification/tss-net-hmac-simulator/packages.lock.json
-            deps/TSS.MSR/TSS.NET/TSS.Net/bin/Release/net10.0/TSS.Net.dll
+            deps/TSS.MSR/TSS.NET/bin/TSS.Net/Release/net10.0/TSS.Net.dll
             deps/ms-tpm-20-ref/TPMCmd/Simulator/src/tpm2-simulator

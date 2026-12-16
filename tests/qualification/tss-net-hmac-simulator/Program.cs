@@ -9,8 +9,9 @@ internal static class Program
     private const uint HmacSessionHandlePrefix = 0x02000000;
     private const uint HandleTypeMask = 0xFF000000;
     private const ushort SessionsTag = 0x8002;
-    private const uint NvDataIndex = 0x01C0FF01;
-    private const uint NvCounterIndex = 0x01C0FF02;
+    // TpmHandle.NV accepts only the 24-bit index offset; it adds TPM_HT_NV_INDEX.
+    private const uint NvDataIndex = 0x00C0FF01;
+    private const uint NvCounterIndex = 0x00C0FF02;
 
     private static int Main()
     {

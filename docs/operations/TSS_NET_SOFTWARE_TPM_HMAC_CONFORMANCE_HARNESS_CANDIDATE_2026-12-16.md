@@ -81,3 +81,13 @@ The .NET SDK pin was re-checked against Microsoft's current download/release pag
 The pinned TSS.Net project still references `BouncyCastle.NetCore 1.8.8`. NuGet lists a newer `2.2.1` package (last updated 2023-09-02); no automatic upgrade was made because the source compatibility and CMAC usage need a separate equivalence/security review. The dependency remains an adoption blocker, not an accepted production dependency.
 
 **Verification status is unchanged:** these edits are statically checked against the pinned source API but the C# harness is not compiled; the workflow is not executed. The local YAML parser attempt did not complete. `git diff --check` passes with the existing line-ending warnings only.
+
+## 9. First CI execution and root-cause correction — 2026-12-16
+
+The first published run is GitHub Actions run [#49719756770](https://github.com/LiberoNuvola/Cormia/actions/runs/49719756770). The Microsoft simulator source build, pinned TSS.Net restore/build, harness compilation and simulator startup all passed. The conformance process then stopped at the first `NV_DefineSpace` call with `TPM_RC_VALUE` on `publicInfo`; no NV roundtrip, counter or response-HMAC negative test was reached.
+
+Root cause: the pinned TSS.Net `TpmHandle.NV(uint slotIndex)` factory accepts a 24-bit NV index offset and adds the `TPM_HT_NV_INDEX` handle type. The harness had incorrectly supplied complete `0x01xxxxxx` handles, creating an invalid handle value. The candidate now supplies offsets `0x00C0FF01` and `0x00C0FF02` instead. This changes only disposable simulator fixture handles; no production NV index or controller semantics are changed.
+
+Reproducibility fixes in the same patch: a harness-local `global.json` pins SDK `10.0.405` with roll-forward disabled, and every restore/build/run step asserts that exact SDK. Provenance now queries the SDK from the harness directory and hashes the actual TSS.Net build output location. The initial artifact had reported an SDK version inconsistent with the setup step and a null TSS assembly hash because the path was wrong; those evidence defects are corrected in the candidate workflow.
+
+The first run qualifies source compilation and simulator startup only. HMAC NV behavior remains unqualified pending a successful rerun. No Windows TBS context or hardware TPM was accessed; `productionEligible=false`.
