@@ -153,3 +153,22 @@ Artifact: [run #8 tpm-source-hmac-qualification](https://github.com/LiberoNuvola
 Compile warnings remain in pinned TSS.Net for obsolete .NET cryptographic APIs (`SHA1Managed`, `SHA256Managed`, `RNGCryptoServiceProvider`; SYSLIB0021/SYSLIB0023). They are not test failures but must be assessed before production adapter work; no upstream code was patched to silence them.
 
 **Qualification boundary:** disposable Microsoft software TPM only. No Windows TBS context, TPM hardware, index provisioning, DPAPI, service SID or Host Authority activation. `productionEligible=false`.
+
+## 13. Go TPMDirect / Windows transport qualification — run #18 — 2026-12-16
+
+GitHub Actions [run #18](https://github.com/LiberoNuvola/Cormia/actions/runs/49728125408) passed the full combined gate, including the final provenance reader and artifact upload. It repeats the TSS.Net/BC2.7.0 tests and the Go HMAC NV harness after the run #16 shallow-checkout and run #17 JSON-terminator fixes.
+
+Go evidence:
+- Toolchain `go1.27.5`; `google/go-tpm` pseudo-version `v0.0.0-20261030171821-c395998989d7`, source commit `c395998989d76dcb7ed4af1d09be587ed130fe22`.
+- `golang.org/x/sys v0.44.0`; `go mod tidy -diff`, `go mod verify`, and the exact-version assertion passed.
+- Windows cross-build passed for `github.com/google/go-tpm/tpm2/transport/windowstpm` and `github.com/google/go-tpm/tpmutil/tbs`. This is compile-only evidence: no TBS context was opened and no Windows TPM command was submitted.
+- TPM 1.2 advisory source evidence: commit `d7806cce857a1a020190c03348e5361725d8f141` is an ancestor of the pinned source; the current source hash is `b472b6fd5e769693d9c17c11857c9b7767caaa3b189efa5c0cd7af70b2e8c91c`; the separate usage/migration keystream markers are present. The qualification harness itself uses TPM 2.0 TPMDirect only.
+- HMAC NV evidence: three writes (including one deliberately incorrect AuthValue rejected), four reads, two increments; every NV operation used an HMAC authorization session; zero password sessions; exact 136-byte roundtrip; counter `1 -> 2`; one tampered response HMAC rejected. NV attributes were AuthRead/AuthWrite-only with OwnerRead/OwnerWrite disabled.
+
+Go vulnerability audit (`govulncheck v1.11.0`) scanned the harness, pinned go-tpm module and `x/sys v0.44.0` against the Go `1.27.5` standard library. It reported **zero vulnerabilities in symbols and zero vulnerabilities in imported packages**; it reports one module-only advisory, `GO-2021-0095`, against the go-tpm pseudo-version because the module's release tag remains below `v0.3.0`. The source-level fix commit is proven to be an ancestor of the pinned source and the expected separated keystream code is present. Retain the module advisory as a documented residual/versioning condition; do not suppress it or claim the scanner no longer lists it.
+
+Combined C# TSS.Net/BC evidence in the same run: exact .NET SDK `10.0.405`; official `BouncyCastle.Cryptography 2.7.0` author signature and NuGet repository countersignature verified; four AES-CMAC NIST known-answer vectors passed; HMAC NV counts 2 writes, 4 reads and 2 increments; zero password sessions; exact 136-byte roundtrip; counter `1 -> 2`; tampered response HMAC rejected.
+
+Final artifact: [run #18 tpm-source-hmac-qualification](https://github.com/LiberoNuvola/Cormia/actions/runs/49728125408/artifacts/16967445914), ZIP SHA-256 `7ca8cbc9982325a77fd1f08f2d431bb124b87cb2246a407a407de169ca939122`. Provenance SHA-256 values: Go HMAC evidence `27c704be86b5fdcb6ddf4f9b342f28e6a89d98612649296b71d9f4c2a6564592`; Go audit `b775ccedcf8dca89ab00ddcb303a18354a99b0a0dfb498d34df836ae6b4b3642`; TPM 1.2 fix evidence `05cec74439244ea24e500aae0d93ee34f3fb1daeecf4e258a3b449c154c22011`; Go module file `a46a64cce4e9316d797e6c0b63a14f164c6e2f4cd509cb6fe74ce0103b39cb09`; Go sums `f1030caec9933e01e51aedfcf88738790d86216fcdad6c2cc9df890a40e9915d`.
+
+**Gate status:** software simulator HMAC/CMAC conformance closed for both candidate implementations; NuGet BC2.7.0 signature/audit closed for the tested temporary substitution; Go TPM2 per-index HMAC, Go module lock, fixed `x/sys`, Windows package cross-build, and source-fix verification closed for the tested versions. This does not qualify execution against Windows TBS or a physical TPM, and it does not select or adopt either library in the Cormia runtime.

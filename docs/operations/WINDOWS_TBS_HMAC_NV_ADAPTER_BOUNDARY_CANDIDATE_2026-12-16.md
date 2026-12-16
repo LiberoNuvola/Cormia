@@ -108,3 +108,17 @@ This is an architectural candidate only. No `TbsDevice.Connect()`, `Tbsi_Context
 - TSS.MSR current `main` head on 2026-12-16: same commit `52cb9f432318e8e95cdfeaf98b824ece89370744`, dated 2025-07-19; repository not archived and includes `SECURITY.md`.
 - Software TPM HMAC/CMAC qualification: [run #8](https://github.com/LiberoNuvola/Cormia/actions/runs/49723030580), [evidence artifact](https://github.com/LiberoNuvola/Cormia/actions/runs/49723030580/artifacts/16964562083).
 - Dependency decision and supply-chain evidence: `WINDOWS_TBS_HMAC_ADAPTER_DEPENDENCY_DECISION_2026-12-16.md`.
+
+## 9. Candidate comparison update — software TPM and Windows compile evidence
+
+Consolidated [run #18](https://github.com/LiberoNuvola/Cormia/actions/runs/49728125408) passes the TSS.Net and google/go-tpm software-simulator harnesses. The Go candidate additionally cross-builds both Windows packages: `tpm2/transport/windowstpm` and `tpmutil/tbs`, with pinned `x/sys v0.44.0` and Go `1.27.5`. This is compile-only, not a TBS runtime qualification.
+
+Go evidence: per-index HMAC with AuthRead/AuthWrite only, OwnerRead/OwnerWrite disabled, wrong AuthValue rejected, zero password sessions, 136-byte exact roundtrip, NV counter `1 -> 2`, corrupted response HMAC rejected. Govulncheck finds zero reachable symbol/package findings; one module-level `GO-2021-0095` remains listed although its fix commit is an ancestor of the pinned pseudo-version and the separate TPM 1.2 keystream fix is present in source. `x/sys v0.44.0` eliminates the earlier Windows advisory finding.
+
+TSS.Net evidence remains: software NV/HMAC and response-tamper tests plus four AES-CMAC vectors, with BC 2.7.0 signature/audit verified. TSS.MSR's current main still matches the 2025-07-19 pin and emits non-fatal obsolete .NET crypto API warnings; Go is newer but its TPMDirect API is explicitly prototype. Therefore no runtime dependency is selected or adopted.
+
+### Updated implementation path
+
+Continue backend-neutral offline port contract tests inside the existing CormiaHostAuthority boundary. The first implementation exercise should use a fake command-session port and test alias allow-listing, size/offset limits, secret non-escape, HMAC configuration and lifecycle. Do not open Windows TBS, install a service, create a service SID, invoke DPAPI, provision an NV index or touch the physical TPM during this stage.
+
+Run #18 evidence artifact: [tpm-source-hmac-qualification](https://github.com/LiberoNuvola/Cormia/actions/runs/49728125408/artifacts/16967445914), SHA-256 `7ca8cbc9982325a77fd1f08f2d431bb124b87cb2246a407a407de169ca939122`.

@@ -192,3 +192,30 @@ Dependency adoption must therefore include a conscious owner decision about upst
 The pinned TSS.Net source also compiles with non-fatal .NET 10 warnings for `SHA1Managed`, `SHA256Managed` and `RNGCryptoServiceProvider` (SYSLIB0021/SYSLIB0023). Record these for source modernization and assess the intended algorithm compatibility before changing them; do not silently suppress the warnings.
 
 Official adapter boundary candidate is documented separately in [WINDOWS_TBS_HMAC_NV_ADAPTER_BOUNDARY_CANDIDATE_2026-12-16.md](WINDOWS_TBS_HMAC_NV_ADAPTER_BOUNDARY_CANDIDATE_2026-12-16.md). No TBS or hardware operation is authorized by that design note.
+
+## 14. Comparative qualification — Go TPMDirect vs Microsoft TSS.Net — 2026-12-16
+
+[Run #18](https://github.com/LiberoNuvola/Cormia/actions/runs/49728125408) is the consolidated passing result. Both candidates now pass per-index HMAC NV operations against the same disposable Microsoft software TPM; TSS.Net also passes the four AES-CMAC known-answer vectors. The Go path adds Windows TBS package cross-build and a current Go security audit.
+
+| Dimension | Microsoft TSS.Net + official BC 2.7.0 | google/go-tpm TPMDirect |
+|---|---|---|
+| Source pin | `microsoft/TSS.MSR` `52cb9f432318e8e95cdfeaf98b824ece89370744` (2025-07-19) | `google/go-tpm` `c395998989d76dcb7ed4af1d09be587ed130fe22` (2026-10-30) |
+| HMAC NV index AuthValue | Passed software TPM test | Passed software TPM test with OwnerRead/OwnerWrite disabled |
+| Response HMAC tamper rejection | Passed | Passed |
+| AES-CMAC vectors | Four NIST vectors passed using ephemeral BC 2.7.0 substitution | Not part of this Go harness; not needed by TPM2Direct HMAC NV path |
+| Windows TPM transport | TSS `TbsDevice` API source reviewed; Windows TBS runtime not invoked | `windowstpm` and `tpmutil/tbs` cross-build for Windows amd64 passed; runtime not invoked |
+| Supply-chain/vulnerability | BC 2.7.0 author + repository signature verified; NuGet audit reported no vulnerable packages | Go 1.27.5 and x/sys 0.44.0; zero reachable findings; one module-only GO-2021-0095 remains listed, with source fix ancestry/markers independently verified |
+| Maintenance/API status | Microsoft repo MIT and not archived; current main still at 2025-07-19 pin; non-fatal obsolete crypto API warnings under .NET 10 | Newer source commit; Apache 2.0; upstream TPMDirect API is explicitly prototype |
+
+### Decision
+
+Do not adopt either library into the production/runtime package graph yet. Keep the four-operation NV port backend-neutral and continue offline adapter work behind that interface. `google/go-tpm` is now the stronger candidate for the next Windows transport prototype because its TBS packages cross-build, its TPM2 HMAC/NV path is verified, and its pinned source is newer; however the TPMDirect API's prototype status and the need to fit it into the existing C# Host Authority process are unresolved. TSS.Net remains the in-process C# alternative, but its source freshness and obsolete crypto API warnings require an ownership/fork/modernization decision.
+
+The next adapter experiment must remain a fake/offline port contract test first. Do not start `windowstpm`, `TbsDevice.Connect()`, `Tbsi_Context_Create`, `Tbsip_Submit_Command`, service installation, service SID creation, DPAPI, NV provisioning, or physical TPM operations without their separately approved Windows qualification plan.
+
+### Remaining security status
+
+- `GO-2021-0095`: govulncheck still prints the module-level advisory; zero vulnerable symbols/packages are reachable from the test. The fix commit is an ancestor of the pinned pseudo-version and the fixed source markers are present. Keep the advisory disclosed until upstream tags a release including that fix or a separately reviewed fork/version resolves the scanner's module range.
+- `GO-2026-7038`: fixed by moving the qualification toolchain to Go `1.27.5`; no longer reported.
+- `GO-2026-5024`: `golang.org/x/sys` moved from `v0.8.0` to fixed `v0.44.0`; Windows TBS packages cross-build and govulncheck no longer reports it.
+- Cormia production/runtime still does not depend on either TPM library; `productionEligible=false`.
