@@ -251,8 +251,10 @@ jobs:
           cd tests/qualification/go-tpm-hmac-simulator
           test "$(go env GOVERSION)" = "go1.27.4"
           go mod download
-          go mod tidy
+          go mod tidy -diff
+          go mod verify
           go test -mod=readonly ./...
+          go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./... 2>&1 | tee ../../../qualification-output/go-vulnerability-audit.txt
           CORMIA_GO_TPM_OUTPUT=../../../qualification-output/go-tpm-hmac-simulator.json go run -mod=readonly .
 
       - name: Stop disposable TPM simulator
@@ -303,6 +305,7 @@ jobs:
           go_harness = Path("qualification-output/go-tpm-hmac-simulator.json")
           go_module = Path("tests/qualification/go-tpm-hmac-simulator/go.mod")
           go_sum = Path("tests/qualification/go-tpm-hmac-simulator/go.sum")
+          go_vulnerability_audit = Path("qualification-output/go-vulnerability-audit.txt")
 
           Path("qualification-output").mkdir(exist_ok=True)
           def head(path):
@@ -356,6 +359,7 @@ jobs:
                       "toolchain": "go1.27.4",
                       "moduleFileSha256": digest_or_none(go_module),
                       "moduleSumSha256": digest_or_none(go_sum),
+                      "vulnerabilityAuditSha256": digest_or_none(go_vulnerability_audit),
                       "harnessEvidenceSha256": digest_or_none(go_harness),
                       "harnessEvidence": (
                           json.loads(go_harness.read_text(encoding="utf-8"))
