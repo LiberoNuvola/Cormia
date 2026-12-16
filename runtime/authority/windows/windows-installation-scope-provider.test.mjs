@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, realpath, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
@@ -21,7 +21,7 @@ function principal(sid = USER_SID) {
 }
 
 async function makeRoot(t) {
-  const root = await mkdtemp(path.join(os.tmpdir(), "cormia-install-scope-"));
+  const root = await realpath(await mkdtemp(path.join(os.tmpdir(), "cormia-install-scope-")));
   t.after(() => rm(root, { recursive: true, force: true }));
   return root;
 }

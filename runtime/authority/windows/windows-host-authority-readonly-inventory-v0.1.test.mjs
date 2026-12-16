@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, readFile, readdir, rm, writeFile, symlink } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, readdir, realpath, rm, writeFile, symlink } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import {
@@ -27,7 +27,7 @@ const servicesMissing = async () => ({
     candidateIsVerified: false
   }))
 });async function makeRoot(t) {
-  const root = await mkdtemp(path.join(os.tmpdir(), "cormia-host-authority-inventory-"));
+  const root = await realpath(await mkdtemp(path.join(os.tmpdir(), "cormia-host-authority-inventory-")));
   t.after(async () => rm(root, { recursive: true, force: true }));
   for (const relative of [
     HOST_AUTHORITY_SOURCE_ARTIFACTS_V01["host.operator.identity"][0],
