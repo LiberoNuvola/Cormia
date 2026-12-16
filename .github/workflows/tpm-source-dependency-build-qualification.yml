@@ -60,6 +60,7 @@ jobs:
           repository: google/go-tpm
           ref: c395998989d76dcb7ed4af1d09be587ed130fe22
           path: deps/google/go-tpm
+          fetch-depth: 0
 
       - name: Patch ephemeral TSS.Net checkout to official Bouncy Castle 2.7.0
         shell: bash
@@ -257,9 +258,7 @@ jobs:
           set -euo pipefail
           cd tests/qualification/go-tpm-hmac-simulator
           test "$(go env GOVERSION)" = "go1.27.5"
-          # Regenerate sums after moving x/sys to the upstream fix release; a follow-up commit pins the result.
           go mod download
-          go mod tidy
           go mod tidy -diff
           go mod verify
           test "$(go list -m -f '{{.Version}}' golang.org/x/sys)" = "v0.44.0"
