@@ -1,0 +1,62 @@
+name: Revocation Anchor Candidate (Fake TPM Port)
+
+on:
+  push:
+    branches:
+      - work/reconcile-exp-generalization-20261212
+    paths:
+      - runtime/reference-worker/local-revocation-anchor-model.mjs
+      - runtime/reference-worker/local-revocation-anchor-model.test.mjs
+      - runtime/reference-worker/windows-tpm-nv-anchor-record-codec.mjs
+      - runtime/reference-worker/windows-tpm-nv-anchor-record-codec.test.mjs
+      - runtime/host/persistent-local-revocation-store.mjs
+      - runtime/host/persistent-local-revocation-store.test.mjs
+      - runtime/host/windows-tpm-nv-dual-index-anchor-controller.mjs
+      - runtime/host/windows-tpm-nv-dual-index-anchor-controller.test.mjs
+      - .github/workflows/revocation-anchor-fake-port-tests.yml
+  pull_request:
+    branches:
+      - work/reconcile-exp-generalization-20261212
+    paths:
+      - runtime/reference-worker/local-revocation-anchor-model.mjs
+      - runtime/reference-worker/local-revocation-anchor-model.test.mjs
+      - runtime/reference-worker/windows-tpm-nv-anchor-record-codec.mjs
+      - runtime/reference-worker/windows-tpm-nv-anchor-record-codec.test.mjs
+      - runtime/host/persistent-local-revocation-store.mjs
+      - runtime/host/persistent-local-revocation-store.test.mjs
+      - runtime/host/windows-tpm-nv-dual-index-anchor-controller.mjs
+      - runtime/host/windows-tpm-nv-dual-index-anchor-controller.test.mjs
+      - .github/workflows/revocation-anchor-fake-port-tests.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: revocation-anchor-fake-port-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  offline-fake-port:
+    name: ADR-0009 journal + TPM NV controller (fake port only)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout candidate
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up current Node.js 22 LTS security release
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22.24.0
+          package-manager-cache: false
+
+      - name: Run journal, checkpoint, codec and fake NV-port conformance tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(node --version)" = "v22.24.0"
+          echo "QUALIFICATION MODE: fake NV command port only; no TBS or hardware TPM."
+          node --test runtime/host/persistent-local-revocation-store.test.mjs runtime/host/windows-tpm-nv-dual-index-anchor-controller.test.mjs runtime/reference-worker/local-revocation-anchor-model.test.mjs runtime/reference-worker/windows-tpm-nv-anchor-record-codec.test.mjs
