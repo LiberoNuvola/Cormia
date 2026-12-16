@@ -67,7 +67,12 @@ export const HOST_AUTHORITY_SOURCE_ARTIFACTS_V01 = Object.freeze({
   "immortal.pnc.independent-pin-reader": ["runtime/authority/windows/windows-persistent-host-trust-stores-v0.1.mjs"],
   "immortal.application-profile.adoption": ["runtime/authority/cormia-application-profile-policy-evaluator.mjs"],
   "task.manifest.catalog": ["runtime/core/project-task-store.mjs"],
-  "task.route-provider": ["runtime/host/signed-task-route-provider.mjs"],
+  "task.route-provider": [
+    "runtime/host/signed-task-route-provider.mjs",
+    "runtime/host/persistent-task-route-catalog.mjs",
+    "runtime/host/authenticated-task-route-issuer.mjs",
+    "runtime/reference-worker/local-es256-jws-profile-async-v0-1.mjs"
+  ],
   "task.planning-context-provider": ["runtime/host/llama-cpp-model-task-composition.mjs"],
   "workspace.task-worktree-manager": ["runtime/reference-worker/git-task-worktree-manager.mjs"],
   "workspace.operation-context-provider": ["runtime/reference-worker/git-worktree-operation-context-provider.mjs"],

@@ -93,7 +93,7 @@ test("maps the dedicated native Mandate Store candidate without granting provide
   assert.equal(provider.evidenceStatus, "none");
   assert.equal(result.preflight.status, "BLOCKED");
 });
-test("maps the signed Task Route verifier candidate without granting provider availability", async t => {
+test("maps the signed Task Route verifier, persistent catalog and authenticated issuer without granting provider availability", async t => {
   const result = await collectWindowsHostAuthorityReadOnlyInventoryV01(testOptions(await makeRoot(t)));
   const route = result.providerSourceInventory.find(item => item.roleId === "task.route-provider");
   assert.equal(route.sourceStatus, "source-present");

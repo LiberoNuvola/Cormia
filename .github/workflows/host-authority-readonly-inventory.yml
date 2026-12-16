@@ -12,6 +12,16 @@ on:
       - "runtime/authority/windows/windows-installation-scope-provider.test.mjs"
       - "runtime/authority/windows/windows-host-authority-readonly-inventory-v0.1.mjs"
       - "runtime/authority/windows/windows-host-authority-readonly-inventory-v0.1.test.mjs"
+      - "runtime/host/signed-task-route-provider.mjs"
+      - "runtime/host/signed-task-route-provider.test.mjs"
+      - "runtime/host/persistent-task-route-catalog.mjs"
+      - "runtime/host/persistent-task-route-catalog.test.mjs"
+      - "runtime/host/authenticated-task-route-issuer.mjs"
+      - "runtime/reference-worker/local-es256-jws-profile-async-v0-1.mjs"
+      - "runtime/reference-worker/local-autonomous-project-mandate-authority.mjs"
+      - "runtime/reference-worker/local-autonomous-project-authority.mjs"
+      - "runtime/reference-worker/local-runtime-capability-grants.mjs"
+      - "schemas/cormia-task-route-receipt-claims-v0.1.schema.json"
       - "runtime/host/persistent-local-revocation-store.mjs"
       - "runtime/host/windows-tpm-nv-dual-index-anchor-controller.mjs"
       - "runtime/reference-worker/local-revocation-anchor-model.mjs"
@@ -22,6 +32,16 @@ on:
     paths:
       - ".github/workflows/host-authority-readonly-inventory.yml"
       - "runtime/authority/**"
+      - "runtime/host/signed-task-route-provider.mjs"
+      - "runtime/host/signed-task-route-provider.test.mjs"
+      - "runtime/host/persistent-task-route-catalog.mjs"
+      - "runtime/host/persistent-task-route-catalog.test.mjs"
+      - "runtime/host/authenticated-task-route-issuer.mjs"
+      - "runtime/reference-worker/local-es256-jws-profile-async-v0-1.mjs"
+      - "runtime/reference-worker/local-autonomous-project-mandate-authority.mjs"
+      - "runtime/reference-worker/local-autonomous-project-authority.mjs"
+      - "runtime/reference-worker/local-runtime-capability-grants.mjs"
+      - "schemas/cormia-task-route-receipt-claims-v0.1.schema.json"
       - "runtime/host/persistent-local-revocation-store.mjs"
       - "runtime/host/windows-tpm-nv-dual-index-anchor-controller.mjs"
       - "runtime/reference-worker/local-revocation-anchor-model.mjs"
@@ -51,8 +71,15 @@ jobs:
           node --check runtime/authority/windows/windows-process-principal-provider.mjs
           node --check runtime/authority/windows/windows-installation-scope-provider.mjs
           node --check runtime/authority/windows/windows-host-authority-readonly-inventory-v0.1.mjs
+          node --check runtime/host/signed-task-route-provider.mjs
+          node --check runtime/host/persistent-task-route-catalog.mjs
+          node --check runtime/host/authenticated-task-route-issuer.mjs
+          node --check runtime/reference-worker/local-es256-jws-profile-async-v0-1.mjs
+          node --check runtime/reference-worker/local-autonomous-project-mandate-authority.mjs
+          node --check runtime/reference-worker/local-autonomous-project-authority.mjs
+          node --check runtime/reference-worker/local-runtime-capability-grants.mjs
           node --check scripts/probe-windows-host-authority-readonly-inventory-v0.1.mjs
-      - name: Run Host Authority preflight and read-only inventory tests
+      - name: Run Host Authority preflight, inventory and task-route candidate tests
         shell: pwsh
         run: |
-          node --test runtime/authority/host-authority-provider-preflight-v0.1.test.mjs runtime/authority/windows/windows-process-principal-provider.test.mjs runtime/authority/windows/windows-installation-scope-provider.test.mjs runtime/authority/windows/windows-host-authority-readonly-inventory-v0.1.test.mjs
+          node --test runtime/authority/host-authority-provider-preflight-v0.1.test.mjs runtime/authority/windows/windows-process-principal-provider.test.mjs runtime/authority/windows/windows-installation-scope-provider.test.mjs runtime/authority/windows/windows-host-authority-readonly-inventory-v0.1.test.mjs runtime/host/signed-task-route-provider.test.mjs runtime/host/persistent-task-route-catalog.test.mjs
