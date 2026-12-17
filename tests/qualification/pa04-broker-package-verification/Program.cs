@@ -167,6 +167,12 @@ internal static class BrokerArtifactVerifier
                 "Broker artifact is not a regular non-reparse file.");
         }
 
+        using var stableImage = new FileStream(
+            fullPath,
+            FileMode.Open,
+            FileAccess.Read,
+            FileShare.Read);
+
         int trustStatus = VerifyAuthenticode(fullPath);
         if (trustStatus != 0)
         {
@@ -176,7 +182,7 @@ internal static class BrokerArtifactVerifier
                 unchecked((uint)trustStatus).ToString("X8", System.Globalization.CultureInfo.InvariantCulture) + ".");
         }
 
-        string signerFingerprint = ReadSignerSha256(fullPath);
+        string signerFingerprint = ReadSignerSha256(stableImage);
         if (!string.Equals(
                 signerFingerprint,
                 pinnedSignerSha256,
@@ -220,22 +226,164 @@ internal static class BrokerArtifactVerifier
             fileVersion);
     }
 
-    private static string ReadSignerSha256(string path)
+    private static string ReadSignerSha256(FileStream stableImage)
     {
-        try
-        {
-            using var certificate = X509Certificate.CreateFromSignedFile(path);
-            return Convert.ToHexString(SHA256.HashData(certificate.GetRawCertData()));
-        }
-        catch (Exception exception) when (
-            exception is CryptographicException ||
-            exception is ArgumentException ||
-            exception is PlatformNotSupportedException)
+        byte[] rawCertificate = ExtractSignerCertificate(stableImage);
+        return Convert.ToHexString(SHA256.HashData(rawCertificate));
+    }
+
+    private static byte[] ExtractSignerCertificate(FileStream stream)
+    {
+        using var reader = new BinaryReader(stream, System.Text.Encoding.UTF8, leaveOpen: true);
+
+        if (stream.Length < 0x40)
         {
             throw new BrokerPackageVerificationException(
-                "BROKER_SIGNER_CERTIFICATE_UNAVAILABLE",
-                "The artifact signer certificate could not be extracted: " + exception.GetType().Name + ".");
+                "BROKER_PE_HEADER_INVALID",
+                "The signed artifact is too short to contain a PE header.");
         }
+
+        stream.Position = 0;
+        if (reader.ReadUInt16() != 0x5A4D)
+        {
+            throw new BrokerPackageVerificationException(
+                "BROKER_PE_HEADER_INVALID",
+                "The artifact does not begin with an MZ header.");
+        }
+
+        stream.Position = 0x3C;
+        int peHeaderOffset = reader.ReadInt32();
+        if (peHeaderOffset < 0x40 || peHeaderOffset > stream.Length - 24)
+        {
+            throw new BrokerPackageVerificationException(
+                "BROKER_PE_HEADER_INVALID",
+                "The PE header offset is out of bounds.");
+        }
+
+        stream.Position = peHeaderOffset;
+        if (reader.ReadUInt32() != 0x00004550)
+        {
+            throw new BrokerPackageVerificationException(
+                "BROKER_PE_HEADER_INVALID",
+                "The PE signature is invalid.");
+        }
+
+        // IMAGE_FILE_HEADER.SizeOfOptionalHeader is 16 bytes into the COFF header.
+        stream.Position = peHeaderOffset + 4L + 16L;
+        ushort optionalHeaderSize = reader.ReadUInt16();
+        long optionalHeaderOffset = peHeaderOffset + 4L + 20L;
+        if (optionalHeaderOffset + optionalHeaderSize > stream.Length ||
+            optionalHeaderSize < 2)
+        {
+            throw new BrokerPackageVerificationException(
+                "BROKER_PE_OPTIONAL_HEADER_INVALID",
+                "The PE optional header is truncated.");
+        }
+
+        stream.Position = optionalHeaderOffset;
+        ushort optionalHeaderMagic = reader.ReadUInt16();
+        int dataDirectoryOffset = optionalHeaderMagic switch
+        {
+            0x010B => 96,  // PE32
+            0x020B => 112, // PE32+
+            _ => throw new BrokerPackageVerificationException(
+                "BROKER_PE_OPTIONAL_HEADER_INVALID",
+                "The PE optional-header format is not supported.")
+        };
+
+        // IMAGE_DIRECTORY_ENTRY_SECURITY is data-directory slot 4.
+        long certificateDirectoryRelativeOffset = dataDirectoryOffset + (4L * 8L);
+        if (optionalHeaderSize < certificateDirectoryRelativeOffset + 8L)
+        {
+            throw new BrokerPackageVerificationException(
+                "BROKER_AUTHENTICODE_DIRECTORY_MISSING",
+                "The PE security directory is missing.");
+        }
+
+        stream.Position = optionalHeaderOffset + certificateDirectoryRelativeOffset;
+        uint certificateTableOffset = reader.ReadUInt32();
+        uint certificateTableSize = reader.ReadUInt32();
+
+        ulong certificateTableEnd = (ulong)certificateTableOffset + certificateTableSize;
+        if (certificateTableOffset == 0 ||
+            certificateTableSize < 8 ||
+            certificateTableSize > 16 * 1024 * 1024 ||
+            certificateTableEnd > (ulong)stream.Length)
+        {
+            throw new BrokerPackageVerificationException(
+                "BROKER_AUTHENTICODE_DIRECTORY_INVALID",
+                "The PE certificate table is absent, oversized or out of bounds.");
+        }
+
+        ulong cursor = certificateTableOffset;
+        while (cursor + 8 <= certificateTableEnd)
+        {
+            stream.Position = checked((long)cursor);
+            uint certificateLength = reader.ReadUInt32();
+            ushort certificateRevision = reader.ReadUInt16();
+            ushort certificateType = reader.ReadUInt16();
+
+            if (certificateLength < 8 ||
+                cursor + certificateLength > certificateTableEnd)
+            {
+                throw new BrokerPackageVerificationException(
+                    "BROKER_AUTHENTICODE_ENTRY_INVALID",
+                    "A PE WIN_CERTIFICATE entry is malformed.");
+            }
+
+            const ushort PkcsSignedDataType = 0x0002;
+            const ushort Revision20 = 0x0200;
+            if (certificateType == PkcsSignedDataType && certificateRevision == Revision20)
+            {
+                int payloadLength = checked((int)(certificateLength - 8));
+                byte[] encodedCms = reader.ReadBytes(payloadLength);
+                if (encodedCms.Length != payloadLength)
+                {
+                    throw new BrokerPackageVerificationException(
+                        "BROKER_AUTHENTICODE_ENTRY_TRUNCATED",
+                        "The PKCS#7 signer block is truncated.");
+                }
+
+                try
+                {
+                    var signedCms = new SignedCms();
+                    signedCms.Decode(encodedCms);
+                    if (signedCms.SignerInfos.Count == 0)
+                    {
+                        throw new BrokerPackageVerificationException(
+                            "BROKER_AUTHENTICODE_SIGNER_MISSING",
+                            "The PKCS#7 block contains no signer.");
+                    }
+
+                    X509Certificate2? signerCertificate = signedCms.SignerInfos[0].Certificate;
+                    if (signerCertificate is null)
+                    {
+                        throw new BrokerPackageVerificationException(
+                            "BROKER_AUTHENTICODE_SIGNER_CERTIFICATE_MISSING",
+                            "The PKCS#7 signer certificate is not embedded.");
+                    }
+
+                    return signerCertificate.RawData;
+                }
+                catch (BrokerPackageVerificationException)
+                {
+                    throw;
+                }
+                catch (CryptographicException exception)
+                {
+                    throw new BrokerPackageVerificationException(
+                        "BROKER_AUTHENTICODE_PKCS7_INVALID",
+                        "The PE PKCS#7 signer block could not be decoded: " + exception.Message);
+                }
+            }
+
+            // WIN_CERTIFICATE records are padded to an eight-byte boundary.
+            cursor = (cursor + certificateLength + 7UL) & ~7UL;
+        }
+
+        throw new BrokerPackageVerificationException(
+            "BROKER_AUTHENTICODE_SIGNER_MISSING",
+            "The PE certificate table contains no supported PKCS#7 signer.");
     }
 
     private static int VerifyAuthenticode(string path)
