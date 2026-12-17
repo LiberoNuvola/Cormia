@@ -15,7 +15,7 @@ internal static class Program
             if (args.Length != 6)
             {
                 throw new ArgumentException(
-                    "Expected approved, unapproved, unsigned, tampered, old-version, wrong-product paths, signer SHA-256, product name and minimum version.");
+                    "Expected approved, unsigned and tampered paths, signer SHA-256, product name and minimum version.");
             }
 
             string approvedPath = args[0];
@@ -23,7 +23,7 @@ internal static class Program
             string tamperedPath = args[2];
             string pinnedSignerSha256 = NormalizeFingerprint(args[3]);
             string expectedProduct = args[4];
-            if (!Version.TryParse(args[5], out Version? minimumVersion) || minimumVersion is null)
+            if (!TryParseNumericVersion(args[5], out Version? minimumVersion) || minimumVersion is null)
             {
                 throw new ArgumentException("Minimum version is invalid.");
             }
@@ -89,6 +89,19 @@ internal static class Program
             Console.Error.WriteLine("FAIL: " + exception.GetType().Name + ": " + exception.Message);
             return 1;
         }
+    }
+
+    private static bool TryParseNumericVersion(string? text, out Version? version)
+    {
+        version = null;
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return false;
+        }
+
+        System.Text.RegularExpressions.Match match =
+            System.Text.RegularExpressions.Regex.Match(text, @"^\d+(?:\.\d+){1,3}");
+        return match.Success && Version.TryParse(match.Value, out version);
     }
 
     private static string CreateMismatchedFingerprint(string fingerprint)
@@ -236,7 +249,7 @@ internal static class BrokerArtifactVerifier
                 "The signed file's product identity does not match the authorized broker product.");
         }
 
-        if (!Version.TryParse(versionInfo.FileVersion, out Version? fileVersion) ||
+        if (!TryParseNumericVersion(versionInfo.FileVersion, out Version? fileVersion) ||
             fileVersion is null)
         {
             throw new BrokerPackageVerificationException(

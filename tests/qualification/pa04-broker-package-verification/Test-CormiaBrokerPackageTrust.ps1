@@ -90,7 +90,11 @@ $fingerprint = [Convert]::ToHexString(
 )
 $fileVersionInfo = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($signToolPath)
 $expectedProduct = $fileVersionInfo.ProductName
-$fileVersion = [Version]::Parse($fileVersionInfo.FileVersion)
+$numericVersion = [regex]::Match($fileVersionInfo.FileVersion, '^\d+(?:\.\d+){1,3}')
+if (-not $numericVersion.Success) {
+    throw "The signed SignTool fixture does not expose a numeric file-version prefix."
+}
+$fileVersion = [Version]::Parse($numericVersion.Value)
 if ([string]::IsNullOrWhiteSpace($expectedProduct)) {
     throw "The signed SignTool fixture does not expose a ProductName."
 }
