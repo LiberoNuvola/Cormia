@@ -31,6 +31,8 @@ internal static class Program
                 throw new ArgumentException("Minimum version is invalid.");
             }
 
+            Console.WriteLine("CHECK: approved signer/product/version");
+            Console.Out.Flush();
             BrokerArtifactIdentity approved = BrokerArtifactVerifier.Verify(
                 approvedPath, pinnedSignerSha256, expectedProduct, minimumVersion);
 
@@ -39,26 +41,36 @@ internal static class Program
             Assert(approved.SignerSha256 == pinnedSignerSha256, "Approved artifact must match the pinned signer.");
             Console.WriteLine("Approved signer + product + version: PASS");
 
+            Console.WriteLine("CHECK: unapproved but OS-trusted signer");
+            Console.Out.Flush();
             ExpectFailure(
                 () => BrokerArtifactVerifier.Verify(
                     unapprovedPath, pinnedSignerSha256, expectedProduct, minimumVersion),
                 "BROKER_SIGNER_NOT_PINNED");
 
+            Console.WriteLine("CHECK: unsigned artifact");
+            Console.Out.Flush();
             ExpectFailure(
                 () => BrokerArtifactVerifier.Verify(
                     unsignedPath, pinnedSignerSha256, expectedProduct, minimumVersion),
                 "BROKER_AUTHENTICODE_NOT_TRUSTED");
 
+            Console.WriteLine("CHECK: modified-after-signing artifact");
+            Console.Out.Flush();
             ExpectFailure(
                 () => BrokerArtifactVerifier.Verify(
                     tamperedPath, pinnedSignerSha256, expectedProduct, minimumVersion),
                 "BROKER_AUTHENTICODE_NOT_TRUSTED");
 
+            Console.WriteLine("CHECK: version below approved floor");
+            Console.Out.Flush();
             ExpectFailure(
                 () => BrokerArtifactVerifier.Verify(
                     oldVersionPath, pinnedSignerSha256, expectedProduct, minimumVersion),
                 "BROKER_VERSION_BELOW_MINIMUM");
 
+            Console.WriteLine("CHECK: wrong product identity");
+            Console.Out.Flush();
             ExpectFailure(
                 () => BrokerArtifactVerifier.Verify(
                     wrongProductPath, pinnedSignerSha256, expectedProduct, minimumVersion),

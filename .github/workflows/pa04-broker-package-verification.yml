@@ -19,6 +19,7 @@ permissions:
 jobs:
   broker-package-verification:
     runs-on: windows-latest
+    timeout-minutes: 8
     steps:
       - name: Checkout Cormia
         uses: actions/checkout@v4

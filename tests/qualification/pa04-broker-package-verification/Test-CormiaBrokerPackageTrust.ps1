@@ -1,6 +1,65 @@
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version Latest
 
+
+function Invoke-BoundedProcess {
+    param(
+        [Parameter(Mandatory)][string]$FilePath,
+        [Parameter(Mandatory)][string[]]$Arguments,
+        [Parameter(Mandatory)][string]$Description,
+        [ValidateRange(1, 600)][int]$TimeoutSeconds = 60
+    )
+
+    $startInfo = [System.Diagnostics.ProcessStartInfo]::new()
+    $startInfo.FileName = $FilePath
+    $startInfo.UseShellExecute = $false
+    $startInfo.CreateNoWindow = $true
+    $startInfo.RedirectStandardOutput = $true
+    $startInfo.RedirectStandardError = $true
+    foreach ($argument in $Arguments) {
+        [void]$startInfo.ArgumentList.Add($argument)
+    }
+
+    $process = [System.Diagnostics.Process]::new()
+    $process.StartInfo = $startInfo
+    if (-not $process.Start()) {
+        throw "$Description could not be started."
+    }
+
+    $stdoutTask = $process.StandardOutput.ReadToEndAsync()
+    $stderrTask = $process.StandardError.ReadToEndAsync()
+
+    if (-not $process.WaitForExit($TimeoutSeconds * 1000)) {
+        try {
+            $process.Kill($true)
+            $process.WaitForExit()
+        }
+        catch {
+            Write-Warning ("Could not terminate timed-out process: " + $_.Exception.Message)
+        }
+
+        $stdout = $stdoutTask.GetAwaiter().GetResult()
+        $stderr = $stderrTask.GetAwaiter().GetResult()
+        $separator = [Environment]::NewLine
+        throw "$Description timed out after $TimeoutSeconds seconds.$separator STDOUT:$separator$stdout$separator STDERR:$separator$stderr"
+    }
+
+    $process.WaitForExit()
+    $stdout = $stdoutTask.GetAwaiter().GetResult()
+    $stderr = $stderrTask.GetAwaiter().GetResult()
+
+    if (-not [string]::IsNullOrWhiteSpace($stdout)) {
+        Write-Output $stdout.TrimEnd()
+    }
+    if (-not [string]::IsNullOrWhiteSpace($stderr)) {
+        Write-Output $stderr.TrimEnd()
+    }
+
+    if ($process.ExitCode -ne 0) {
+        throw "$Description failed with exit code $($process.ExitCode)."
+    }
+}
+
 $expectedSdk = "10.0.405"
 $sdk = (dotnet --version).Trim()
 if ($LASTEXITCODE -ne 0 -or $sdk -ne $expectedSdk) {
@@ -91,10 +150,10 @@ try {
 
     Write-Output "Building signed PE fixtures."
     foreach ($fixture in $fixtureProjects) {
-        dotnet build $fixture.Project --configuration Release --output $fixture.Output --nologo
-        if ($LASTEXITCODE -ne 0) {
-            throw "Could not build fixture $($fixture.Project)."
-        }
+        Invoke-BoundedProcess -FilePath "dotnet" -Arguments @(
+            "build", $fixture.Project, "--configuration", "Release",
+            "--output", $fixture.Output, "--nologo"
+        ) -Description ("Build fixture " + $fixture.Project) -TimeoutSeconds 90
     }
 
     $approvedExe = Join-Path $approvedDirectory "CormiaBrokerFixtureApproved.exe"
@@ -114,10 +173,10 @@ try {
         @{ Path = $unapprovedExe; Pfx = $unapprovedPfx }
     )) {
         Write-Output ("Signing fixture: " + $entry.Path)
-        & $signToolPath sign /fd SHA256 /f $entry.Pfx /p "ephemeral-test-only" $entry.Path
-        if ($LASTEXITCODE -ne 0) {
-            throw "SignTool failed to sign $($entry.Path)."
-        }
+        Invoke-BoundedProcess -FilePath $signToolPath -Arguments @(
+            "sign", "/fd", "SHA256", "/f", $entry.Pfx,
+            "/p", "ephemeral-test-only", $entry.Path
+        ) -Description ("Sign fixture " + $entry.Path) -TimeoutSeconds 30
     }
 
     Write-Output "Creating unsigned and modified-after-signing negative fixtures."
@@ -133,20 +192,13 @@ try {
     )
 
     Write-Output "Running native WinVerifyTrust and Cormia publisher/product/version policy assertions."
-    dotnet run --project .\BrokerPackageTrust.csproj --configuration Release --no-build -- `
-        $approvedExe `
-        $unapprovedExe `
-        $unsignedExe `
-        $tamperedExe `
-        $oldExe `
-        $wrongProductExe `
-        $fingerprint `
-        "Cormia Broker Trust Fixture" `
-        "1.2.0.0"
-
-    if ($LASTEXITCODE -ne 0) {
-        throw "Broker package trust conformance failed."
-    }
+    Invoke-BoundedProcess -FilePath "dotnet" -Arguments @(
+        "run", "--project", ".\BrokerPackageTrust.csproj",
+        "--configuration", "Release", "--no-build", "--",
+        $approvedExe, $unapprovedExe, $unsignedExe, $tamperedExe,
+        $oldExe, $wrongProductExe, $fingerprint,
+        "Cormia Broker Trust Fixture", "1.2.0.0"
+    ) -Description "PA-04 native WinVerifyTrust conformance" -TimeoutSeconds 45
 }
 finally {
     foreach ($certificate in @($approvedRoot, $unapprovedRoot, $approvedPublisher, $unapprovedPublisher)) {
