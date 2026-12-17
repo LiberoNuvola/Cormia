@@ -8,13 +8,14 @@ The broker candidate now uses the Windows NT process information class ProcessIm
 
 ## Run on the target PC
 
-1. Update the existing Cormia working branch to the commit containing this folder.
-2. Open this folder in File Explorer.
-3. Double-click **Run-PA04-ProcessImageMappingHostProbe.cmd**.
-4. Click **Esegui verifica** in the window.
-5. Use **Copia rapporto** to copy the OS build and test results for the project record.
+A ZIP named **Cormia-PA04-Windows-Host-Probe** is uploaded by each successful host-probe workflow run. Download the artifact from the latest run and extract it to a normal user folder.
 
-No terminal interaction is required. The launcher starts Windows PowerShell hidden and opens a small Windows Forms window.
+1. Open the extracted folder in File Explorer.
+2. Double-click **Run-PA04-ProcessImageMappingHostProbe.cmd**.
+3. Click **Esegui verifica** in the window.
+4. Use **Copia rapporto** to copy the OS build and test results for the project record.
+
+No terminal interaction or .NET SDK installation is required. The launcher starts Windows PowerShell hidden and opens a small Windows Forms window. The ZIP is source-only and expires with the GitHub Actions artifact retention period (7 days).
 
 ## What it checks
 
