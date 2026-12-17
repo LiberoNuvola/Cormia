@@ -156,10 +156,7 @@ namespace Cormia.PA04.HostProbe
 
                         FileIdInfo originalId = ReadFileId(originalHandle);
 
-                        temporaryRoot = Path.Combine(
-                            Path.GetTempPath(),
-                            "Cormia-PA04-HostProbe-" + Guid.NewGuid().ToString("N"));
-                        Directory.CreateDirectory(temporaryRoot);
+                        temporaryRoot = CreateSameVolumeTemporaryRoot(imagePath);
 
                         string aliasPath = Path.Combine(
                             temporaryRoot,
@@ -274,6 +271,56 @@ namespace Cormia.PA04.HostProbe
                 Success = success,
                 Report = String.Join(Environment.NewLine, lines.ToArray())
             };
+        }
+
+        private static string CreateSameVolumeTemporaryRoot(string imagePath)
+        {
+            string imageRoot = Path.GetPathRoot(Path.GetFullPath(imagePath));
+            string[] candidates = new string[]
+            {
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+                Path.GetTempPath()
+            };
+
+            foreach (string candidate in candidates)
+            {
+                if (String.IsNullOrWhiteSpace(candidate))
+                {
+                    continue;
+                }
+
+                string candidateRoot = Path.GetPathRoot(Path.GetFullPath(candidate));
+                if (!String.Equals(
+                        imageRoot,
+                        candidateRoot,
+                        StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                string directory = Path.Combine(
+                    candidate,
+                    "Cormia-PA04-HostProbe-" + Guid.NewGuid().ToString("N"));
+
+                try
+                {
+                    Directory.CreateDirectory(directory);
+                    return directory;
+                }
+                catch (UnauthorizedAccessException)
+                {
+                    // Try another user-owned directory on the same volume.
+                }
+                catch (IOException)
+                {
+                    // Try another user-owned directory on the same volume.
+                }
+            }
+
+            throw new InvalidOperationException(
+                "No writable per-user temporary directory was available on the executable volume. " +
+                "The probe does not create hard links across volumes or use a privileged directory.");
         }
 
         private static string ReadProcessImagePath(IntPtr processHandle)
