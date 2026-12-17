@@ -223,3 +223,18 @@ No package format, installer, updater, publisher, certificate, signing service o
 - [uap10:PackageIntegrity](https://learn.microsoft.com/en-us/uwp/schemas/appxpackage/uapmanifestschema/element-uap10-packageintegrity) — runtime package-content integrity enforcement.
 - [MSIX troubleshooting guide](https://learn.microsoft.com/en-us/windows/msix/msix-troubleshooting-guide) — App Installer certificate trust-store requirements and install behavior.
 - [Package identity with external location](https://learn.microsoft.com/en-us/windows/apps/desktop/modernize/grant-identity-to-nonpackaged-apps) — sparse identity and per-user versus machine certificate trust.
+
+
+## 13. Live pipe process-image verification — fixture iteration (17 December 2026)
+
+The first process-image integration attempt used the runner's Windows PowerShell executable as a signed pipe client. [Run #49984915269](https://github.com/LiberoNuvola/Cormia/actions/runs/49984915269) compiled successfully and passed the six existing file-level assertions, but the live process-image check stopped at WinTrust with `0x800B0100` (`TRUST_E_NOSIGNATURE`). PowerShell's `Get-AuthenticodeSignature` had reported the file as valid. Microsoft documents that the cmdlet can prefer a Windows catalog signature when a file is catalog-signed; that is distinct from an embedded PE `WIN_CERTIFICATE` table. The result is consistent with that distinction, but the failed run alone does not establish exactly which signature source was selected.
+
+The fixture was replaced, not the trust policy. The harness now builds the C# `BrokerFixture.Approved.exe` as a Named Pipe client, creates a short-lived Code Signing test certificate, imports its public certificate into only the runner's `CurrentUser\\Root` and `CurrentUser\\TrustedPublisher` stores, signs that executable, and removes the certificate from `My`, `Root` and `TrustedPublisher` in a `finally` cleanup. No certificate, private key or trust-store change is made on the user's PC or in a production environment.
+
+The live test starts that exact signed PE fixture, reads its PID from the server pipe handle, opens and retains the process handle with query-limited-information/synchronize rights, obtains the image path from that handle, opens the image read-only, and supplies that *same still-open file handle* in `WINTRUST_FILE_INFO.hFile`. It also reads the PE signer certificate from that same file stream, checks signer/product/version policy, sends the ACK and verifies exit through the retained process handle. The file-level unsigned/tampered cases remain separate.
+
+[Run #49985480683](https://github.com/LiberoNuvola/Cormia/actions/runs/49985480683) is the corresponding Windows CI attempt. **At the time this note was written it remained `in_progress`; no PASS or FAIL is claimed.** Its result must be read from Actions before this boundary can be considered qualified.
+
+Limitations remain even if the fixture passes: the signer and trust root are ephemeral test-only values; the executable is not a Cormia broker; certificate revocation checks remain disabled in this fixture; there is no real Host Authority service, process-image-to-installed-package policy, DACL, updater/release manifest, service/package identity, enrollment, UI or consent receipt. The process path is derived from the pipe-derived retained process handle, but this test does not independently inspect the kernel image section's backing file object or qualify every possible path substitution before process creation.
+
+`ProductionEligible=false` remains mandatory. This is a conformance harness only.

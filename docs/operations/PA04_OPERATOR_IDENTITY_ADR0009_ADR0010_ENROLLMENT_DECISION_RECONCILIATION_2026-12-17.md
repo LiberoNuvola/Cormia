@@ -258,3 +258,12 @@ This is file-level evidence only. The fixture uses Microsoft's Windows SDK `sign
 The detailed limitations and updated MSIX/sparse/unpackaged comparison are in [PA-04 Broker Package Trust and Windows Installer Reality Review](PA04_BROKER_PACKAGE_TRUST_AND_WINDOWS_INSTALLER_REALITY_REVIEW_2026-12-17.md). No package format or signer has been selected. The next test gate is process-handle-to-image/package binding and stable-handle verification, not installer creation.
 
 **State remains:** broker package trust is a candidate verifier only; operator enrollment registry, setup writer, real broker/UI and Host Authority service remain unimplemented/unqualified; PA-04 v0.2 NOT ADOPTED; active v0.1 unchanged; no service, DACL, key, pin, enrollment, mandate or consent receipt activated.
+
+
+## 12. Broker process-image binding — diagnostic fixture iteration (17 December 2026)
+
+The first live process-image attempt used Windows PowerShell as the Named Pipe client. [Run #49984915269](https://github.com/LiberoNuvola/Cormia/actions/runs/49984915269) passed build and six file assertions but returned WinTrust `0x800B0100` for the process image. The test did not relax trust or fall back to path-only success. The fixture was replaced by a C# PE client signed with an ephemeral Code Signing certificate trusted only in the GitHub runner's CurrentUser stores and removed in cleanup.
+
+The new harness binds the kernel PID obtained from the actual Named Pipe handle to a retained process handle, resolves the image path from that process handle, opens the image and passes the same open file handle to WinTrust. The same file stream is used to read the embedded PE signer certificate; the test holds the process and image handles through ACK and process exit.
+
+[Run #49985480683](https://github.com/LiberoNuvola/Cormia/actions/runs/49985480683) is the follow-up Windows run. At the time of this record it is still `in_progress`; no outcome is asserted. Even if it passes, the evidence is limited to a test-signed PE fixture and does not qualify a Cormia broker, signer lifecycle, revocation/time, update chain, process installation integrity, Host Authority service/DACL or consent flow. `ProductionEligible=false` remains unchanged.

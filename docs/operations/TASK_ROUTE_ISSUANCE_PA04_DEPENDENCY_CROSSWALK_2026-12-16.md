@@ -161,3 +161,12 @@ The isolated candidate `tests/qualification/pa04-broker-package-verification/` p
 **Scope limit:** the verified artifact is the Windows SDK `signtool.exe` fixture, not a Cormia broker. Expected signer/product/version come from the same fixture rather than a protected Cormia policy. The test calls WinTrust by path with no file handle, disables revocation checks and is not connected to the Named Pipe process handle. It does not qualify package identity, updater/release manifest, DACL, trusted time, signer rotation or actual broker execution.
 
 The detailed source-grounded review is [PA04_BROKER_PACKAGE_TRUST_AND_WINDOWS_INSTALLER_REALITY_REVIEW_2026-12-17.md](PA04_BROKER_PACKAGE_TRUST_AND_WINDOWS_INSTALLER_REALITY_REVIEW_2026-12-17.md). The current package/signing decision remains OPEN. The next gate is binding image/package identity and stable-file verification to the retained process handle from the operator pipe boundary; do not create an installer or promote the provider yet.
+
+
+## 12. Operator broker process/image binding — qualification status (17 December 2026)
+
+The initial live integration attempt [#49984915269](https://github.com/LiberoNuvola/Cormia/actions/runs/49984915269) passed build and six file tests but failed when using Windows PowerShell as a pipe-client image (`WinVerifyTrust 0x800B0100`). The fixture was changed to a C# PE client signed with a disposable Code Signing certificate installed only in the hosted runner's CurrentUser stores and removed in cleanup.
+
+The new test reads the client PID from the Named Pipe handle, retains a query/synchronize process handle, resolves the process image path, opens the image and passes that same file handle to WinTrust. It holds the image and process handles through ACK and observed client exit. Follow-up [run #49985480683](https://github.com/LiberoNuvola/Cormia/actions/runs/49985480683) was `in_progress` at the time of this note; no final outcome is claimed.
+
+This remains a hosted fixture. No real broker, installation publisher, updater, revocation/timestamp/rotation policy, Host Authority service/DACL, operator enrollment or consent receipt is qualified. Do not promote the package-trust provider or change `host.operator.identity` / `host.operator.consent` availability from this evidence alone.
