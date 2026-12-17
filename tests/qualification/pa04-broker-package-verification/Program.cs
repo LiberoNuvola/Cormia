@@ -91,6 +91,27 @@ internal static class Program
         }
     }
 
+    private static string CreateMismatchedFingerprint(string fingerprint)
+    {
+        if (fingerprint.Length != 64)
+        {
+            throw new ArgumentException("Expected a 32-byte SHA-256 fingerprint.");
+        }
+
+        char first = fingerprint[0] == '0' ? '1' : '0';
+        return first + fingerprint[1..];
+    }
+
+    private static Version NextVersionFloor(Version version)
+    {
+        int nextBuild = version.Build < 0 ? 1 : checked(version.Build + 1);
+        return new Version(
+            version.Major,
+            Math.Max(0, version.Minor),
+            nextBuild,
+            Math.Max(0, version.Revision));
+    }
+
     private static void ExpectFailure(Action action, string expectedCode)
     {
         try
