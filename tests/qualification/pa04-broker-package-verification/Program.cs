@@ -639,23 +639,25 @@ internal static class BrokerArtifactVerifier
                 "The Authenticode signer is not the host-pinned publisher.");
         }
 
-        FileVersionInfo versionInfo = FileVersionInfo.GetVersionInfo(fullPath);
+        PeVersionMetadata versionMetadata =
+            PeVersionResourceReader.Read(stableImage);
+
         if (!string.Equals(
-                versionInfo.ProductName,
+                versionMetadata.ProductName,
                 expectedProductName,
                 StringComparison.Ordinal))
         {
             throw new BrokerPackageVerificationException(
                 "BROKER_PRODUCT_IDENTITY_MISMATCH",
-                "The signed file's product identity does not match the authorized broker product.");
+                "The open PE image's embedded ProductName does not match the authorized broker product.");
         }
 
-        if (!Program.TryParseNumericVersion(versionInfo.FileVersion, out Version? fileVersion) ||
+        if (!Program.TryParseNumericVersion(versionMetadata.FileVersion, out Version? fileVersion) ||
             fileVersion is null)
         {
             throw new BrokerPackageVerificationException(
                 "BROKER_FILE_VERSION_INVALID",
-                "The signed file does not expose a parseable file version.");
+                "The open PE image's embedded FileVersion is not parseable.");
         }
 
         if (fileVersion < minimumVersion)
@@ -668,7 +670,7 @@ internal static class BrokerArtifactVerifier
         return new BrokerArtifactIdentity(
             fullPath,
             signerFingerprint,
-            versionInfo.ProductName ?? string.Empty,
+            versionMetadata.ProductName,
             fileVersion);
     }
 
