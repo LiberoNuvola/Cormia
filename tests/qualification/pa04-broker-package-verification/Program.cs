@@ -117,7 +117,7 @@ internal static class Program
                 minimumVersion,
                 pipeClientScriptPath);
             Console.WriteLine("Named Pipe process-image/file-handle binding: PASS");
-            Console.WriteLine("PA-04 broker package-verification native qualification: file assertions + handle-rooted open + FILE_ID_INFO + reparse/PID/path negatives + ProcessImageFileMapping exact-image binding PASS");
+            Console.WriteLine("PA-04 broker package-verification native qualification: file assertions + handle-rooted open + FILE_ID_INFO + reparse/PID/path negatives + ProcessImageFileMapping exact-image, hard-link and distinct-copy tests PASS");
             Console.WriteLine("ProductionEligible=false; PowerShell 7 runner executable is only an OS-signed process fixture; no Cormia broker or Host Authority wiring.");
             Console.WriteLine("Scope: pipe-derived PID, retained process handle, kernel process-image file mapping comparison, stable open image handle and handle-bound WinVerifyTrust; no revocation/time/rotation qualification or production update policy.");
             return 0;
@@ -335,6 +335,11 @@ internal static class Program
             }
 
             uint childProcessId = checked((uint)child.Id);
+            RunHardLinkAliasBindingTest(
+                server.SafePipeHandle,
+                normalizedClientPath,
+                childProcessId);
+
             ExpectFailure(
                 () => BrokerArtifactVerifier.VerifyNamedPipeClient(
                     server.SafePipeHandle,
@@ -435,6 +440,75 @@ internal static class Program
             {
                 child.Kill(entireProcessTree: true);
                 child.WaitForExit(5000);
+            }
+        }
+    }
+
+    private static void RunHardLinkAliasBindingTest(
+        SafePipeHandle serverPipeHandle,
+        string processImagePath,
+        uint expectedProcessId)
+    {
+        const uint ProcessQueryInformation = 0x0400;
+        const uint Synchronize = 0x00100000;
+
+        if (!BrokerProcessNativeMethods.GetNamedPipeClientProcessId(
+                serverPipeHandle,
+                out uint pipeClientPid) ||
+            pipeClientPid == 0 ||
+            pipeClientPid != expectedProcessId)
+        {
+            throw new InvalidOperationException(
+                "The pipe-derived PID did not match the process before the hard-link alias test.");
+        }
+
+        string aliasRoot = Path.Combine(
+            Path.GetTempPath(),
+            "cormia-pa04-hardlink-alias-" + Guid.NewGuid().ToString("N"));
+        string aliasPath = Path.Combine(aliasRoot, Path.GetFileName(processImagePath));
+
+        try
+        {
+            Directory.CreateDirectory(aliasRoot);
+            if (!BrokerTestNativeMethods.CreateHardLink(
+                    aliasPath,
+                    processImagePath,
+                    IntPtr.Zero))
+            {
+                throw new InvalidOperationException(
+                    "Could not create the same-file hard-link fixture; Win32=" +
+                    Marshal.GetLastWin32Error().ToString(System.Globalization.CultureInfo.InvariantCulture));
+            }
+
+            using SafeProcessHandle processHandle = BrokerProcessNativeMethods.OpenProcess(
+                ProcessQueryInformation | Synchronize,
+                inheritHandle: false,
+                processId: pipeClientPid);
+            if (processHandle.IsInvalid)
+            {
+                throw BrokerProcessNativeMethods.Failure("BROKER_HARDLINK_PROCESS_OPEN_FAILED");
+            }
+
+            using RootedFileOpenLease originalImage =
+                WindowsHandleRootedFileOpen.OpenRead(processImagePath);
+            using RootedFileOpenLease hardLinkImage =
+                WindowsHandleRootedFileOpen.OpenRead(aliasPath);
+
+            Assert(originalImage.Identity == hardLinkImage.Identity,
+                "A hard link to the process image must resolve to the same volume serial and 128-bit file ID.");
+
+            BrokerProcessNativeMethods.RequireImageFileMapping(
+                processHandle,
+                hardLinkImage.Stream.SafeFileHandle);
+
+            Console.WriteLine("Hard-link alias has the same FILE_ID_INFO as the process image: PASS");
+            Console.WriteLine("Hard-link alias accepted by ProcessImageFileMapping SectionObjectPointer check: PASS");
+        }
+        finally
+        {
+            if (Directory.Exists(aliasRoot))
+            {
+                Directory.Delete(aliasRoot, recursive: true);
             }
         }
     }
@@ -1078,6 +1152,17 @@ internal static class BrokerTestNativeMethods
         string symbolicLinkPath,
         string targetPath,
         int flags);
+
+    [DllImport(
+        "kernel32.dll",
+        CharSet = CharSet.Unicode,
+        EntryPoint = "CreateHardLinkW",
+        SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool CreateHardLink(
+        string newFileName,
+        string existingFileName,
+        IntPtr securityAttributes);
 }
 
 
