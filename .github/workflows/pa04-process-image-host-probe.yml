@@ -1,0 +1,31 @@
+name: PA-04 ProcessImageFileMapping Host Probe
+
+on:
+  push:
+    paths:
+      - ".github/workflows/pa04-process-image-host-probe.yml"
+      - "tests/qualification/pa04-process-image-host-probe/**"
+  pull_request:
+    paths:
+      - ".github/workflows/pa04-process-image-host-probe.yml"
+      - "tests/qualification/pa04-process-image-host-probe/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  process-image-mapping:
+    strategy:
+      fail-fast: false
+      matrix:
+        windows: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.windows }}
+    timeout-minutes: 5
+    steps:
+      - name: Checkout Cormia
+        uses: actions/checkout@v4
+      - name: Run OS-level ProcessImageFileMapping probe
+        shell: powershell
+        working-directory: tests/qualification/pa04-process-image-host-probe
+        run: .\Test-PA04ProcessImageMappingHost.ps1 -NonInteractive
