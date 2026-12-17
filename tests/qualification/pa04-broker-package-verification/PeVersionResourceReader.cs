@@ -118,19 +118,14 @@ internal static class PeVersionResourceReader
                 preferredNumericId: 1,
                 allowFirstSubdirectoryFallback: true);
 
-            uint languageDirectoryOffset = FindSubdirectory(
-                reader,
-                resourceRootOffset,
-                resourceSize,
-                checked((long)nameDirectoryOffset),
-                preferredNumericId: 0x0409,
-                allowFirstSubdirectoryFallback: true);
-
+            // The language directory is the leaf level: its entries point
+            // directly to IMAGE_RESOURCE_DATA_ENTRY records, not subdirectories.
             uint dataEntryRelativeOffset = FindLeafDataEntry(
                 reader,
                 resourceRootOffset,
                 resourceSize,
-                checked((long)languageDirectoryOffset));
+                checked((long)nameDirectoryOffset),
+                preferredLanguageId: 0x0409);
 
             long dataEntryOffset = checked(resourceRootOffset + dataEntryRelativeOffset);
             uint versionDataRva = ReadUInt32(reader, dataEntryOffset, image.Length);
@@ -405,7 +400,8 @@ internal static class PeVersionResourceReader
         BinaryReader reader,
         long resourceRootOffset,
         uint resourceSize,
-        long parentDirectoryOffset)
+        long parentDirectoryOffset,
+        ushort preferredLanguageId)
     {
         int entryCount = ReadResourceEntryCount(
             reader,
@@ -413,16 +409,35 @@ internal static class PeVersionResourceReader
             resourceSize,
             parentDirectoryOffset);
 
+        uint? firstDataEntry = null;
         for (int index = 0; index < entryCount; index++)
         {
             long entryOffset = checked(resourceRootOffset + parentDirectoryOffset + 16L + index * 8L);
+            uint name = ReadUInt32(reader, entryOffset, reader.BaseStream.Length);
             uint target = ReadUInt32(reader, entryOffset + 4, reader.BaseStream.Length);
-            if ((target & 0x80000000) == 0)
+
+            // At the language level OffsetToData is a leaf IMAGE_RESOURCE_DATA_ENTRY.
+            // Unlike type/name entries, it is not marked with the high-bit subdirectory flag.
+            if ((target & 0x80000000) != 0)
             {
-                uint dataOffset = target & 0x7FFFFFFF;
-                ValidateResourceRelativeRange(dataOffset, 16, resourceSize);
+                continue;
+            }
+
+            uint dataOffset = target & 0x7FFFFFFF;
+            ValidateResourceRelativeRange(dataOffset, 16, resourceSize);
+
+            bool isNumericLanguageId = (name & 0x80000000) == 0;
+            if (isNumericLanguageId && (ushort)(name & 0xFFFF) == preferredLanguageId)
+            {
                 return dataOffset;
             }
+
+            firstDataEntry ??= dataOffset;
+        }
+
+        if (firstDataEntry.HasValue)
+        {
+            return firstDataEntry.Value;
         }
 
         throw Invalid("BROKER_PE_VERSION_DATA_ENTRY_MISSING", "The version resource has no language data entry.");
