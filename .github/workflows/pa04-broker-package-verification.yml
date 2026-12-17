@@ -1,0 +1,45 @@
+name: PA-04 Broker Package Verification
+
+on:
+  push:
+    paths:
+      - ".github/workflows/pa04-broker-package-verification.yml"
+      - "tests/qualification/pa04-broker-package-verification/**"
+      - "docs/operations/PA04_BROKER_PACKAGE_TRUST_AND_WINDOWS_INSTALLER_REALITY_REVIEW_2026-12-17.md"
+  pull_request:
+    paths:
+      - ".github/workflows/pa04-broker-package-verification.yml"
+      - "tests/qualification/pa04-broker-package-verification/**"
+      - "docs/operations/PA04_BROKER_PACKAGE_TRUST_AND_WINDOWS_INSTALLER_REALITY_REVIEW_2026-12-17.md"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  broker-package-verification:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout Cormia
+        uses: actions/checkout@v4
+      - name: Set up .NET SDK 10.0.405
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.405
+      - name: Verify pinned SDK
+        shell: pwsh
+        working-directory: tests/qualification/pa04-broker-package-verification
+        run: |
+          $sdk = (dotnet --version).Trim()
+          Write-Output "Resolved .NET SDK: $sdk"
+          if ($LASTEXITCODE -ne 0 -or $sdk -ne "10.0.405") {
+            throw "Expected pinned .NET SDK 10.0.405."
+          }
+      - name: Build native verification harness
+        shell: pwsh
+        working-directory: tests/qualification/pa04-broker-package-verification
+        run: dotnet build BrokerPackageTrust.csproj --configuration Release
+      - name: Verify trusted, untrusted, unsigned, tampered and downgraded artifacts
+        shell: pwsh
+        working-directory: tests/qualification/pa04-broker-package-verification
+        run: .\Test-CormiaBrokerPackageTrust.ps1
