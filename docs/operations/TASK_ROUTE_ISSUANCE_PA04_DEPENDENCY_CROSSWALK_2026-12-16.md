@@ -129,3 +129,17 @@ Il contratto [PA04_OPERATOR_INTERACTIVE_SESSION_AUTHENTICATION_BOUNDARY_V0.1_CAN
 Il nuovo contratto [PA04_OPERATOR_ENROLLMENT_REGISTRY_BOUNDARY_V0.1_CANDIDATE_2026-12-17.md](PA04_OPERATOR_ENROLLMENT_REGISTRY_BOUNDARY_V0.1_CANDIDATE_2026-12-17.md) definisce il mapping host-owned da SID autenticato a operator principal installation-scoped, con stato active/disabled/revoked e reader Host Authority separato da un setup writer. Nessun auto-enrollment, inferenza da Administrators o writer accessibile a Runtime/broker/model.
 
 Resta non implementato/non qualificato: enrollment ceremony e host-owned SID registry; broker package signer/trust e UI reale; DACL/storage protetti; Service SID e servizio Host Authority installato; receipt verifier, replay, TTL/UTC e recovery. `host.operator.identity` e `host.operator.consent` restano unavailable. Il runner GitHub ha SID/sessione effimeri: non è un Cormia operator enrolled. PA-04 v0.2 resta NOT ADOPTED; v0.1 attivo invariato; nessuna promozione production.
+
+
+## 8. Operator identity decision reconciliation — 17 December 2026
+
+The existing ADRs already define the target consent model; the enrollment/peer-capture documents are gap-filling candidates, not a new authority design:
+
+- ADR-0009 §3.1 proposes explicit out-of-band host-key fingerprint pinning; §4.2–4.4 define one-time project-mandate consent and the two-phase `consentIntentDigest`; §4.5 explicitly leaves OS-authenticated operator identity and trusted broker flow uncertified.
+- ADR-0010 defines one project-scoped delegation and automatically attenuated child authority, without repeated approval for routine work.
+- The 15 December DEN-01b partial owner ruling classifies only an explicit authenticated `deny` bound to the exact intent/interaction/challenge as a user denial. Timeout, close, cancel, session loss, identity/authentication failure, challenge mismatch, key-provider failure and trusted-time failure are typed nonapproval outcomes. ADR-0009 §4.2 still contains broader denial wording; the conflict is recorded for controlled ADR review, not silently edited here.
+- The 17 December peer-capture CI run #3 is OS token/session/process evidence on a hosted Windows runner; it does not qualify a Cormia-enrolled operator or broker package.
+
+The detailed source reconciliation and unresolved owner choices are in [PA04_OPERATOR_IDENTITY_ADR0009_ADR0010_ENROLLMENT_DECISION_RECONCILIATION_2026-12-17.md](PA04_OPERATOR_IDENTITY_ADR0009_ADR0010_ENROLLMENT_DECISION_RECONCILIATION_2026-12-17.md).
+
+**Next gate:** owner review of first-operator bootstrap/recovery, broker package signer/update trust, setup-writer authority and accepted session types. Until then, no enrollment schema/writer, broker, DACL or production Host Authority role is activated. PA-04 v0.2 remains NOT ADOPTED, active v0.1 unchanged, and the route issuer remains `productionEligible=false`.

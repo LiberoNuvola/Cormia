@@ -1,0 +1,240 @@
+# PA-04 — Operator identity, ADR-0009/0010 and enrollment decision reconciliation
+
+**Date:** 2026-12-17  
+**Status:** decision-analysis candidate; not an ADR; not adopted  
+**Branch:** `work/reconcile-exp-generalization-20261212`  
+**Scope:** reconcile the existing mandate-consent design with the Windows peer-capture and operator-enrollment candidates.  
+**Effect:** no schema, resolver, ADR, service, DACL, key, pin, enrollment record, broker, mandate, receipt or runtime authority is changed or activated.
+
+## 1. Executive conclusion
+
+The operator-enrollment work is not a new authorization design. It fills one narrow gap already called out by ADR-0009 §4.5: Cormia still lacks a qualified OS-authenticated operator identity and trusted local consent broker.
+
+The architecture already establishes the principal rule:
+
+- one explicit, authenticated, interactive operator delegation approves the complete project mandate;
+- the Runtime derives attenuated child task authority automatically;
+- routine in-mandate reads, edits, builds and tests do not require per-operation human prompts;
+- operator identity, broker-process identity and the consent action are separate proofs;
+- host signing-key bootstrap and revocation continuity are separate authorities.
+
+The next safe step is therefore an owner decision on the **first enrollment/bootstrap ceremony** and **broker package trust**, followed by a semantic-only validator. A persistent enrollment writer is premature while the setup authority, package identity, recovery model, storage continuity and exact Windows access boundary remain unresolved.
+
+This document does not create another ADR or replace ADR-0009/0010. It records the reconciliation needed before either proposal can be implemented as a trusted production path.
+
+## 2. Sources reconciled
+
+| Source | Existing rule or evidence | Status / limitation |
+| --- | --- | --- |
+| [ADR-0009 — local authority bootstrap, operator consent and revocation anchor](../adr/0009-proposed-local-authority-bootstrap-consent-and-revocation-anchor.md) | Explicit first-use host-key pinning; one-time project mandate consent; two-phase `consentIntentDigest`; separate revocation journal and protected monotonic anchor; identity caveat in §4.5 | **Proposed, non-normative.** No production key or persistence provider activated |
+| [ADR-0010 — autonomous project delegation and Runtime-managed authority](../adr/0010-autonomous-project-delegation-and-runtime-authority.md) | One project-scoped delegation; autonomous, attenuated child authority; no human confirmation for each routine operation | **Proposed target architecture.** Agent/Runtime integration is not enabled |
+| [PA04_OPERATOR_INTERACTIVE_SESSION_AUTHENTICATION_BOUNDARY_V0.1_CANDIDATE_2026-12-17.md](PA04_OPERATOR_INTERACTIVE_SESSION_AUTHENTICATION_BOUNDARY_V0.1_CANDIDATE_2026-12-17.md) | Native pipe/token/session/process capture; separate broker and action boundaries; fail closed on impersonation failure | Candidate contract and test harness, not a production service |
+| [PA04_OPERATOR_ENROLLMENT_REGISTRY_BOUNDARY_V0.1_CANDIDATE_2026-12-17.md](PA04_OPERATOR_ENROLLMENT_REGISTRY_BOUNDARY_V0.1_CANDIDATE_2026-12-17.md) | Installation-scoped SID-to-principal mapping; Host Authority read-only lookup; separate setup writer; no auto-enrollment | Candidate only; conceptual record, no frozen schema or writer |
+| [Task Route Issuance / PA-04 dependency crosswalk](TASK_ROUTE_ISSUANCE_PA04_DEPENDENCY_CROSSWALK_2026-12-16.md) | Operator identity and consent are direct Host Authority dependencies; route issuer is not an identity or consent provider | Candidate reconciliation; issuer remains `productionEligible=false` |
+| Notion Core Architecture Baseline, 15–17 December PA-04 owner-decision entries | DEN-01b partial owner ruling; candidate and CI history; PA-04 v0.2 NOT ADOPTED | The recorded owner ruling is partial; the rest of the denial/replay lifecycle remains open |
+
+The peer-capture Windows Actions run [#3](https://github.com/LiberoNuvola/Cormia/actions/runs/49975268368) passed the .NET 10.0.405 build, six synthetic negative-policy assertions and one live cross-process Named Pipe OS-capture test. It proves OS-observed peer facts on an ephemeral hosted runner; it does not prove an enrolled Cormia operator, a trusted broker, human approval or a production Host Authority service.
+
+## 3. Rules already established — do not reopen as new design choices
+
+### 3.1 Separate identities and evidence
+
+These identities must remain distinct:
+
+1. **Windows account identity:** SID captured from the actual impersonated pipe token.
+2. **Operator logon/session:** AuthenticationId, WTS Session ID and process incarnation, bound to retained OS handles.
+3. **Operator principal:** opaque, stable, installation-scoped enrollment reference returned by the host-owned enrollment registry.
+4. **Broker package identity:** independently trusted executable/package and approved version; not implied by the user's SID.
+5. **Consent action:** explicit approve/deny bound to the exact host-created mandate intent, interaction and challenge.
+
+A Windows SID is not by itself a Cormia operator enrollment. An enrolled SID has not consented merely by connecting. An approved broker does not identify the operator using it. A consent receipt cannot retroactively repair an untrusted SID or broker.
+
+### 3.2 No inferred or silent enrollment
+
+The following are not enrollment evidence: first connection, first launch, Windows profile existence, username/email/domain text, Administrators-group membership, Runtime Service SID, task/manifest content, a broker-supplied principal reference or an operator-supplied SID in JSON.
+
+The candidate registry boundary already prohibits these shortcuts. Enrollment must be explicit, installation-scoped, recorded through a separate setup authority, durably read back and independently verified.
+
+### 3.3 One project delegation, not per-operation approval
+
+ADR-0009 and ADR-0010 agree on the target: the operator approves the complete displayed project mandate once; the Runtime creates and enforces attenuated child authority automatically. Routine in-scope edits, builds and tests must not be interrupted with repeated prompts.
+
+A mandate expansion, material policy widening, renewal that extends authority or separately protected external action remains an escalation. This is the necessary basis for Cormia autonomy and must not be weakened into per-file approval.
+
+### 3.4 Host-key bootstrap is not operator enrollment
+
+ADR-0009 §3.1 proposes an explicit first-use ceremony: create the host signing key, display its identity/fingerprint, keep it pending until the fingerprint is pinned through a trust operation outside the workspace/task data, then activate it. Silent trust-on-first-use is rejected.
+
+That host-key pin does not itself enroll a Windows SID. Conversely, enrolling a SID does not establish the host signing key. The key descriptor/pin store and operator enrollment registry remain separate authorities.
+
+### 3.5 Runtime IPC is not the operator-consent channel
+
+The Runtime Named Pipe authenticates the Runtime peer. It must remain unchanged. The operator broker requires its own local boundary and host-side peer capture. A failed `ImpersonateNamedPipeClient` call must abort the request; it must never fall back to the privileged Host Authority service token.
+
+### 3.6 DEN-01b bounded owner ruling
+
+The 15 December 2026 owner ruling was **partially accepted**:
+
+- Only an explicit operator `deny` action authenticated through the broker/operator trust boundary and bound to the exact mandate intent, interaction and challenge may be classified as an authenticated user denial.
+- Timeout, UI closure, pre-decision cancellation, lost session, broker unavailability/authentication failure, operator identity unavailable/authentication failure, challenge mismatch, signing-key/provider unavailability, trusted-time unavailability and stale-before-PREPARED are distinct typed fail-closed outcomes. They must not be fabricated as a user-denial artifact.
+- The denial journal, sequence consumption, terminalization, cancellation anti-replay and recovery details remain open.
+
+This rule is a bounded partial owner decision, not adoption of PA-04 v0.2.
+
+## 4. Contract conflicts that must be reconciled before adoption
+
+### 4.1 ADR-0009 §4.2 conflicts with the DEN-01b owner ruling
+
+ADR-0009 §4.2 currently says that timeout, a closed window, missing authenticated identity, challenge mismatch or unavailable broker is a denial. The later partial DEN-01b owner ruling distinguishes an authenticated user denial from a failed/non-completed ceremony.
+
+**Required reconciliation:** the eventual adopted consent contract must preserve the DEN-01b classification. A failed ceremony is a typed nonapproval/fail-closed result; only the authenticated explicit `deny` action is a user denial. This note does not edit ADR-0009 or select the unresolved journal/sequence consequences.
+
+### 4.2 Challenge input is not frozen
+
+ADR-0009 §4.2 describes the displayed challenge as derived from the mandate digest; §4.4 separately defines a pre-consent `consentIntentDigest` to avoid a circular hash. The 13 December v0.2 migration candidate derives the challenge from the pre-consent intent digest, but its projection/framing and receipt profile were explicitly left provisional pending cross-review.
+
+Therefore the exact challenge input, suffix length, canonicalization, domain separation and conformance vectors must not be frozen by the enrollment registry or broker implementation. PA-04 v0.2 remains **NOT ADOPTED**; active v0.1 schemas/resolver remain unchanged.
+
+### 4.3 Enrollment is not the consent transaction
+
+The registry answers whether an OS-authenticated SID maps to an active principal for this installation. It does not create the pending consent intent, validate the challenge, decide approve/deny, sign a receipt, consume replay state or write the mandate. Those remain separate PA-04/ADR-0009 authorities.
+
+## 5. Owner decisions still required
+
+The following are genuinely unresolved. The options are presented for review; none is adopted by this document.
+
+### OI-01 — First-operator bootstrap and recovery
+
+**Decision needed:** what independent event authorizes the first operator enrollment for a Cormia installation, and how can the installation recover if that operator is lost or compromised?
+
+| Option | Benefits | Risks / unresolved work |
+| --- | --- | --- |
+| A. One-time local setup ceremony under a separately trusted setup package, with the exact OS SID/session captured and the host-key fingerprint pinned out of band | Fits local-first operation; no automatic first-use enrollment; can bind the setup action to the installation and current Windows principal | Requires a real trusted setup package, separate pin-verification path, defined recovery authority and proof that the setup writer is not replaceable by Runtime/model/workspace code |
+| B. External recovery credential or hardware-backed second factor authorizes initial enrollment/recovery | Separates recovery from the ordinary Windows account and local data; can support recovery after account loss | Requires selection, custody, revocation, loss and replacement policy; no such credential/provider is currently selected |
+| C. A Windows administrator account is sufficient by itself | Operationally simple | Not sufficient as a human-identity or Cormia-owner proof; broad local admin membership must not silently imply operator consent or enrollment |
+
+**Invariant:** Windows Administrators membership alone is not enrollment. The owner must decide the approved initial setup/recovery authority and whether one or multiple operator principals are supported.
+
+### OI-02 — Enrollment lifecycle and already-active work
+
+**Decision needed:** who may add, disable, revoke or re-enroll an operator, and what happens to pending interactions and already accepted project mandates?
+
+The candidate lifecycle is `active → disabled`, `active → revoked`, with revoked identities never silently reactivated; re-enrollment creates a new principal reference and preserves history. The owner still must decide:
+- whether a disabled operator may be restored by the same setup authority or only by a recovery authority;
+- whether revocation immediately invalidates all pending broker interactions;
+- whether already accepted mandates continue, suspend at a safe boundary or require a new delegation;
+- whether multiple operators may approve, and whether their authority is identical or scope-specific;
+- how an operator's own revocation request is authenticated if the operator session is compromised.
+
+No answer should be inferred from the stable-principal record alone.
+
+### OI-03 — Broker package identity, signer and update trust
+
+**Decision needed:** which distributable package and signer identity are trusted to present the local consent UI, and how updates/rollback are controlled.
+
+Two viable Windows packaging families remain to be evaluated:
+
+| Candidate | What Windows provides | What Cormia must still decide/prove |
+| --- | --- | --- |
+| Signed MSIX package | Windows requires an MSIX package to be signed and the signing certificate trusted on the device; package integrity enforcement can validate package contents when the relevant package-integrity mechanism is enabled | Exact package identity and publisher pin, package-integrity configuration, install/update channel, allowed version policy, signer rotation/revocation and the relationship between package files and the process actually connected to Host Authority |
+| Signed unpackaged Win32 broker under a protected installation root | Authenticode/WinVerifyTrust can validate the executable signature and the Windows Software Publisher Trust Provider can evaluate signer trust and file integrity | Exact publisher/certificate policy, protected directory/DACL, process-image-to-file binding, updater trust, allowed versions, anti-downgrade and signer rotation/revocation |
+
+A self-signed development package may be useful for isolated testing only. It is not a production signer decision. Cormia has not selected MSIX, MSI/EXE, an updater, a desktop framework, a publisher identity or a signing certificate.
+
+**Mandatory separation:** the Host Authority must verify the connected process against the host-approved package policy using OS-derived process facts and protected installation evidence. A path, hash, publisher name or package ID submitted in IPC/JSON is not proof. A valid Authenticode signature alone also does not select which publisher/version Cormia has authorized.
+
+Microsoft references:
+- [Sign an MSIX package](https://learn.microsoft.com/en-us/windows/msix/package/signing-package-overview) — signature and on-device trust requirements; package-integrity enforcement.
+- [WinVerifyTrust](https://learn.microsoft.com/en-us/windows/win32/api/wintrust/nf-wintrust-winverifytrust) — invokes a trust provider for the specified object/action; the Software Publisher Trust Provider can check publisher trust and whether signed code was modified.
+- [SignTool file-signature verification](https://learn.microsoft.com/en-us/windows/win32/seccrypto/using-signtool-to-verify-a-file-signature) — verification policy matters; `/pa` selects the Default Authentication Verification Policy.
+
+These platform capabilities do not prove that a real Cormia broker is installed, signed, approved or resistant to downgrade.
+
+### OI-04 — Setup-writer authority and Windows access boundary
+
+**Decision needed:** which exact principal/process may create or change enrollment records, what elevation model it uses, and how it is isolated from the read-only Host Authority reader.
+
+The existing candidate correctly requires a separate setup writer. The remaining choices include:
+- whether the writer is a one-shot setup executable, an installer-owned component or a narrowly scoped Host Authority setup endpoint;
+- which Windows principal owns the storage root and DACL;
+- whether `SYSTEM`, a dedicated service SID, an installer identity or a separate recovery principal has each access;
+- how writer package integrity, caller authentication and audit are verified;
+- whether enrollment changes require one or two distinct local actions.
+
+The final DACL must be based on the actual installed service identities and verified handle-bound ACLs. Do not copy a guessed ACL into code. Runtime, broker/UI, model, worker and workspace processes must not obtain generic storage-write access.
+
+### OI-05 — Interactive-session policy
+
+**Decision needed:** which Windows session types may perform enrollment and consent: local console only, supported RDP sessions, or a more explicit policy.
+
+The peer-capture test observed a valid OS token and WTSActive state on a GitHub-hosted Windows runner. WTSActive is a session-state observation, not proof that a human saw the UI or that the session is physically local. Console/RDP behavior, lock/disconnect, concurrent sessions for the same SID, fast-user switching and session replacement need separate policy and tests.
+
+The owner must explicitly decide whether RDP is supported for operator consent. It must not be inferred from WTSActive alone.
+
+### OI-06 — Registry durability and anti-rollback ownership
+
+**Decision needed:** which protected persistence/continuity authority protects enrollment generation and history across crash, restore, rollback and host recovery.
+
+The enrollment sequence must be its own logical namespace. It must not reuse:
+- PA-04 consent interaction/receipt sequence;
+- mandate-revocation journal/anchor;
+- Host Key Descriptor/Bootstrap Pin generation;
+- Task Route Catalog revision;
+- trusted-UTC high-water;
+- Execution & Budget Ledger continuity.
+
+The existing ADR-0009 journal/anchor design remains a separate proposed authority; its in-memory model is not a production storage provider. A JSON file, hash chain, same-process mutex or directory ACL alone is not sufficient evidence of anti-rollback.
+
+### OI-07 — Consent lifecycle dependencies
+
+**Decision needed:** the unresolved DEN-01a/DEN-01c/KEY-01a–e/BKR/TIME/ANC/CRY matters that must be settled before a consent receipt provider is made production-eligible.
+
+This packet does not repeat the separate denial/key-history decision packet. It imports only the bounded DEN-01b classification rule above. It does not choose denial-event persistence, cancellation anti-replay, key compromise cutoffs, trusted UTC/TTL, PREPARED recovery or independent terminal-event authority.
+
+## 6. Proposed sequencing — recommendation, not an adopted policy
+
+1. **Record the owner choices** for OI-01 through OI-05 first. Do not create an enrollment schema or writer while the bootstrap, package identity, session and DACL semantics remain open.
+2. **Reconcile the ADR-0009 §4.2 wording** with the partially accepted DEN-01b classification in a controlled ADR review. Do not silently change the active schema/resolver.
+3. **Keep the broker package trust and operator registry separate.** Select the packaging family and signer policy only after the actual Cormia desktop/install/update model is chosen.
+4. **Implement a semantic-only enrollment record validator** after lifecycle/authority decisions. It may validate a proposed record in memory and reject malformed, cross-installation, duplicate or invalid-transition inputs. It must not write, sign, enroll, infer a default principal or mark any provider production-eligible.
+5. **Qualify persistence and access independently:** actual Windows owner/DACL, fixed root, reparse/hard-link resistance, create-exclusive semantics, read-back, cross-process concurrency, crash/lost-ACK recovery, backup restore and anti-rollback.
+6. **Only then compose the Host Authority reader/writer and broker boundary** under the actual installed service identities; integrate the independent consent receipt verifier only after the relevant PA-04 profile is explicitly adopted.
+7. **Re-run the route-issuer gate** only when every direct dependency is independently qualified. The current route issuer remains a candidate.
+
+## 7. Acceptance criteria before operator identity can become production-eligible
+
+- The initial enrollment and recovery principals are explicitly selected and independently trusted.
+- The exact Windows SID comes only from the actual OS-authenticated pipe/session token; no caller JSON identity fields are accepted.
+- The stable operator principal is installation-scoped and distinct from SID, logon session and broker process.
+- The broker package signer/identity/version is verified independently of the operator identity; update and anti-downgrade behavior are tested.
+- The setup writer is separate, narrowly scoped and inaccessible to Runtime, broker/UI, model, worker and workspace.
+- The installed Host Authority service identity and DACL are measured and tested on the real host, not inferred from a hosted CI runner.
+- Console/RDP/lock/disconnect and same-SID concurrent-session behavior matches an explicit owner policy.
+- Disable/revoke/re-enroll behavior is durable and tested across crash, restore, replay and active-session races.
+- Failure outcomes are typed. Only a host-authenticated, explicit `deny` bound to the exact intent/interaction/challenge is classified as user denial.
+- Consent replay, trusted-time, signing-key custody/rotation/revocation and mandate revocation are independently qualified; no registry sequence is borrowed for these domains.
+- No active v0.1 schema/resolver is bypassed and PA-04 v0.2 is not adopted by implication.
+
+## 8. Current state
+
+| Capability | Current evidence | Production status |
+| --- | --- | --- |
+| Native Windows peer capture | Hosted Windows live Named Pipe test; run #3 SUCCESS | Test-only; not a real Host Authority service |
+| Operator enrollment registry | Contract boundary only | Not implemented / not qualified |
+| Broker package trust | Candidate requirements only; no package/signer selected | Not implemented |
+| Setup writer and DACL | Access-separation requirement only | Not implemented / not qualified |
+| Consent UI and receipt | ADR/candidate definitions; no trusted broker/receipt provider | Not implemented / not qualified |
+| Consent schema/resolver | Active v0.1 unchanged; v0.2 migration candidate | v0.2 NOT ADOPTED |
+| Route issuer | Candidate with `productionEligible=false` | Not production-eligible |
+
+No production provider graph, service, broker, DACL, enrollment record, operator session, consent receipt, mandate, key, pin, project, route or lease is created or activated by this work.
+
+## 9. Non-regression
+
+- Do not change the Runtime Named Pipe or Runtime peer-epoch protocol.
+- Do not turn the process-principal provider into an operator provider.
+- Do not auto-enroll the first SID or infer authority from local Administrators.
+- Do not merge the operator registry, broker package trust, host-key descriptor/pin, Mandate Store, PA-04 consent/replay, mandate revocation, Task Route Catalog or Execution & Budget Ledger namespaces.
+- Do not enable per-operation approvals as a substitute for one-time project delegation.
+- Do not change active PA-04 v0.1 schemas/resolver, adopt PA-04 v0.2, or modify ADRs in this candidate.
+- Do not create a service, writer, DACL, key, pin, enrollment or receipt until the required owner decisions and host qualification gates are complete.
