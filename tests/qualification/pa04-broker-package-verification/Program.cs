@@ -105,7 +105,7 @@ internal static class Program
                 pinnedSignerSha256,
                 expectedProduct,
                 minimumVersion);
-            Console.WriteLine("Parent-directory reparse point rejected: PASS");
+            Console.WriteLine("Parent-directory reparse point rejected by handle-rooted verifier open: PASS");
 
             Console.WriteLine("CHECK: authenticated Named Pipe PID -> retained process handle -> same file handle passed to WinVerifyTrust");
             Console.Out.Flush();
@@ -116,7 +116,7 @@ internal static class Program
                 minimumVersion,
                 pipeClientScriptPath);
             Console.WriteLine("Named Pipe process-image/file-handle binding: PASS");
-            Console.WriteLine("PA-04 broker package-verification native qualification: 6 file assertions + 1 handle-rooted identity check + 2 reparse negatives + 2 pipe mismatches + live binding PASS");
+            Console.WriteLine("PA-04 broker package-verification native qualification: 6 file assertions + handle-rooted verifier open + FILE_ID_INFO comparison + 2 reparse negatives + 2 pipe mismatches + live binding PASS");
             Console.WriteLine("ProductionEligible=false; PowerShell 7 runner executable is only an OS-signed process fixture; no Cormia broker or Host Authority wiring.");
             Console.WriteLine("Scope: pipe-derived PID, retained process handle, process image path, stable open image handle and handle-bound WinVerifyTrust; no revocation/time/rotation qualification or production update policy.");
             return 0;
@@ -246,7 +246,7 @@ internal static class Program
                     pinnedSignerSha256,
                     expectedProduct,
                     minimumVersion),
-                "BROKER_PATH_ANCESTOR_REPARSE_REJECTED");
+                "BROKER_ROOTED_PATH_REPARSE_REJECTED");
 
             ExpectFailure(
                 () =>
@@ -592,53 +592,6 @@ internal static class BrokerArtifactVerifier
         }
     }
 
-    private static void RequireNoReparsePointAncestors(string fullPath)
-    {
-        string root = Path.GetPathRoot(fullPath)
-            ?? throw new BrokerPackageVerificationException(
-                "BROKER_PATH_ROOT_INVALID",
-                "Broker artifact path has no filesystem root.");
-
-        string relative = fullPath[root.Length..];
-        string[] components = relative.Split(
-            new[] { Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar },
-            StringSplitOptions.RemoveEmptyEntries);
-
-        // The leaf is checked separately by OpenStableImage. This walk rejects
-        // directory junctions/symlinks in every parent component before opening it.
-        string current = root;
-        for (int index = 0; index < components.Length - 1; index++)
-        {
-            current = Path.Combine(current, components[index]);
-            FileAttributes attributes;
-            try
-            {
-                attributes = File.GetAttributes(current);
-            }
-            catch (Exception exception) when (
-                exception is IOException || exception is UnauthorizedAccessException)
-            {
-                throw new BrokerPackageVerificationException(
-                    "BROKER_PATH_COMPONENT_UNAVAILABLE",
-                    "A parent component of the broker artifact path could not be inspected.");
-            }
-
-            if ((attributes & FileAttributes.ReparsePoint) != 0)
-            {
-                throw new BrokerPackageVerificationException(
-                    "BROKER_PATH_ANCESTOR_REPARSE_REJECTED",
-                    "A parent directory of the broker artifact is a reparse point.");
-            }
-
-            if ((attributes & FileAttributes.Directory) == 0)
-            {
-                throw new BrokerPackageVerificationException(
-                    "BROKER_PATH_PARENT_NOT_DIRECTORY",
-                    "A parent component of the broker artifact path is not a directory.");
-            }
-        }
-    }
-
     private static FileStream OpenStableImage(string filePath, out string fullPath)
     {
         if (string.IsNullOrWhiteSpace(filePath))
@@ -649,37 +602,14 @@ internal static class BrokerArtifactVerifier
         }
 
         fullPath = Path.GetFullPath(filePath);
-        RequireNoReparsePointAncestors(fullPath);
-        if (!File.Exists(fullPath))
-        {
-            throw new BrokerPackageVerificationException(
-                "BROKER_FILE_NOT_FOUND",
-                "Broker artifact does not exist.");
-        }
 
-        FileAttributes attributes = File.GetAttributes(fullPath);
-        if ((attributes & FileAttributes.Directory) != 0 ||
-            (attributes & FileAttributes.ReparsePoint) != 0)
-        {
-            throw new BrokerPackageVerificationException(
-                "BROKER_FILE_TYPE_OR_REPARSE_REJECTED",
-                "Broker artifact is not a regular non-reparse file.");
-        }
-
-        var stream = new FileStream(
-            fullPath,
-            FileMode.Open,
-            FileAccess.Read,
-            FileShare.Read);
-        if (stream.SafeFileHandle.IsInvalid || stream.SafeFileHandle.IsClosed)
-        {
-            stream.Dispose();
-            throw new BrokerPackageVerificationException(
-                "BROKER_FILE_HANDLE_INVALID",
-                "Could not retain an open read handle to the broker artifact.");
-        }
-
-        return stream;
+        // All verifier opens now traverse from a retained drive-root handle,
+        // open each path component relative to its retained parent directory,
+        // reject reparse points on the opened handles, and open the final leaf
+        // with FILE_OPEN_REPARSE_POINT. The returned stream owns that exact handle.
+        using RootedFileOpenLease rootedOpen =
+            WindowsHandleRootedFileOpen.OpenRead(fullPath);
+        return rootedOpen.DetachStream();
     }
 
     internal static BrokerArtifactIdentity VerifyOpenedImage(
@@ -1114,18 +1044,31 @@ internal readonly record struct RootedFileIdentity(
 
 internal sealed class RootedFileOpenLease : IDisposable
 {
+    private FileStream? _stream;
+
     internal RootedFileOpenLease(FileStream stream, RootedFileIdentity identity)
     {
-        Stream = stream;
+        _stream = stream;
         Identity = identity;
     }
 
-    public FileStream Stream { get; }
+    public FileStream Stream => _stream
+        ?? throw new ObjectDisposedException(nameof(RootedFileOpenLease));
+
     public RootedFileIdentity Identity { get; }
+
+    public FileStream DetachStream()
+    {
+        FileStream stream = _stream
+            ?? throw new ObjectDisposedException(nameof(RootedFileOpenLease));
+        _stream = null;
+        return stream;
+    }
 
     public void Dispose()
     {
-        Stream.Dispose();
+        _stream?.Dispose();
+        _stream = null;
     }
 }
 
