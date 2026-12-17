@@ -82,43 +82,23 @@ $certificate = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=Corm
 function Import-TemporaryTrustCertificate {
     param(
         [Parameter(Mandatory)][string]$CertificatePath,
-        [Parameter(Mandatory)][string]$StoreName,
-        [ValidateRange(5, 60)][int]$TimeoutSeconds = 15
+        [Parameter(Mandatory)][ValidateSet("Root", "TrustedPublisher")][string]$StoreName
     )
-    $script = @'
-$ErrorActionPreference = "Stop"
-$certificate = Import-Certificate -FilePath $env:CORMIA_PA04_CERT_PATH -CertStoreLocation ("Cert:\CurrentUser\" + $env:CORMIA_PA04_STORE_NAME)
-if ($null -eq $certificate) { throw "Import-Certificate returned no certificate object." }
-[Console]::WriteLine("CERTIFICATE_STORE_IMPORT=" + $env:CORMIA_PA04_STORE_NAME + ";THUMBPRINT=" + $certificate.Thumbprint)
-'@
-    $encoded = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($script))
-    $info = [System.Diagnostics.ProcessStartInfo]::new()
-    $info.FileName = (Get-Process -Id $PID).Path
-    $info.UseShellExecute = $false
-    $info.CreateNoWindow = $true
-    $info.RedirectStandardOutput = $true
-    $info.RedirectStandardError = $true
-    foreach ($argument in @("-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", $encoded)) { [void]$info.ArgumentList.Add($argument) }
-    $info.Environment["CORMIA_PA04_CERT_PATH"] = $CertificatePath
-    $info.Environment["CORMIA_PA04_STORE_NAME"] = $StoreName
-
-    Write-Output "CERTIFICATE_STORE_IMPORT: starting CurrentUser\$StoreName (timeout ${TimeoutSeconds}s)."
-    $process = [System.Diagnostics.Process]::new()
-    $process.StartInfo = $info
-    if (-not $process.Start()) { throw "Could not start import process for CurrentUser\$StoreName." }
-    $outTask = $process.StandardOutput.ReadToEndAsync()
-    $errTask = $process.StandardError.ReadToEndAsync()
-    if (-not $process.WaitForExit($TimeoutSeconds * 1000)) {
-        try { $process.Kill($true); $process.WaitForExit() } catch { }
-        $out = $outTask.GetAwaiter().GetResult()
-        $err = $errTask.GetAwaiter().GetResult()
-        throw "Import into CurrentUser\$StoreName timed out after $TimeoutSeconds seconds. STDOUT: $out STDERR: $err"
+    $certificate = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new(
+        [System.IO.File]::ReadAllBytes($CertificatePath))
+    $store = [System.Security.Cryptography.X509Certificates.X509Store]::new(
+        $StoreName,
+        [System.Security.Cryptography.X509Certificates.StoreLocation]::CurrentUser)
+    try {
+        Write-Output "CERTIFICATE_STORE_IMPORT: opening CurrentUser\$StoreName read/write."
+        $store.Open([System.Security.Cryptography.X509Certificates.OpenFlags]::ReadWrite)
+        $store.Add($certificate)
+        Write-Output "CERTIFICATE_STORE_IMPORT: CurrentUser\$StoreName completed; thumbprint=$($certificate.Thumbprint)."
     }
-    $out = $outTask.GetAwaiter().GetResult()
-    $err = $errTask.GetAwaiter().GetResult()
-    if (-not [string]::IsNullOrWhiteSpace($out)) { Write-Output $out.TrimEnd() }
-    if (-not [string]::IsNullOrWhiteSpace($err)) { Write-Output $err.TrimEnd() }
-    if ($process.ExitCode -ne 0) { throw "Import into CurrentUser\$StoreName failed with exit code $($process.ExitCode)." }
+    finally {
+        $store.Close()
+        $certificate.Dispose()
+    }
 }
 
 $expectedSdk = "10.0.405"
@@ -161,8 +141,8 @@ try {
     if (-not (Test-Path -LiteralPath $certificateStorePath)) { throw "Provisioning child did not install its certificate in CurrentUser\My." }
     Write-Output "CERTIFICATE_STORE_CHECK: CurrentUser\My verified."
 
-    Import-TemporaryTrustCertificate -CertificatePath $certificatePath -StoreName "Root" -TimeoutSeconds 15
-    Import-TemporaryTrustCertificate -CertificatePath $certificatePath -StoreName "TrustedPublisher" -TimeoutSeconds 15
+    Import-TemporaryTrustCertificate -CertificatePath $certificatePath -StoreName "Root"
+    Import-TemporaryTrustCertificate -CertificatePath $certificatePath -StoreName "TrustedPublisher"
 
     $fingerprint = [Convert]::ToHexString([System.Security.Cryptography.SHA256]::HashData($testCertificate.RawData))
     Write-Output ("Ephemeral signer certificate provisioned. Thumbprint: " + $testCertificateThumbprint)
