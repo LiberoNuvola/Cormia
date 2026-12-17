@@ -111,3 +111,10 @@ Only after A–D and native storage/service/key qualification can a new producti
 - No production provider graph, Host Authority service, user consent broker, operator SID enrollment, CNG route key, ProgramData route namespace, mandate, consent receipt, project route, task session, Resource Lease or TPM/TBS operation has been activated.
 
 **No adoption claim:** tests validate candidate contracts and failure behavior only. Every role above remains unavailable or unqualified for production until its independent provider, host identity and evidence requirements are met.
+
+
+### PA-04 operator-session peer capture — Windows candidate evidence (17 December 2026)
+
+The transport boundary document is now exercised by the isolated read-only candidate under `tests/qualification/pa04-operator-peer-capture/`. [Windows CI run #3](https://github.com/LiberoNuvola/Cormia/actions/runs/49975268368) completed SUCCESS: .NET 10.0.405, zero-warning/zero-error build, six synthetic negative-policy assertions PASS, plus live cross-process Named Pipe OS capture (PID, Session ID, TokenUser SID, AuthenticationId, process creation FILETIME, process primary token match, WTSActive and process-handle exit).
+
+This proves a Windows OS peer-capture path only. It does **not** implement the host-owned operator enrollment registry, verify a signed/installed broker binary, present trusted consent UI, issue/verify a consent receipt, or qualify the actual Host Authority service SID/DACL. The test runner's SID is ephemeral and not a Cormia-enrolled human operator. The role `host.operator.consent` remains unavailable and the Host Authority preflight remains BLOCKED; PA-04 v0.2 is still NOT ADOPTED and active v0.1 unchanged.

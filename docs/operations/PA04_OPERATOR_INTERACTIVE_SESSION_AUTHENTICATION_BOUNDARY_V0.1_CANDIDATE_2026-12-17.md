@@ -188,7 +188,7 @@ The production security boundary was **not** relaxed by requesting a stronger im
 
 The workflow now enters the project directory so its `global.json` is honored and explicitly asserts .NET SDK **10.0.405**; the earlier run resolved SDK 11.0.100 because `dotnet --version` was invoked from repository root even though 10.0.405 had been installed.
 
-This correction is awaiting a new Windows run. The first run is a recorded failure, not a pass. The helper remains a test-only conformance harness with `ProductionEligible=false`; it is not connected to the Host Authority service or Runtime pipe.
+The correction was followed by the third Windows run below; the helper remains a test-only conformance harness with `ProductionEligible=false` and is not connected to the Host Authority service or Runtime pipe.
 
 
 ### Second Windows run — native WTS cleanup binding
@@ -196,3 +196,17 @@ This correction is awaiting a new Windows run. The first run is a recorded failu
 The second Windows Actions run [#2](https://github.com/LiberoNuvola/Cormia/actions/runs/49975132395) verified SDK 10.0.405, built with zero warnings/errors and passed the six synthetic policy assertions. The live Named Pipe path advanced past process-handle acquisition, client impersonation and process/token comparisons, then failed at cleanup with `EntryPointNotFoundException` for `WtsFreeMemory`.
 
 The issue is a case-sensitive Win32 export binding: the exported API name is `WTSFreeMemory`. The P/Invoke now sets `EntryPoint = "WTSFreeMemory"` explicitly. This changes only the native symbol binding; it does not change policy, token rights, impersonation level, WTS acceptance criteria or authority state. A further Windows run is required.
+
+### Third Windows run — live OS peer capture passed (17 December 2026)
+
+The corrected candidate was exercised in [GitHub Actions run #3](https://github.com/LiberoNuvola/Cormia/actions/runs/49975268368), which completed **SUCCESS** on `windows-latest`.
+
+- Pinned SDK check: .NET **10.0.405**.
+- Build: **0 warnings / 0 errors**.
+- Synthetic policy checks: **6 assertions PASS**, including un-enrolled SID, inactive WTS session, token/session mismatch and invalid token type/impersonation-level rejection.
+- Live cross-process Named Pipe capture: **PASS**. The server read the PID and Session ID from the actual pipe handle; captured the impersonation token's SID, TokenSessionId and AuthenticationId; compared the process primary token after `RevertToSelf`; captured process creation FILETIME and image path; observed WTS state `WTSActive`; retained the process handle and observed client exit after ACK.
+- The process handle is opened before client impersonation using only the pipe-handle-derived PID and read-only query/synchronize access. This avoids opening a process object while operating under a client token that may offer only `SecurityIdentification`. The client impersonation level was not raised.
+
+The first run's `ERROR_BAD_IMPERSONATION_LEVEL` and second run's `WtsFreeMemory` entry-point casing error remain recorded as diagnostic failures; they were corrected by changing call ordering and specifying the exact `WTSFreeMemory` P/Invoke entry point, respectively. Neither correction weakened the identity boundary.
+
+**Qualification limit:** this is a real Windows OS token/pipe/process/session observation on an ephemeral GitHub-hosted runner, not an operator enrollment or a production service test. The captured runner SID is not a host-enrolled Cormia operator identity. WTSActive does not prove that a human saw or approved the mandate. The harness does not verify a broker package signer/hash, real Host Authority Service SID/DACL, host-owned SID enrollment, user-session UI, consent receipt, replay/TTL/recovery, CNG signing, protected storage or production composition. `ProductionEligible=false` remains unchanged; no broker, service, DACL, user consent, receipt, key, pin, mandate or task session was created.
