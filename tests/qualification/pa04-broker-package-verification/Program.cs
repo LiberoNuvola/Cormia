@@ -12,6 +12,11 @@ internal static class Program
     {
         try
         {
+            if (args.Length == 3 && args[0] == "--create-test-certificates")
+            {
+                return CreateTestCertificates(args[1], args[2]);
+            }
+
             if (args.Length != 9)
             {
                 throw new ArgumentException(
@@ -92,6 +97,102 @@ internal static class Program
             return 1;
         }
     }
+
+    private static int CreateTestCertificates(string directory, string pfxPassword)
+    {
+        Directory.CreateDirectory(directory);
+
+        TestSigningCertificate approved = CreateCodeSigningCertificate(
+            "CN=Cormia PA04 Approved Qualification Publisher",
+            pfxPassword);
+        TestSigningCertificate unapproved = CreateCodeSigningCertificate(
+            "CN=Cormia PA04 Unapproved Qualification Publisher",
+            pfxPassword);
+
+        WriteTestCertificate(directory, "approved", approved);
+        WriteTestCertificate(directory, "unapproved", unapproved);
+
+        AddPublicCertificateToCurrentUserTrust(approved.RawCertificate);
+        AddPublicCertificateToCurrentUserTrust(unapproved.RawCertificate);
+
+        Console.WriteLine("Created and trusted two ephemeral test-only Code Signing certificates.");
+        Console.WriteLine("Approved signer SHA-256: " + approved.Sha256Fingerprint);
+        Console.WriteLine("Unapproved signer SHA-256: " + unapproved.Sha256Fingerprint);
+        return 0;
+    }
+
+    private static TestSigningCertificate CreateCodeSigningCertificate(
+        string subject,
+        string pfxPassword)
+    {
+        using RSA rsa = RSA.Create(2048);
+        var request = new CertificateRequest(
+            subject,
+            rsa,
+            HashAlgorithmName.SHA256,
+            RSASignaturePadding.Pkcs1);
+
+        request.CertificateExtensions.Add(
+            new X509BasicConstraintsExtension(false, false, 0, critical: true));
+        request.CertificateExtensions.Add(
+            new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature, critical: true));
+
+        var enhancedKeyUsages = new OidCollection();
+        enhancedKeyUsages.Add(new Oid("1.3.6.1.5.5.7.3.3"));
+        request.CertificateExtensions.Add(
+            new X509EnhancedKeyUsageExtension(enhancedKeyUsages, critical: true));
+
+        using X509Certificate2 certificate = request.CreateSelfSigned(
+            DateTimeOffset.UtcNow.AddMinutes(-5),
+            DateTimeOffset.UtcNow.AddDays(2));
+
+        byte[] rawCertificate = certificate.RawData;
+        byte[] pkcs12 = certificate.Export(X509ContentType.Pfx, pfxPassword);
+
+        return new TestSigningCertificate(
+            pkcs12,
+            rawCertificate,
+            Convert.ToHexString(SHA256.HashData(rawCertificate)),
+            certificate.Thumbprint);
+    }
+
+    private static void WriteTestCertificate(
+        string directory,
+        string name,
+        TestSigningCertificate certificate)
+    {
+        File.WriteAllBytes(Path.Combine(directory, name + ".pfx"), certificate.Pkcs12);
+        File.WriteAllText(
+            Path.Combine(directory, name + "-fingerprint.txt"),
+            certificate.Sha256Fingerprint);
+        File.WriteAllText(
+            Path.Combine(directory, name + "-thumbprint.txt"),
+            certificate.Thumbprint);
+    }
+
+    private static void AddPublicCertificateToCurrentUserTrust(byte[] rawCertificate)
+    {
+        using X509Certificate2 publicCertificate =
+            X509CertificateLoader.LoadCertificate(rawCertificate);
+
+        using (var rootStore = new X509Store(StoreName.Root, StoreLocation.CurrentUser))
+        {
+            rootStore.Open(OpenFlags.ReadWrite);
+            rootStore.Add(publicCertificate);
+        }
+
+        using (var publisherStore = new X509Store(StoreName.TrustedPublisher, StoreLocation.CurrentUser))
+        {
+            publisherStore.Open(OpenFlags.ReadWrite);
+            publisherStore.Add(publicCertificate);
+        }
+    }
+
+    private sealed record TestSigningCertificate(
+        byte[] Pkcs12,
+        byte[] RawCertificate,
+        string Sha256Fingerprint,
+        string Thumbprint);
 
     private static void ExpectFailure(Action action, string expectedCode)
     {

@@ -85,57 +85,24 @@ if (-not $signToolPath) {
     throw "Windows SDK SignTool x64 was not found in a versioned Windows Kits directory."
 }
 
-$approvedCertificate = $null
-$unapprovedCertificate = $null
-$approvedRoot = $null
-$unapprovedRoot = $null
-$approvedPublisher = $null
-$unapprovedPublisher = $null
+$root = Join-Path $env:RUNNER_TEMP "cormia-pa04-broker-package-trust"
+$approvedPfx = Join-Path $root "approved.pfx"
+$unapprovedPfx = Join-Path $root "unapproved.pfx"
+$approvedThumbprintPath = Join-Path $root "approved-thumbprint.txt"
+$unapprovedThumbprintPath = Join-Path $root "unapproved-thumbprint.txt"
+$approvedFingerprintPath = Join-Path $root "approved-fingerprint.txt"
+
 
 try {
-    $password = ConvertTo-SecureString "ephemeral-test-only" -AsPlainText -Force
-    $notAfter = (Get-Date).AddDays(2)
-
-    Write-Output "Creating ephemeral code-signing certificates."
-    $approvedCertificate = New-SelfSignedCertificate `
-        -Type CodeSigningCert `
-        -Subject "CN=Cormia PA04 Approved Qualification Publisher" `
-        -CertStoreLocation "Cert:\CurrentUser\My" `
-        -KeyAlgorithm RSA `
-        -KeyLength 2048 `
-        -KeyExportPolicy Exportable `
-        -HashAlgorithm SHA256 `
-        -NotAfter $notAfter
-
-    $unapprovedCertificate = New-SelfSignedCertificate `
-        -Type CodeSigningCert `
-        -Subject "CN=Cormia PA04 Unapproved Qualification Publisher" `
-        -CertStoreLocation "Cert:\CurrentUser\My" `
-        -KeyAlgorithm RSA `
-        -KeyLength 2048 `
-        -KeyExportPolicy Exportable `
-        -HashAlgorithm SHA256 `
-        -NotAfter $notAfter
-
-    $root = Join-Path $env:RUNNER_TEMP "cormia-pa04-broker-package-trust"
     New-Item -ItemType Directory -Path $root -Force | Out-Null
+    Write-Output "Creating ephemeral certificates in the qualification C# helper."
+    Invoke-BoundedProcess -FilePath "dotnet" -Arguments @(
+        "run", "--project", ".\BrokerPackageTrust.csproj",
+        "--configuration", "Release", "--no-build", "--",
+        "--create-test-certificates", $root, "ephemeral-test-only"
+    ) -Description "Create ephemeral Code Signing fixtures" -TimeoutSeconds 45
+    $fingerprint = (Get-Content -LiteralPath $approvedFingerprintPath -Raw).Trim()
 
-    $approvedPfx = Join-Path $root "approved.pfx"
-    $approvedCer = Join-Path $root "approved.cer"
-    $unapprovedPfx = Join-Path $root "unapproved.pfx"
-    $unapprovedCer = Join-Path $root "unapproved.cer"
-
-    Export-PfxCertificate -Cert $approvedCertificate -FilePath $approvedPfx -Password $password | Out-Null
-    Export-Certificate -Cert $approvedCertificate -FilePath $approvedCer | Out-Null
-    Export-PfxCertificate -Cert $unapprovedCertificate -FilePath $unapprovedPfx -Password $password | Out-Null
-    Export-Certificate -Cert $unapprovedCertificate -FilePath $unapprovedCer | Out-Null
-
-    $approvedRoot = Import-Certificate -FilePath $approvedCer -CertStoreLocation "Cert:\CurrentUser\Root"
-    $unapprovedRoot = Import-Certificate -FilePath $unapprovedCer -CertStoreLocation "Cert:\CurrentUser\Root"
-    $approvedPublisher = Import-Certificate -FilePath $approvedCer -CertStoreLocation "Cert:\CurrentUser\TrustedPublisher"
-    $unapprovedPublisher = Import-Certificate -FilePath $unapprovedCer -CertStoreLocation "Cert:\CurrentUser\TrustedPublisher"
-
-    $root = Join-Path $env:RUNNER_TEMP "cormia-pa04-broker-package-trust"
     $approvedDirectory = Join-Path $root "approved"
     $unapprovedDirectory = Join-Path $root "unapproved"
     $oldDirectory = Join-Path $root "old"
@@ -187,10 +154,6 @@ try {
     $tamperedBytes[1024] = $tamperedBytes[1024] -bxor 0x01
     [System.IO.File]::WriteAllBytes($tamperedExe, $tamperedBytes)
 
-    $fingerprint = [Convert]::ToHexString(
-        [System.Security.Cryptography.SHA256]::HashData($approvedCertificate.RawData)
-    )
-
     Write-Output "Running native WinVerifyTrust and Cormia publisher/product/version policy assertions."
     Invoke-BoundedProcess -FilePath "dotnet" -Arguments @(
         "run", "--project", ".\BrokerPackageTrust.csproj",
@@ -201,17 +164,12 @@ try {
     ) -Description "PA-04 native WinVerifyTrust conformance" -TimeoutSeconds 45
 }
 finally {
-    foreach ($certificate in @($approvedRoot, $unapprovedRoot, $approvedPublisher, $unapprovedPublisher)) {
-        if ($null -ne $certificate) {
-            Remove-Item -LiteralPath $certificate.PSPath -Force -ErrorAction SilentlyContinue
-        }
-    }
-
-    foreach ($certificate in @($approvedCertificate, $unapprovedCertificate)) {
-        if ($null -ne $certificate) {
-            foreach ($store in @("My", "Root", "TrustedPublisher")) {
-                Remove-Item -LiteralPath ("Cert:\CurrentUser\{0}\{1}" -f $store, $certificate.Thumbprint) `
-                    -Force -ErrorAction SilentlyContinue
+    foreach ($thumbprintFile in @($approvedThumbprintPath, $unapprovedThumbprintPath)) {
+        if (Test-Path -LiteralPath $thumbprintFile -PathType Leaf) {
+            $thumbprint = (Get-Content -LiteralPath $thumbprintFile -Raw).Trim()
+            foreach ($storeName in @("Root", "TrustedPublisher")) {
+                $storePath = "Cert:\CurrentUser\$storeName\$thumbprint"
+                Remove-Item -LiteralPath $storePath -Force -ErrorAction SilentlyContinue
             }
         }
     }
