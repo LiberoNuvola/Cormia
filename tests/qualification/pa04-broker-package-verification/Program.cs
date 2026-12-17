@@ -16,10 +16,10 @@ internal static class Program
     {
         try
         {
-            if (args.Length != 6)
+            if (args.Length != 7)
             {
                 throw new ArgumentException(
-                    "Expected approved, unsigned and tampered paths, signer SHA-256, product name and minimum version.");
+                    "Expected approved, unsigned and tampered paths, signer SHA-256, product name, minimum version and pipe-client script path.");
             }
 
             string approvedPath = args[0];
@@ -31,7 +31,11 @@ internal static class Program
             {
                 throw new ArgumentException("Minimum version is invalid.");
             }
-
+            string pipeClientScriptPath = Path.GetFullPath(args[6]);
+            if (!File.Exists(pipeClientScriptPath))
+            {
+                throw new FileNotFoundException("The pipe-client script fixture was not found.", pipeClientScriptPath);
+            }
 
             Console.WriteLine("CHECK: approved OS-signed artifact with exact signer/product/version");
             Console.Out.Flush();
@@ -91,10 +95,11 @@ internal static class Program
                 approvedPath,
                 pinnedSignerSha256,
                 expectedProduct,
-                minimumVersion);
+                minimumVersion,
+                pipeClientScriptPath);
             Console.WriteLine("Named Pipe process-image/file-handle binding: PASS");
             Console.WriteLine("PA-04 broker package-verification native qualification: 6 file assertions + 1 process-image binding test PASS");
-            Console.WriteLine("ProductionEligible=false; Windows PowerShell is only a signed OS process fixture; no Cormia broker or Host Authority wiring.");
+            Console.WriteLine("ProductionEligible=false; PowerShell 7 runner executable is only an OS-signed process fixture; no Cormia broker or Host Authority wiring.");
             Console.WriteLine("Scope: pipe-derived PID, retained process handle, process image path, stable open image handle and handle-bound WinVerifyTrust; no revocation/time/rotation qualification or production update policy.");
             return 0;
         }
@@ -144,7 +149,8 @@ internal static class Program
         string signedClientPath,
         string pinnedSignerSha256,
         string expectedProduct,
-        Version minimumVersion)
+        Version minimumVersion,
+        string pipeClientScriptPath)
     {
         if (!OperatingSystem.IsWindows())
         {
@@ -170,7 +176,11 @@ internal static class Program
             WorkingDirectory = Path.GetDirectoryName(normalizedClientPath)
                 ?? throw new InvalidOperationException("The signed fixture directory could not be resolved.")
         };
-        startInfo.ArgumentList.Add("--pipe-client");
+        startInfo.ArgumentList.Add("-NoLogo");
+        startInfo.ArgumentList.Add("-NoProfile");
+        startInfo.ArgumentList.Add("-NonInteractive");
+        startInfo.ArgumentList.Add("-File");
+        startInfo.ArgumentList.Add(pipeClientScriptPath);
         startInfo.ArgumentList.Add(pipeName);
 
         using Process child = Process.Start(startInfo)
@@ -183,8 +193,12 @@ internal static class Program
                 .GetAwaiter()
                 .GetResult();
 
-            int request = server.ReadByte();
-            if (request != 0x5A)
+            byte[] requestBuffer = new byte[1];
+            int requestCount = server.ReadAsync(requestBuffer, 0, requestBuffer.Length)
+                .WaitAsync(TimeSpan.FromSeconds(15))
+                .GetAwaiter()
+                .GetResult();
+            if (requestCount != 1 || requestBuffer[0] != 0x5A)
             {
                 throw new InvalidOperationException("The pipe client did not send the expected bounded test frame.");
             }

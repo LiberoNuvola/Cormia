@@ -62,103 +62,96 @@ if ($LASTEXITCODE -ne 0 -or $sdk -ne $expectedSdk) {
     throw "Expected .NET SDK $expectedSdk; resolved '$sdk'."
 }
 
-$programFilesX86 = [Environment]::GetFolderPath([Environment+SpecialFolder]::ProgramFilesX86)
-if ([string]::IsNullOrWhiteSpace($programFilesX86)) {
-    throw "Program Files (x86) root was not available."
+# Use the PowerShell 7 host already running this CI script. It must have an
+# embedded PE signature accepted by the native WinTrust handle-based verifier.
+$pipeClientPath = Join-Path $PSHOME "pwsh.exe"
+if (-not (Test-Path -LiteralPath $pipeClientPath -PathType Leaf)) {
+    throw "PowerShell 7 executable for the signed Named Pipe client was not found."
 }
-$signToolRoot = Join-Path $programFilesX86 "Windows Kits\10\bin"
-$signToolPath = $null
-$sdkVersionDirectories = Get-ChildItem -LiteralPath $signToolRoot -Directory -ErrorAction Stop |
-    Sort-Object Name -Descending
-foreach ($sdkDirectory in $sdkVersionDirectories) {
-    $candidate = Join-Path (Join-Path $sdkDirectory.FullName "x64") "signtool.exe"
-    if (Test-Path -LiteralPath $candidate -PathType Leaf) {
-        $signToolPath = $candidate
-        break
-    }
+$signature = Get-AuthenticodeSignature -FilePath $pipeClientPath
+if ($signature.Status -ne "Valid" -or $null -eq $signature.SignerCertificate) {
+    throw "PowerShell 7 process fixture is not Authenticode-valid on this runner."
 }
-if (-not $signToolPath) {
-    throw "Windows SDK SignTool x64 was not found in a versioned Windows Kits directory."
+$fingerprint = [Convert]::ToHexString(
+    [System.Security.Cryptography.SHA256]::HashData($signature.SignerCertificate.RawData)
+)
+$fileVersionInfo = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($pipeClientPath)
+$expectedProduct = $fileVersionInfo.ProductName
+$numericVersion = [regex]::Match($fileVersionInfo.FileVersion, '^\d+(?:\.\d+){1,3}')
+if (-not $numericVersion.Success -or [string]::IsNullOrWhiteSpace($expectedProduct)) {
+    throw "The PowerShell 7 fixture does not expose a numeric version and product identity."
 }
+$fileVersion = [Version]::Parse($numericVersion.Value)
 
 $root = Join-Path $env:RUNNER_TEMP "cormia-pa04-broker-package-trust"
 $unsignedDirectory = Join-Path $root "unsigned"
 $unsignedExe = Join-Path $root "unsigned.exe"
 $tamperedExe = Join-Path $root "tampered.exe"
-$approvedExe = Join-Path $unsignedDirectory "CormiaBrokerFixtureApproved.exe"
+$unsignedFixtureExe = Join-Path $unsignedDirectory "CormiaBrokerFixtureApproved.exe"
+$pipeClientScript = Join-Path $root "pipe-client.ps1"
 $verifierExe = (Resolve-Path ".\bin\Release\net10.0\Cormia.BrokerPackageTrust.Qualification.exe").Path
-$testCertificate = $null
-$testCertificateThumbprint = $null
 
 try {
     New-Item -ItemType Directory -Path $root -Force | Out-Null
 
-    Write-Output "Creating one ephemeral Code Signing certificate for this isolated Windows qualification run."
-    $testCertificate = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=Cormia PA-04 Ephemeral Broker Fixture" -CertStoreLocation "Cert:\CurrentUser\My" -KeyAlgorithm RSA -KeyLength 2048 -HashAlgorithm SHA256 -KeyExportPolicy Exportable -NotBefore (Get-Date).AddMinutes(-5) -NotAfter (Get-Date).AddDays(2)
-    $testCertificateThumbprint = $testCertificate.Thumbprint
-
-    $certificatePath = Join-Path $root "ephemeral-publisher.cer"
-    [System.IO.File]::WriteAllBytes($certificatePath, $testCertificate.RawData)
-    Import-Certificate -FilePath $certificatePath -CertStoreLocation "Cert:\CurrentUser\Root" | Out-Null
-    Import-Certificate -FilePath $certificatePath -CertStoreLocation "Cert:\CurrentUser\TrustedPublisher" | Out-Null
-    $fingerprint = [Convert]::ToHexString(
-        [System.Security.Cryptography.SHA256]::HashData($testCertificate.RawData)
-    )
-
+    Write-Output "Building an unsigned PE fixture for the negative file-verification case."
     Invoke-BoundedProcess -FilePath "dotnet" -Arguments @(
         "build", ".\BrokerFixture.Approved.csproj",
         "--configuration", "Release", "--output", $unsignedDirectory, "--nologo"
-    ) -Description "Build ephemeral signed C# Named Pipe client fixture" -TimeoutSeconds 90
+    ) -Description "Build unsigned PE fixture" -TimeoutSeconds 90
 
-    if (-not (Test-Path -LiteralPath $approvedExe -PathType Leaf)) {
-        throw "The signed process fixture executable was not produced."
+    if (-not (Test-Path -LiteralPath $unsignedFixtureExe -PathType Leaf)) {
+        throw "The unsigned C# PE fixture was not produced."
     }
+    Copy-Item -LiteralPath $unsignedFixtureExe -Destination $unsignedExe
 
-    Copy-Item -LiteralPath $approvedExe -Destination $unsignedExe
-    Write-Output "Signing the C# Named Pipe process fixture with the ephemeral Code Signing certificate."
-    Invoke-BoundedProcess -FilePath $signToolPath -Arguments @(
-        "sign", "/fd", "SHA256", "/s", "My", "/sha1", $testCertificateThumbprint, $approvedExe
-    ) -Description "Sign ephemeral C# pipe-client PE fixture" -TimeoutSeconds 30
-
-    $signature = Get-AuthenticodeSignature -FilePath $approvedExe
-    if ($signature.Status -ne "Valid" -or $null -eq $signature.SignerCertificate) {
-        throw "The ephemeral C# pipe-client fixture did not verify as Authenticode-valid."
-    }
-    if ($signature.SignerCertificate.Thumbprint -ne $testCertificateThumbprint) {
-        throw "The C# pipe-client fixture was signed by an unexpected certificate."
-    }
-
-    Copy-Item -LiteralPath $approvedExe -Destination $tamperedExe
+    Copy-Item -LiteralPath $pipeClientPath -Destination $tamperedExe
     [byte[]]$tamperedBytes = [System.IO.File]::ReadAllBytes($tamperedExe)
     if ($tamperedBytes.Length -lt 2048) {
-        throw "Signed pipe-client fixture unexpectedly small."
+        throw "Signed PowerShell 7 fixture unexpectedly small."
     }
     $tamperedBytes[1024] = $tamperedBytes[1024] -bxor 0x01
     [System.IO.File]::WriteAllBytes($tamperedExe, $tamperedBytes)
 
-    $fileVersionInfo = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($approvedExe)
-    $expectedProduct = $fileVersionInfo.ProductName
-    $numericVersion = [regex]::Match($fileVersionInfo.FileVersion, '^\d+(?:\.\d+){1,3}')
-    if (-not $numericVersion.Success -or [string]::IsNullOrWhiteSpace($expectedProduct)) {
-        throw "The signed C# process fixture does not expose product/version metadata."
+    $clientScript = @'
+param([Parameter(Mandatory=$true)][string]$PipeName)
+$ErrorActionPreference = "Stop"
+$client = [System.IO.Pipes.NamedPipeClientStream]::new(
+    ".",
+    $PipeName,
+    [System.IO.Pipes.PipeDirection]::InOut
+)
+try {
+    $client.Connect(15000)
+    $client.WriteByte([byte]0x5A)
+    $client.Flush()
+    $acknowledgement = $client.ReadByte()
+    if ($acknowledgement -ne 0xA5) {
+        throw "Named Pipe server did not send the expected ACK."
     }
-    $fileVersion = [Version]::Parse($numericVersion.Value)
+}
+finally {
+    $client.Dispose()
+}
+exit 0
+'@
+    [System.IO.File]::WriteAllText(
+        $pipeClientScript,
+        $clientScript,
+        [System.Text.UTF8Encoding]::new($false)
+    )
 
-    Write-Output ("Ephemeral fixture product: " + $expectedProduct + "; version: " + $fileVersion)
-    Write-Output ("Ephemeral signer SHA-256: " + $fingerprint)
-    Write-Output "Running file-based Authenticode and policy assertions, followed by live Named Pipe process-image binding."
+    Write-Output ("Embedded-signature process fixture: " + $pipeClientPath)
+    Write-Output ("Process fixture product: " + $expectedProduct + "; version: " + $fileVersion)
+    Write-Output ("Process fixture signer SHA-256: " + $fingerprint)
+    Write-Output "Running file-based Authenticode assertions and live Named Pipe process-image binding."
 
     Invoke-BoundedProcess -FilePath $verifierExe -Arguments @(
-        $approvedExe, $unsignedExe, $tamperedExe,
-        $fingerprint, $expectedProduct, $fileVersion.ToString()
+        $pipeClientPath, $unsignedExe, $tamperedExe,
+        $fingerprint, $expectedProduct, $fileVersion.ToString(),
+        $pipeClientScript
     ) -Description "PA-04 native WinVerifyTrust and pipe-process image binding conformance" -TimeoutSeconds 60
 }
 finally {
-    if (-not [string]::IsNullOrWhiteSpace($testCertificateThumbprint)) {
-        foreach ($storeName in @("My", "Root", "TrustedPublisher")) {
-            $storePath = "Cert:\CurrentUser\$storeName\$testCertificateThumbprint"
-            Remove-Item -LiteralPath $storePath -Force -ErrorAction SilentlyContinue
-        }
-    }
     Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
 }
