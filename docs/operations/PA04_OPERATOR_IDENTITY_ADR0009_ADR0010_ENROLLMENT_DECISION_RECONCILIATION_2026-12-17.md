@@ -247,3 +247,14 @@ A focused inspection of `tools/local-windows/Install-Cormia.ps1`, `Update-Cormia
 Do not turn this existing manager into the consent broker. See the separate [PA-04 Broker Package Trust and Windows Installer Reality Review](PA04_BROKER_PACKAGE_TRUST_AND_WINDOWS_INSTALLER_REALITY_REVIEW_2026-12-17.md) for the Microsoft signing/verification boundary, package alternatives, first-operator bootstrap layering and conformance matrix.
 
 The existing installation hold and host-inventory dependency remain in force. No installer was run or changed. No broker format or signer was selected.
+
+
+## 11. Broker package verification — Windows candidate evidence (17 December 2026)
+
+The branch now contains an isolated native PE verification harness at `tests/qualification/pa04-broker-package-verification/`. [GitHub Actions run #49983849199](https://github.com/LiberoNuvola/Cormia/actions/runs/49983849199) completed **SUCCESS**: .NET 10.0.405; both builds 0 warning/0 error; 6 assertions PASS covering OS-trusted PE, SHA-256 signer pin, unsigned/tampered file rejection, version-floor comparison and product-identity comparison.
+
+This is file-level evidence only. The fixture uses Microsoft's Windows SDK `signtool.exe`, not a Cormia broker. The expected signer/product/version are fixture-derived; no independently protected Cormia signer policy exists. The WinTrust call is path-based (`hFile=null`), revocation checks are disabled in this fixture, and no retained Named Pipe process handle is passed to the verifier. There is no package identity, updater, install-root DACL, revocation, timestamp, signer rotation or production broker qualification.
+
+The detailed limitations and updated MSIX/sparse/unpackaged comparison are in [PA-04 Broker Package Trust and Windows Installer Reality Review](PA04_BROKER_PACKAGE_TRUST_AND_WINDOWS_INSTALLER_REALITY_REVIEW_2026-12-17.md). No package format or signer has been selected. The next test gate is process-handle-to-image/package binding and stable-handle verification, not installer creation.
+
+**State remains:** broker package trust is a candidate verifier only; operator enrollment registry, setup writer, real broker/UI and Host Authority service remain unimplemented/unqualified; PA-04 v0.2 NOT ADOPTED; active v0.1 unchanged; no service, DACL, key, pin, enrollment, mandate or consent receipt activated.

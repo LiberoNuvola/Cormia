@@ -152,3 +152,12 @@ The existing `tools/local-windows` package is a development checkout manager onl
 The [PA-04 Broker Package Trust and Windows Installer Reality Review](PA04_BROKER_PACKAGE_TRUST_AND_WINDOWS_INSTALLER_REALITY_REVIEW_2026-12-17.md) records Windows MSIX/Authenticode verification requirements, exact publisher/package allowlisting, artifact/version policy, updater signing, process/file binding and the distinct first-operator/bootstrap steps. It deliberately selects no package format, signer or update channel.
 
 **Next safe gate:** define the actual broker artifact/runtime and independent package trust path; preserve the current development manager and host-inventory installation hold. Operator enrollment and consent remain separate Host Authority roles, and no writer/service/DACL/provider is activated.
+
+
+## 10. Broker artifact verifier — first Windows file-level evidence (17 December 2026)
+
+The isolated candidate `tests/qualification/pa04-broker-package-verification/` passed [Windows Actions run #49983849199](https://github.com/LiberoNuvola/Cormia/actions/runs/49983849199): .NET 10.0.405, zero-warning/zero-error builds and six native assertions for Windows OS signature, certificate SHA-256 pin comparison, unsigned/tampered rejection, minimum-version floor and product-name binding.
+
+**Scope limit:** the verified artifact is the Windows SDK `signtool.exe` fixture, not a Cormia broker. Expected signer/product/version come from the same fixture rather than a protected Cormia policy. The test calls WinTrust by path with no file handle, disables revocation checks and is not connected to the Named Pipe process handle. It does not qualify package identity, updater/release manifest, DACL, trusted time, signer rotation or actual broker execution.
+
+The detailed source-grounded review is [PA04_BROKER_PACKAGE_TRUST_AND_WINDOWS_INSTALLER_REALITY_REVIEW_2026-12-17.md](PA04_BROKER_PACKAGE_TRUST_AND_WINDOWS_INSTALLER_REALITY_REVIEW_2026-12-17.md). The current package/signing decision remains OPEN. The next gate is binding image/package identity and stable-file verification to the retained process handle from the operator pipe boundary; do not create an installer or promote the provider yet.

@@ -166,3 +166,60 @@ No local install, broker, service, key, pin, enrollment, consent receipt, mandat
 - [Use SignTool to sign a file](https://learn.microsoft.com/en-us/windows/win32/seccrypto/using-signtool-to-sign-a-file) — signing all executable artifacts, protected signing keys, time-stamping and release verification.
 
 The technical references establish Windows capabilities and requirements. They do not select a Cormia publisher, broker framework, installer, signing service, certificate or production trust policy.
+
+
+## 11. Windows PE Authenticode verifier — first native fixture PASS (17 December 2026)
+
+The isolated harness under `tests/qualification/pa04-broker-package-verification/` completed [GitHub Actions run #49983849199](https://github.com/LiberoNuvola/Cormia/actions/runs/49983849199) with **SUCCESS** on `windows-latest`.
+
+- Pinned .NET SDK: **10.0.405**.
+- Native harness build: **0 warnings / 0 errors**.
+- Qualification script build: **0 warnings / 0 errors**.
+- **6 assertions PASS:** OS-trusted signed PE accepted when signer SHA-256 pin, product name and minimum version match; mismatched signer pin rejected; unsigned PE rejected; modified-after-signing PE rejected; a higher configured version floor rejects the same artifact; wrong product identity rejected.
+- The fixture uses the Windows SDK's OS-signed `signtool.exe` as the positive PE artifact, builds an unsigned Cormia fixture and creates a byte-modified copy for the tamper case. The expected signer fingerprint, product name and version are read from the Windows SDK fixture by the test script.
+
+This result qualifies a **file-path Authenticode + in-memory signer/product/version comparison** on a hosted Windows runner. It is not a real Cormia broker package, installed artifact, Host Authority service or process-to-pipe identity proof. The test parameters are fixture-derived, not loaded from an independently protected Cormia publisher policy. The negative signer case changes the expected pin for the same signed file; it does not yet include a second, separately OS-trusted but Cormia-unapproved publisher artifact.
+
+### Explicit limitations discovered in the inspected implementation
+
+1. `WinVerifyTrust` is called with a path-based `WINTRUST_FILE_INFO`; `hFile` is currently null. The harness opens the image for reading with `FileShare.Read` and extracts the signer certificate from that open stream, but the WinTrust operation is not yet bound to that same file handle. Reparse rejection before open and share-mode locking do not, by themselves, close every parent-path substitution or verify/open race.
+2. The helper is not passed the retained process handle from the Named Pipe peer-capture harness. It does not prove that the image it checked belongs to the exact process which opened the consent pipe.
+3. The current WinTrust data sets `RevocationChecksNone` and cache-only URL retrieval. This harness does **not** qualify certificate revocation checking, online freshness, timestamp/expiry policy or signer rollover.
+4. Signer certificate extraction reads the first supported PKCS#7 signer certificate in the PE certificate table. Multi-signature/dual-signature selection and proof that the extracted signer is exactly the signer selected by the trust provider require dedicated cases.
+5. The version-floor negative is a policy-comparator test (the configured floor is raised above the fixture version), not an old signed Cormia release or a durable host high-water test. The product/version values and signer pin are fixture-derived, not independently persisted Host Authority policy.
+6. No updater, signed release manifest, dependency/helper closure, install-root ACL, DACL, package-integrity policy, real broker UI, consent endpoint or production signer is covered.
+
+**Interpretation:** this is a useful first native conformance slice, not broker trust qualification. Keep `ProductionEligible=false`; do not bind this helper to the Host Authority consent decision until process/image identity, stable-handle verification, revocation/time/rotation and the approved release policy are independently qualified.
+
+## 12. MSIX, sparse identity and unpackaged Win32 — refined Windows comparison
+
+Microsoft exposes package identity for the exact process through a process handle: `GetPackageFamilyName(hProcess, ...)` and `GetPackageFullName(hProcess, ...)` accept a handle with `PROCESS_QUERY_INFORMATION` or `PROCESS_QUERY_LIMITED_INFORMATION`. The Package Family Name is derived from package name + publisher ID; Package Full Name additionally identifies version, architecture and resource ID. These APIs fit the existing peer-capture design because it already retains a process handle with query-limited-information access. They do not themselves prove the package signature/publisher is approved by Cormia; Host Authority still needs its host-owned package policy and Windows package-trust result.
+
+A **full MSIX** desktop package is the strongest package-managed candidate in this comparison: it has a signed package identity and can request runtime content-integrity enforcement through `uap10:PackageIntegrity` with its `uap10:Content` child on supported Windows versions. Host Authority can compare the process-derived package identity/version against an explicit allowlist. It must still verify the approved signing publisher/certificate policy and prevent downgrade through the update policy.
+
+A **sparse package / package identity with external location** can give an existing Win32 application a package identity without putting its executable payload inside the MSIX package. This is potentially useful for a native broker but is not equivalent to full-package integrity: the external executable, helper DLLs and updater remain outside the package payload and still require Authenticode verification, protected installation-root enforcement and process/file binding. Package identity alone is not a code-integrity proof.
+
+An **unpackaged Win32** broker can continue from the current native verifier, but before production use the Host Authority must derive the image from the retained pipe-derived process handle, open the exact image without following reparse substitution, capture and compare stable file identity, and call WinTrust using the same open-file handle where supported. It must then compare the verified signer/key, artifact role, product identity and version with independent host-owned policy. The updater, helpers, DLLs and scripts capable of changing executable code must also be signed and bound into an authenticated release set.
+
+### Install/trust constraint relevant to a per-user Windows application
+
+Microsoft's current MSIX troubleshooting guidance says the **App Installer** path checks the Local Computer `Trusted People` store for self-signed package certificates (not the Current User store); importing there requires administrator rights. A CA-trusted production certificate avoids that manual machine-store import. Separately, Microsoft's sparse/external-location guide documents a development flow that imports a self-signed certificate into `CurrentUser\\TrustedPeople` for `Add-AppxPackage`, while a machine-wide install uses `LocalMachine\\TrustedPeople` and elevation. These are distinct install flows and must not be conflated.
+
+The App Installer update model expects package identity and publisher to remain consistent across releases. Its `ForceUpdateFromAnyVersion` setting explicitly permits downgrades; it must not be enabled for an authority-bearing broker unless a separately reviewed recovery procedure requires it.
+
+### Candidate disposition (not an owner decision)
+
+- **Preferred package capability to evaluate first:** full MSIX, if a production-trusted publisher/signing path and update distribution model are viable. Its process package identity and optional package-integrity enforcement reduce the amount of custom executable-chain enforcement Cormia must own.
+- **Fallback candidate:** unpackaged Win32, if the real broker and Host Authority can guarantee a protected installation root and process-handle-to-open-image-handle verification with independent signer/version policy.
+- **Sparse identity:** optional identity bridge only; not a substitute for protecting the external executable and update chain.
+- **Current Cormia Manager:** remains a development checkout manager, not a broker; installation remains on hold pending the target-host inventory review.
+
+No package format, installer, updater, publisher, certificate, signing service or production trust policy is selected here. The next code gate is to bind the verified image/package evidence to the exact retained Named Pipe process handle, not to create an installer.
+
+### Additional Microsoft references
+
+- [GetPackageFamilyName](https://learn.microsoft.com/en-us/windows/win32/api/appmodel/nf-appmodel-getpackagefamilyname) and [GetPackageFullName](https://learn.microsoft.com/en-us/windows/win32/api/appmodel/nf-appmodel-getpackagefullname) — retrieve package identity for a specified process handle.
+- [Package identity overview](https://learn.microsoft.com/en-us/windows/apps/desktop/modernize/package-identity-overview) — Package Family Name and Package Full Name fields.
+- [uap10:PackageIntegrity](https://learn.microsoft.com/en-us/uwp/schemas/appxpackage/uapmanifestschema/element-uap10-packageintegrity) — runtime package-content integrity enforcement.
+- [MSIX troubleshooting guide](https://learn.microsoft.com/en-us/windows/msix/msix-troubleshooting-guide) — App Installer certificate trust-store requirements and install behavior.
+- [Package identity with external location](https://learn.microsoft.com/en-us/windows/apps/desktop/modernize/grant-identity-to-nonpackaged-apps) — sparse identity and per-user versus machine certificate trust.
