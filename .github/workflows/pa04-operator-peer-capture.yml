@@ -28,14 +28,18 @@ jobs:
           dotnet-version: 10.0.405
       - name: Verify pinned SDK
         shell: pwsh
+        working-directory: tests/qualification/pa04-operator-peer-capture
         run: |
-          dotnet --version
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $sdk = (dotnet --version).Trim()
+          Write-Output "Resolved .NET SDK: $sdk"
+          if ($LASTEXITCODE -ne 0 -or $sdk -ne "10.0.405") {
+            throw "Expected pinned .NET SDK 10.0.405."
+          }
       - name: Build candidate helper
         shell: pwsh
-        run: |
-          dotnet build tests/qualification/pa04-operator-peer-capture/OperatorPeerCapture.csproj --configuration Release
+        working-directory: tests/qualification/pa04-operator-peer-capture
+        run: dotnet build OperatorPeerCapture.csproj --configuration Release
       - name: Run pure policy and live Named Pipe conformance
         shell: pwsh
-        run: |
-          dotnet run --project tests/qualification/pa04-operator-peer-capture/OperatorPeerCapture.csproj --configuration Release --no-build
+        working-directory: tests/qualification/pa04-operator-peer-capture
+        run: dotnet run --project OperatorPeerCapture.csproj --configuration Release --no-build

@@ -176,3 +176,16 @@ The next safe code slice, after owner review of this transport boundary, is a st
 - [GetNamedPipeClientSessionId](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-getnamedpipeclientsessionid) — retrieves the client Session ID from the actual pipe handle.
 - [TOKEN_INFORMATION_CLASS](https://learn.microsoft.com/en-us/windows/desktop/api/winnt/ne-winnt-token_information_class) and [TOKEN_STATISTICS](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-token_statistics) — token session information and the AuthenticationId logon-session LUID.
 - [WTSQuerySessionInformation](https://learn.microsoft.com/en-us/windows/win32/api/wtsapi32/nf-wtsapi32-wtsquerysessioninformationw) and [WTS_CONNECTSTATE_CLASS](https://learn.microsoft.com/en-us/windows/win32/api/wtsapi32/ne-wtsapi32-wts_connectstate_class) — query a session's connection state; WTSActive means signed in and actively connected, while WTSDisconnected includes a disconnected/lock-screen case.
+
+
+## 13. Peer-capture prototype — first Windows conformance attempt (17 December 2026)
+
+A non-production helper is being developed under `tests/qualification/pa04-operator-peer-capture/`. It captures the actual Named Pipe client PID/session, impersonated TokenUser/TokenSessionId/AuthenticationId, process primary-token identity, process creation FILETIME, process image path and WTS connection state; it retains a process handle to observe exit. It performs no broker enrollment, no UI, no consent decision and no receipt issuance.
+
+The first Windows Actions run [#1](https://github.com/LiberoNuvola/Cormia/actions/runs/49974518806) compiled successfully with zero warnings/errors and passed six synthetic fail-closed policy assertions. The live pipe test then failed at `OpenProcess` with Win32 error 1346 (`ERROR_BAD_IMPERSONATION_LEVEL`). The cause was the order: the helper attempted to open a new process handle while impersonating a client that supplied only `SecurityIdentification`.
+
+The production security boundary was **not** relaxed by requesting a stronger impersonation level. The candidate now opens a query-only/synchronize process handle first, using only the kernel-derived PID from the server pipe handle and the Host Authority service token; it then impersonates the client solely to capture the thread token, calls `RevertToSelf` successfully, and only then queries the already-open process's primary token. If the service cannot open the process handle, the operation remains fail-closed. No SID, PID, session, logon LUID or process identity is accepted from request data.
+
+The workflow now enters the project directory so its `global.json` is honored and explicitly asserts .NET SDK **10.0.405**; the earlier run resolved SDK 11.0.100 because `dotnet --version` was invoked from repository root even though 10.0.405 had been installed.
+
+This correction is awaiting a new Windows run. The first run is a recorded failure, not a pass. The helper remains a test-only conformance harness with `ProductionEligible=false`; it is not connected to the Host Authority service or Runtime pipe.

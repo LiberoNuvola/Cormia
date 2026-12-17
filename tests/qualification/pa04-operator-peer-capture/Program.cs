@@ -395,16 +395,55 @@ internal static class WindowsOperatorPeerCapture
             throw NativeMethods.Failure("PIPE_CLIENT_SESSION_UNAVAILABLE");
         }
 
-        if (!NativeMethods.ImpersonateNamedPipeClient(serverPipeHandle))
-        {
-            // Never continue under the privileged Host Authority process token.
-            throw NativeMethods.Failure("PIPE_CLIENT_IMPERSONATION_FAILED");
-        }
+        // Open the process using the Host Authority service token before
+        // impersonating a client that may provide only SecurityIdentification.
+        // The PID is read from the kernel pipe handle, never from request data.
+        SafeProcessHandle? processHandle = NativeMethods.OpenProcess(
+            ProcessQueryLimitedInformation | Synchronize,
+            inheritHandle: false,
+            processId: pipeClientPid);
 
-        bool impersonating = true;
-        SafeProcessHandle? processHandle = null;
+        bool impersonating = false;
         try
         {
+            if (processHandle.IsInvalid)
+            {
+                throw NativeMethods.Failure("PIPE_CLIENT_PROCESS_OPEN_FAILED");
+            }
+
+            uint handlePid = NativeMethods.GetProcessId(processHandle);
+            if (handlePid == 0 || handlePid != pipeClientPid)
+            {
+                throw new OperatorPeerCaptureException("PIPE_PROCESS_IDENTITY_MISMATCH");
+            }
+
+            if (!NativeMethods.GetProcessTimes(
+                    processHandle,
+                    out FileTimeNative creationTime,
+                    out _,
+                    out _,
+                    out _))
+            {
+                throw NativeMethods.Failure("PIPE_CLIENT_CREATION_TIME_UNAVAILABLE");
+            }
+
+            ulong creationFileTime =
+                ((ulong)creationTime.HighDateTime << 32) | creationTime.LowDateTime;
+
+            if (!NativeMethods.ImpersonateNamedPipeClient(serverPipeHandle))
+            {
+                // Never continue under the privileged Host Authority process token.
+                throw NativeMethods.Failure("PIPE_CLIENT_IMPERSONATION_FAILED");
+            }
+
+            impersonating = true;
+
+            string impersonatedSid;
+            uint tokenSessionId;
+            int tokenType;
+            int impersonationLevel;
+            TokenStatisticsNative impersonatedStatistics;
+
             if (!NativeMethods.OpenThreadToken(
                     NativeMethods.GetCurrentThread(),
                     TokenQuery,
@@ -416,11 +455,11 @@ internal static class WindowsOperatorPeerCapture
 
             using (threadToken)
             {
-                string impersonatedSid = ReadTokenSid(threadToken);
-                uint tokenSessionId = ReadTokenUInt32(threadToken, TokenSessionId);
-                int tokenType = ReadTokenInt32(threadToken, TokenType);
-                int impersonationLevel = ReadTokenInt32(threadToken, TokenImpersonationLevel);
-                TokenStatisticsNative impersonatedStatistics =
+                impersonatedSid = ReadTokenSid(threadToken);
+                tokenSessionId = ReadTokenUInt32(threadToken, TokenSessionId);
+                tokenType = ReadTokenInt32(threadToken, TokenType);
+                impersonationLevel = ReadTokenInt32(threadToken, TokenImpersonationLevel);
+                impersonatedStatistics =
                     ReadTokenStruct<TokenStatisticsNative>(threadToken, TokenStatistics);
 
                 if (tokenType != NativeMethods.TokenImpersonation)
@@ -438,106 +477,87 @@ internal static class WindowsOperatorPeerCapture
                 {
                     throw new OperatorPeerCaptureException("PIPE_TOKEN_SESSION_MISMATCH");
                 }
-
-                processHandle = NativeMethods.OpenProcess(
-                    ProcessQueryLimitedInformation | Synchronize,
-                    inheritHandle: false,
-                    processId: pipeClientPid);
-
-                if (processHandle.IsInvalid)
-                {
-                    throw NativeMethods.Failure("PIPE_CLIENT_PROCESS_OPEN_FAILED");
-                }
-
-                uint handlePid = NativeMethods.GetProcessId(processHandle);
-                if (handlePid == 0 || handlePid != pipeClientPid)
-                {
-                    throw new OperatorPeerCaptureException("PIPE_PROCESS_IDENTITY_MISMATCH");
-                }
-
-                if (!NativeMethods.GetProcessTimes(
-                        processHandle,
-                        out FileTimeNative creationTime,
-                        out _,
-                        out _,
-                        out _))
-                {
-                    throw NativeMethods.Failure("PIPE_CLIENT_CREATION_TIME_UNAVAILABLE");
-                }
-
-                ulong creationFileTime =
-                    ((ulong)creationTime.HighDateTime << 32) | creationTime.LowDateTime;
-
-                if (!NativeMethods.OpenProcessToken(
-                        processHandle,
-                        TokenQuery,
-                        out SafeTokenHandle processToken))
-                {
-                    throw NativeMethods.Failure("PIPE_CLIENT_PRIMARY_TOKEN_UNAVAILABLE");
-                }
-
-                using (processToken)
-                {
-                    string processSid = ReadTokenSid(processToken);
-                    uint processSessionId = ReadTokenUInt32(processToken, TokenSessionId);
-                    TokenStatisticsNative processStatistics =
-                        ReadTokenStruct<TokenStatisticsNative>(processToken, TokenStatistics);
-                    int processTokenType = ReadTokenInt32(processToken, TokenType);
-
-                    if (processTokenType != NativeMethods.TokenPrimary)
-                    {
-                        throw new OperatorPeerCaptureException("PIPE_CLIENT_PRIMARY_TOKEN_INVALID");
-                    }
-
-                    if (!string.Equals(impersonatedSid, processSid, StringComparison.OrdinalIgnoreCase))
-                    {
-                        throw new OperatorPeerCaptureException("PIPE_PROCESS_USER_SID_MISMATCH");
-                    }
-
-                    if (processSessionId != pipeSessionId)
-                    {
-                        throw new OperatorPeerCaptureException("PIPE_PROCESS_SESSION_MISMATCH");
-                    }
-
-                    if (!SameLuid(
-                            impersonatedStatistics.AuthenticationId,
-                            processStatistics.AuthenticationId))
-                    {
-                        throw new OperatorPeerCaptureException("PIPE_LOGON_SESSION_MISMATCH");
-                    }
-                }
-
-                string processImagePath = ReadProcessImagePath(processHandle);
-                int wtsState = ReadWtsConnectionState(pipeSessionId);
-
-                if (!NativeMethods.GetNamedPipeClientProcessId(serverPipeHandle, out uint pidAfterCapture) ||
-                    pidAfterCapture != pipeClientPid)
-                {
-                    throw new OperatorPeerCaptureException("PIPE_CLIENT_PID_CHANGED");
-                }
-
-                if (NativeMethods.WaitForSingleObject(processHandle, 0) != NativeMethods.WaitTimeout)
-                {
-                    throw new OperatorPeerCaptureException("PIPE_CLIENT_PROCESS_EXITED_DURING_CAPTURE");
-                }
-
-                var snapshot = new OperatorPeerSnapshot(
-                    ClientProcessId: pipeClientPid,
-                    ProcessCreationFileTime: creationFileTime,
-                    UserSid: impersonatedSid,
-                    PipeSessionId: pipeSessionId,
-                    TokenSessionId: tokenSessionId,
-                    AuthenticationIdLowPart: impersonatedStatistics.AuthenticationId.LowPart,
-                    AuthenticationIdHighPart: impersonatedStatistics.AuthenticationId.HighPart,
-                    TokenType: tokenType,
-                    ImpersonationLevel: impersonationLevel,
-                    WtsConnectionState: wtsState,
-                    ProcessImagePath: processImagePath);
-
-                SafeProcessHandle retainedProcessHandle = processHandle!;
-                processHandle = null;
-                return new OperatorPeerLease(snapshot, retainedProcessHandle);
             }
+
+            // The thread token is captured. Revert before querying the process
+            // primary token so no process-object access occurs under an
+            // Identification-level client token.
+            if (!NativeMethods.RevertToSelf())
+            {
+                Environment.FailFast("Host Authority could not revert Named Pipe client impersonation.");
+            }
+
+            impersonating = false;
+
+            if (!NativeMethods.OpenProcessToken(
+                    processHandle,
+                    TokenQuery,
+                    out SafeTokenHandle processToken))
+            {
+                throw NativeMethods.Failure("PIPE_CLIENT_PRIMARY_TOKEN_UNAVAILABLE");
+            }
+
+            using (processToken)
+            {
+                string processSid = ReadTokenSid(processToken);
+                uint processSessionId = ReadTokenUInt32(processToken, TokenSessionId);
+                TokenStatisticsNative processStatistics =
+                    ReadTokenStruct<TokenStatisticsNative>(processToken, TokenStatistics);
+                int processTokenType = ReadTokenInt32(processToken, TokenType);
+
+                if (processTokenType != NativeMethods.TokenPrimary)
+                {
+                    throw new OperatorPeerCaptureException("PIPE_CLIENT_PRIMARY_TOKEN_INVALID");
+                }
+
+                if (!string.Equals(impersonatedSid, processSid, StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new OperatorPeerCaptureException("PIPE_PROCESS_USER_SID_MISMATCH");
+                }
+
+                if (processSessionId != pipeSessionId)
+                {
+                    throw new OperatorPeerCaptureException("PIPE_PROCESS_SESSION_MISMATCH");
+                }
+
+                if (!SameLuid(
+                        impersonatedStatistics.AuthenticationId,
+                        processStatistics.AuthenticationId))
+                {
+                    throw new OperatorPeerCaptureException("PIPE_LOGON_SESSION_MISMATCH");
+                }
+            }
+
+            string processImagePath = ReadProcessImagePath(processHandle);
+            int wtsState = ReadWtsConnectionState(pipeSessionId);
+
+            if (!NativeMethods.GetNamedPipeClientProcessId(serverPipeHandle, out uint pidAfterCapture) ||
+                pidAfterCapture != pipeClientPid)
+            {
+                throw new OperatorPeerCaptureException("PIPE_CLIENT_PID_CHANGED");
+            }
+
+            if (NativeMethods.WaitForSingleObject(processHandle, 0) != NativeMethods.WaitTimeout)
+            {
+                throw new OperatorPeerCaptureException("PIPE_CLIENT_PROCESS_EXITED_DURING_CAPTURE");
+            }
+
+            var snapshot = new OperatorPeerSnapshot(
+                ClientProcessId: pipeClientPid,
+                ProcessCreationFileTime: creationFileTime,
+                UserSid: impersonatedSid,
+                PipeSessionId: pipeSessionId,
+                TokenSessionId: tokenSessionId,
+                AuthenticationIdLowPart: impersonatedStatistics.AuthenticationId.LowPart,
+                AuthenticationIdHighPart: impersonatedStatistics.AuthenticationId.HighPart,
+                TokenType: tokenType,
+                ImpersonationLevel: impersonationLevel,
+                WtsConnectionState: wtsState,
+                ProcessImagePath: processImagePath);
+
+            SafeProcessHandle retainedProcessHandle = processHandle;
+            processHandle = null;
+            return new OperatorPeerLease(snapshot, retainedProcessHandle);
         }
         finally
         {
@@ -549,8 +569,6 @@ internal static class WindowsOperatorPeerCapture
                 // reverted would risk leaking the client token into later work.
                 Environment.FailFast("Host Authority could not revert Named Pipe client impersonation.");
             }
-
-            impersonating = false;
         }
     }
 
