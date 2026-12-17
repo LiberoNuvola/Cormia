@@ -87,216 +87,54 @@ function Invoke-CurrentUserCryptoApiStoreOperation {
         [ValidateRange(5, 60)][int]$TimeoutSeconds = 15
     )
 
-    $nativeScript = @'
-$ErrorActionPreference = "Stop"
-Add-Type -TypeDefinition @"
-using System;
-using System.Runtime.InteropServices;
-
-public static class CormiaCertStoreNative {
-    [StructLayout(LayoutKind.Sequential)]
-    private struct CryptHashBlob {
-        public uint cbData;
-        public IntPtr pbData;
+    $certutilPath = Join-Path $env:SystemRoot "System32\certutil.exe"
+    if (-not (Test-Path -LiteralPath $certutilPath -PathType Leaf)) {
+        throw "Windows certutil.exe was not found."
     }
 
-    [DllImport("crypt32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    private static extern IntPtr CertOpenStore(
-        IntPtr provider, uint encoding, IntPtr providerHandle, uint flags, string storeName);
-
-    [DllImport("crypt32.dll", SetLastError = true)]
-    private static extern bool CertAddEncodedCertificateToStore(
-        IntPtr store, uint encoding, byte[] encoded, uint length, uint disposition, out IntPtr context);
-
-    [DllImport("crypt32.dll", SetLastError = true)]
-    private static extern IntPtr CertFindCertificateInStore(
-        IntPtr store, uint encoding, uint findFlags, uint findType,
-        ref CryptHashBlob findParameter, IntPtr previousContext);
-
-    [DllImport("crypt32.dll", SetLastError = true)]
-    public static extern bool CertFreeCertificateContext(IntPtr context);
-
-    [DllImport("crypt32.dll", SetLastError = true)]
-    public static extern bool CertDeleteCertificateFromStore(IntPtr context);
-
-    [DllImport("crypt32.dll", SetLastError = true)]
-    public static extern bool CertCloseStore(IntPtr store, uint flags);
-
-    public static IntPtr OpenCurrentUserPhysicalRegistryStore(string storeName) {
-        const uint CERT_SYSTEM_STORE_CURRENT_USER = 0x00010000;
-        const uint CERT_STORE_OPEN_EXISTING_FLAG = 0x00004000;
-        const int CERT_STORE_PROV_SYSTEM_REGISTRY_W = 13;
-        return CertOpenStore(
-            new IntPtr(CERT_STORE_PROV_SYSTEM_REGISTRY_W),
-            0,
-            IntPtr.Zero,
-            CERT_SYSTEM_STORE_CURRENT_USER | CERT_STORE_OPEN_EXISTING_FLAG,
-            storeName);
+    $certificate = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new(
+        [System.IO.File]::ReadAllBytes($CertificatePath))
+    try {
+        $thumbprint = $certificate.Thumbprint
+    }
+    finally {
+        $certificate.Dispose()
     }
 
-    public static IntPtr OpenCurrentUserLogicalSystemStore(string storeName) {
-        const uint CERT_SYSTEM_STORE_CURRENT_USER = 0x00010000;
-        const uint CERT_STORE_OPEN_EXISTING_FLAG = 0x00004000;
-        const int CERT_STORE_PROV_SYSTEM_W = 10;
-        return CertOpenStore(
-            new IntPtr(CERT_STORE_PROV_SYSTEM_W),
-            0,
-            IntPtr.Zero,
-            CERT_SYSTEM_STORE_CURRENT_USER | CERT_STORE_OPEN_EXISTING_FLAG,
-            storeName);
-    }
+    if ($Operation -eq "Add") {
+        Write-Output ("CERTUTIL_STORE: adding exact ephemeral certificate to CurrentUser\" + $StoreName + " (timeout " + $TimeoutSeconds + "s).")
+        Invoke-BoundedProcess -FilePath $certutilPath -Arguments @(
+            "-user", "-f", "-addstore", $StoreName, $CertificatePath
+        ) -Description ("certutil add CurrentUser\" + $StoreName) -TimeoutSeconds $TimeoutSeconds
 
-    public static bool AddCertificate(IntPtr store, byte[] encoded, out IntPtr context) {
-        const uint X509_ASN_ENCODING = 0x00000001;
-        const uint PKCS_7_ASN_ENCODING = 0x00010000;
-        const uint CERT_STORE_ADD_NEW = 1;
-        return CertAddEncodedCertificateToStore(
-            store,
-            X509_ASN_ENCODING | PKCS_7_ASN_ENCODING,
-            encoded,
-            (uint)encoded.Length,
-            CERT_STORE_ADD_NEW,
-            out context);
-    }
+        $verification = @(
+            Invoke-BoundedProcess -FilePath $certutilPath -Arguments @(
+                "-user", "-store", $StoreName, $thumbprint
+            ) -Description ("certutil read-back CurrentUser\" + $StoreName) -TimeoutSeconds $TimeoutSeconds
+        ) -join [Environment]::NewLine
 
-    public static IntPtr FindBySha1(IntPtr store, byte[] sha1) {
-        const uint X509_ASN_ENCODING = 0x00000001;
-        const uint PKCS_7_ASN_ENCODING = 0x00010000;
-        const uint CERT_FIND_SHA1_HASH = 0x00010000;
-        IntPtr hashMemory = Marshal.AllocHGlobal(sha1.Length);
-        try {
-            Marshal.Copy(sha1, 0, hashMemory, sha1.Length);
-            var blob = new CryptHashBlob { cbData = (uint)sha1.Length, pbData = hashMemory };
-            return CertFindCertificateInStore(
-                store,
-                X509_ASN_ENCODING | PKCS_7_ASN_ENCODING,
-                0,
-                CERT_FIND_SHA1_HASH,
-                ref blob,
-                IntPtr.Zero);
+        if ($verification -notmatch [regex]::Escape($thumbprint)) {
+            throw ("certutil did not return the exact thumbprint from CurrentUser\" + $StoreName + ".")
         }
-        finally {
-            Marshal.FreeHGlobal(hashMemory);
-        }
-    }
-}
-"@
-
-$storeName = $env:CORMIA_PA04_STORE_NAME
-$operation = $env:CORMIA_PA04_STORE_OPERATION
-$encoded = [System.IO.File]::ReadAllBytes($env:CORMIA_PA04_CERT_PATH)
-$certificate = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new($encoded)
-$thumbprint = $certificate.Thumbprint
-$sha1 = $certificate.GetCertHash([System.Security.Cryptography.HashAlgorithmName]::SHA1)
-
-Write-Output ("CRYPTOAPI_STORE: opening physical Registry CurrentUser\" + $storeName + "; operation=" + $operation)
-$store = [CormiaCertStoreNative]::OpenCurrentUserPhysicalRegistryStore($storeName)
-if ($store -eq [IntPtr]::Zero) {
-    $errorCode = [Runtime.InteropServices.Marshal]::GetLastWin32Error()
-    throw ("CertOpenStore physical Registry failed for CurrentUser\" + $storeName + "; Win32=" + $errorCode)
-}
-Write-Output ("CRYPTOAPI_STORE: physical Registry store opened CurrentUser\" + $storeName)
-
-$addedContext = [IntPtr]::Zero
-try {
-    if ($operation -eq "Add") {
-        Write-Output ("CRYPTOAPI_ADD: calling CertAddEncodedCertificateToStore for CurrentUser\" + $storeName)
-        if (-not [CormiaCertStoreNative]::AddCertificate($store, $encoded, [ref]$addedContext)) {
-            $errorCode = [Runtime.InteropServices.Marshal]::GetLastWin32Error()
-            throw ("CertAddEncodedCertificateToStore failed for CurrentUser\" + $storeName + "; Win32=" + $errorCode)
-        }
-        Write-Output ("CRYPTOAPI_ADD: CertAddEncodedCertificateToStore returned success for CurrentUser\" + $storeName)
-
-        $found = [CormiaCertStoreNative]::FindBySha1($store, $sha1)
-        if ($found -eq [IntPtr]::Zero) {
-            throw ("Certificate read-back by SHA-1 thumbprint failed in CurrentUser\" + $storeName)
-        }
-        [void][CormiaCertStoreNative]::CertFreeCertificateContext($found)
-        Write-Output ("CRYPTOAPI_ADD: physical Registry store read-back passed for CurrentUser\" + $storeName)
-
-        $logicalStore = [CormiaCertStoreNative]::OpenCurrentUserLogicalSystemStore($storeName)
-        if ($logicalStore -eq [IntPtr]::Zero) {
-            $errorCode = [Runtime.InteropServices.Marshal]::GetLastWin32Error()
-            throw ("Logical CertOpenStore read-back failed for CurrentUser\" + $storeName + "; Win32=" + $errorCode)
-        }
-        try {
-            $logicalFound = [CormiaCertStoreNative]::FindBySha1($logicalStore, $sha1)
-            if ($logicalFound -eq [IntPtr]::Zero) {
-                throw ("Certificate is not visible through the logical CurrentUser\" + $storeName + " system store.")
-            }
-            [void][CormiaCertStoreNative]::CertFreeCertificateContext($logicalFound)
-            [Console]::WriteLine("CERTIFICATE_STORE_ADD_LOGICAL_READBACK=PASS;STORE=" + $storeName + ";THUMBPRINT=" + $thumbprint)
-        }
-        finally {
-            [void][CormiaCertStoreNative]::CertCloseStore($logicalStore, 0)
-        }
-    }
-    elseif ($operation -eq "Remove") {
-        $found = [CormiaCertStoreNative]::FindBySha1($store, $sha1)
-        if ($found -eq [IntPtr]::Zero) {
-            [Console]::WriteLine("CERTIFICATE_STORE_REMOVE=ALREADY_ABSENT;STORE=" + $storeName + ";THUMBPRINT=" + $thumbprint)
-        }
-        else {
-            if (-not [CormiaCertStoreNative]::CertDeleteCertificateFromStore($found)) {
-                $errorCode = [Runtime.InteropServices.Marshal]::GetLastWin32Error()
-                throw ("CertDeleteCertificateFromStore failed for CurrentUser\" + $storeName + "; Win32=" + $errorCode)
-            }
-            [Console]::WriteLine("CERTIFICATE_STORE_REMOVE=PASS;STORE=" + $storeName + ";THUMBPRINT=" + $thumbprint)
-        }
-    }
-}
-finally {
-    if ($addedContext -ne [IntPtr]::Zero) {
-        [void][CormiaCertStoreNative]::CertFreeCertificateContext($addedContext)
-    }
-    [void][CormiaCertStoreNative]::CertCloseStore($store, 0)
-    $certificate.Dispose()
-}
-'@
-
-    $encodedScript = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($nativeScript))
-    $info = [System.Diagnostics.ProcessStartInfo]::new()
-    $info.FileName = (Get-Process -Id $PID).Path
-    $info.UseShellExecute = $false
-    $info.CreateNoWindow = $true
-    $info.RedirectStandardOutput = $true
-    $info.RedirectStandardError = $true
-    foreach ($argument in @("-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", $encodedScript)) {
-        [void]$info.ArgumentList.Add($argument)
-    }
-    $info.Environment["CORMIA_PA04_CERT_PATH"] = $CertificatePath
-    $info.Environment["CORMIA_PA04_STORE_NAME"] = $StoreName
-    $info.Environment["CORMIA_PA04_STORE_OPERATION"] = $Operation
-
-    Write-Output ("CRYPTOAPI_STORE_OPERATION: " + $Operation + " CurrentUser\" + $StoreName + " (timeout " + $TimeoutSeconds + "s).")
-    $process = [System.Diagnostics.Process]::new()
-    $process.StartInfo = $info
-    if (-not $process.Start()) {
-        throw ("CryptoAPI store child could not be started for CurrentUser\" + $StoreName + ".")
+        Write-Output ("CERTIFICATE_STORE_ADD_READBACK=PASS;STORE=" + $StoreName + ";THUMBPRINT=" + $thumbprint)
+        return
     }
 
-    $outTask = $process.StandardOutput.ReadToEndAsync()
-    $errTask = $process.StandardError.ReadToEndAsync()
-    if (-not $process.WaitForExit($TimeoutSeconds * 1000)) {
-        try {
-            $process.Kill($true)
-            $process.WaitForExit()
-        }
-        catch {
-            Write-Warning ("Could not terminate CryptoAPI child: " + $_.Exception.Message)
-        }
-        $stdout = $outTask.GetAwaiter().GetResult()
-        $stderr = $errTask.GetAwaiter().GetResult()
-        throw ("CryptoAPI " + $Operation + " CurrentUser\" + $StoreName + " timed out after " + $TimeoutSeconds + " seconds. STDOUT: " + $stdout + " STDERR: " + $stderr)
-    }
+    Write-Output ("CERTUTIL_STORE: deleting exact ephemeral certificate from CurrentUser\" + $StoreName + " (timeout " + $TimeoutSeconds + "s).")
+    Invoke-BoundedProcess -FilePath $certutilPath -Arguments @(
+        "-user", "-f", "-delstore", $StoreName, $thumbprint
+    ) -Description ("certutil remove CurrentUser\" + $StoreName) -TimeoutSeconds $TimeoutSeconds
 
-    $stdout = $outTask.GetAwaiter().GetResult()
-    $stderr = $errTask.GetAwaiter().GetResult()
-    if (-not [string]::IsNullOrWhiteSpace($stdout)) { Write-Output $stdout.TrimEnd() }
-    if (-not [string]::IsNullOrWhiteSpace($stderr)) { Write-Output $stderr.TrimEnd() }
-    if ($process.ExitCode -ne 0) {
-        throw ("CryptoAPI " + $Operation + " CurrentUser\" + $StoreName + " failed with exit code " + $process.ExitCode + ".")
+    $verification = @(
+        Invoke-BoundedProcess -FilePath $certutilPath -Arguments @(
+            "-user", "-store", $StoreName, $thumbprint
+        ) -Description ("certutil cleanup read-back CurrentUser\" + $StoreName) -TimeoutSeconds $TimeoutSeconds
+    ) -join [Environment]::NewLine
+
+    if ($verification -match [regex]::Escape($thumbprint)) {
+        throw ("The ephemeral certificate remains in CurrentUser\" + $StoreName + " after certutil delete.")
     }
+    Write-Output ("CERTIFICATE_STORE_REMOVE=PASS;STORE=" + $StoreName + ";THUMBPRINT=" + $thumbprint)
 }
 
 function Import-TemporaryTrustCertificate {
