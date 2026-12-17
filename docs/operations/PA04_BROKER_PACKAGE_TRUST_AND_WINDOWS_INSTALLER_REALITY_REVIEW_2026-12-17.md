@@ -570,3 +570,17 @@ It does **not** establish the C# client process-to-image binding, ACK/exit lease
 The hosted non-interactive runner cannot provide the self-signed leaf's Root trust anchor through the tested user-store APIs. The next valid route is an explicitly controlled Windows qualification environment that can perform the trust-anchor ceremony and cleanup under an interactive per-user profile, or a separately approved test certificate chain already anchored in that environment. Do not silently relax the standard Authenticode action, accept `TrustedPeople` as equivalent to Root, or claim the integrated C# process gate is green.
 
 **Status unchanged:** package-trust provider candidate-only; `ProductionEligible=false`; operator identity and consent unavailable; Host Authority preflight BLOCKED; PA-04 v0.2 NOT ADOPTED; active schema/resolver v0.1 unchanged. Revocation, trusted time, timestamp, signer rotation/compromise/recovery, signed release/update chain, protected installation root, actual installed broker identity, DACL, enrollment and consent remain open.
+
+
+## 23. Temporary certificate cleanup read-back — all three CurrentUser stores (17 December 2026)
+
+[Run #50140171432](https://github.com/LiberoNuvola/Cormia/actions/runs/50140171432), code commit [476798d](https://github.com/LiberoNuvola/Cormia/commit/476798d5e90b398faa0b7dd4135fc64733fff0a2), adds an explicit post-removal check for the certificate in `Cert:\CurrentUser\My`, in addition to the existing certutil thumbprint deletion/read-back for `TrustedPeople` and `TrustedPublisher`.
+
+Observed cleanup output:
+- `CERTIFICATE_STORE_REMOVE=PASS;STORE=TrustedPeople` after read-back `CRYPT_E_NOT_FOUND`;
+- `CERTIFICATE_STORE_REMOVE=PASS;STORE=TrustedPublisher` after read-back `CRYPT_E_NOT_FOUND`;
+- `CERTIFICATE_STORE_REMOVE=PASS;STORE=My` after `Test-Path` confirmed the thumbprint entry was absent.
+
+The workflow remains **FAIL by design of the unchanged trust gate**: native WinVerifyTrust returns `0x800B0109 CERT_E_UNTRUSTEDROOT` before the C# Named Pipe process is launched. The additional cleanup assertion does not change or relax Authenticode verification. It closes the outstanding fixture-hygiene read-back for all three per-user stores.
+
+Status remains candidate-only; `ProductionEligible=false`; operator identity/consent unavailable; Host Authority preflight BLOCKED; PA-04 v0.2 NOT ADOPTED; active v0.1 schema/resolver unchanged.
