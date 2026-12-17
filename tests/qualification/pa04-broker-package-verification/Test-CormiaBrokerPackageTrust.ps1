@@ -99,6 +99,26 @@ if ([string]::IsNullOrWhiteSpace($expectedProduct)) {
     throw "The signed SignTool fixture does not expose a ProductName."
 }
 
+
+$windowsPowerShellPath = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
+if (-not (Test-Path -LiteralPath $windowsPowerShellPath -PathType Leaf)) {
+    throw "Windows PowerShell executable was not found at its system path."
+}
+$pipeClientSignature = Get-AuthenticodeSignature -FilePath $windowsPowerShellPath
+if ($pipeClientSignature.Status -ne "Valid" -or $null -eq $pipeClientSignature.SignerCertificate) {
+    throw "Windows PowerShell pipe-client fixture is not Authenticode-valid on this runner."
+}
+$pipeClientFingerprint = [Convert]::ToHexString(
+    [System.Security.Cryptography.SHA256]::HashData($pipeClientSignature.SignerCertificate.RawData)
+)
+$pipeClientVersionInfo = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($windowsPowerShellPath)
+$pipeClientProduct = $pipeClientVersionInfo.ProductName
+$pipeClientNumericVersion = [regex]::Match($pipeClientVersionInfo.FileVersion, '^\d+(?:\.\d+){1,3}')
+if (-not $pipeClientNumericVersion.Success -or [string]::IsNullOrWhiteSpace($pipeClientProduct)) {
+    throw "Windows PowerShell pipe-client product/version metadata is unavailable."
+}
+$pipeClientVersion = [Version]::Parse($pipeClientNumericVersion.Value)
+
 $root = Join-Path $env:RUNNER_TEMP "cormia-pa04-broker-package-trust"
 $unsignedDirectory = Join-Path $root "unsigned"
 $unsignedExe = Join-Path $unsignedDirectory "CormiaBrokerFixtureApproved.exe"
@@ -123,11 +143,13 @@ try {
     $tamperedBytes[1024] = $tamperedBytes[1024] -bxor 0x01
     [System.IO.File]::WriteAllBytes($tamperedExe, $tamperedBytes)
 
-    Write-Output "Running native WinVerifyTrust and Cormia signer/product/version policy assertions."
+    Write-Output "Running native WinVerifyTrust and Cormia signer/product/version policy assertions, then binding the live pipe client process image."
     Invoke-BoundedProcess -FilePath $verifierExe -Arguments @(
         $signToolPath, $unsignedExe, $tamperedExe, $fingerprint,
-        $expectedProduct, $fileVersion.ToString()
-    ) -Description "PA-04 native WinVerifyTrust conformance" -TimeoutSeconds 60
+        $expectedProduct, $fileVersion.ToString(),
+        $windowsPowerShellPath, $pipeClientFingerprint,
+        $pipeClientProduct, $pipeClientVersion.ToString()
+    ) -Description "PA-04 native WinVerifyTrust and pipe-process image binding conformance" -TimeoutSeconds 60
 }
 finally {
     Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue

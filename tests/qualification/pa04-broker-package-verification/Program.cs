@@ -4,6 +4,9 @@ using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Security.Cryptography.Pkcs;
 using System.Diagnostics.CodeAnalysis;
+using System.IO.Pipes;
+using System.Text;
+using Microsoft.Win32.SafeHandles;
 
 namespace Cormia.PA04.BrokerPackageVerification;
 
@@ -13,10 +16,10 @@ internal static class Program
     {
         try
         {
-            if (args.Length != 6)
+            if (args.Length != 10)
             {
                 throw new ArgumentException(
-                    "Expected approved, unsigned and tampered paths, signer SHA-256, product name and minimum version.");
+                    "Expected approved, unsigned and tampered paths, signer/product/version, then the signed pipe-client path and its signer/product/version.");
             }
 
             string approvedPath = args[0];
@@ -27,6 +30,15 @@ internal static class Program
             if (!TryParseNumericVersion(args[5], out Version? minimumVersion) || minimumVersion is null)
             {
                 throw new ArgumentException("Minimum version is invalid.");
+            }
+
+            string pipeClientPath = args[6];
+            string pipeClientSigner = NormalizeFingerprint(args[7]);
+            string pipeClientProduct = args[8];
+            if (!TryParseNumericVersion(args[9], out Version? pipeClientMinimumVersion) ||
+                pipeClientMinimumVersion is null)
+            {
+                throw new ArgumentException("Pipe-client minimum version is invalid.");
             }
 
             Console.WriteLine("CHECK: approved OS-signed artifact with exact signer/product/version");
@@ -80,9 +92,18 @@ internal static class Program
             Console.WriteLine("Modified-after-signing artifact rejected: PASS");
             Console.WriteLine("Higher minimum-version floor enforced: PASS");
             Console.WriteLine("Wrong product identity rejected: PASS");
-            Console.WriteLine("PA-04 broker package-verification native qualification: 6 assertions PASS");
-            Console.WriteLine("ProductionEligible=false; existing Windows SDK binary is only a generic OS-trust fixture; no Cormia broker or Host Authority wiring.");
-            Console.WriteLine("Scope: file-path Authenticode + signer/product/version policy only; no process-image binding, revocation qualification or production update policy.");
+
+            Console.WriteLine("CHECK: authenticated Named Pipe PID -> retained process handle -> same file handle passed to WinVerifyTrust");
+            Console.Out.Flush();
+            RunNamedPipeProcessImageBindingTest(
+                pipeClientPath,
+                pipeClientSigner,
+                pipeClientProduct,
+                pipeClientMinimumVersion);
+            Console.WriteLine("Named Pipe process-image/file-handle binding: PASS");
+            Console.WriteLine("PA-04 broker package-verification native qualification: 6 file assertions + 1 process-image binding test PASS");
+            Console.WriteLine("ProductionEligible=false; Windows PowerShell is only a signed OS process fixture; no Cormia broker or Host Authority wiring.");
+            Console.WriteLine("Scope: pipe-derived PID, retained process handle, process image path, stable open image handle and handle-bound WinVerifyTrust; no revocation/time/rotation qualification or production update policy.");
             return 0;
         }
         catch (Exception exception)
@@ -124,6 +145,144 @@ internal static class Program
             Math.Max(0, version.Minor),
             nextBuild,
             Math.Max(0, version.Revision));
+    }
+
+
+    private static void RunNamedPipeProcessImageBindingTest(
+        string signedClientPath,
+        string pinnedSignerSha256,
+        string expectedProduct,
+        Version minimumVersion)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            throw new PlatformNotSupportedException("Windows is required for the Named Pipe process-image test.");
+        }
+
+        string normalizedClientPath = Path.GetFullPath(signedClientPath);
+        string temporaryDirectory = Path.Combine(
+            Path.GetTempPath(),
+            "cormia-pa04-pipe-image-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(temporaryDirectory);
+        string clientScriptPath = Path.Combine(temporaryDirectory, "pipe-client.ps1");
+        string pipeName = "cormia-pa04-image-" + Guid.NewGuid().ToString("N");
+
+        const string clientScript =
+            "param([Parameter(Mandatory=$true)][string]$PipeName)\r\n" +
+            "$ErrorActionPreference = 'Stop'\r\n" +
+            "$client = [System.IO.Pipes.NamedPipeClientStream]::new('.', $PipeName, [System.IO.Pipes.PipeDirection]::InOut)\r\n" +
+            "try {\r\n" +
+            "    $client.Connect(15000)\r\n" +
+            "    $client.WriteByte([byte]0x5A)\r\n" +
+            "    $client.Flush()\r\n" +
+            "    $ack = $client.ReadByte()\r\n" +
+            "    if ($ack -ne 0xA5) { throw 'Named Pipe acknowledgement did not match.' }\r\n" +
+            "} finally {\r\n" +
+            "    $client.Dispose()\r\n" +
+            "}\r\n";
+
+        try
+        {
+            File.WriteAllText(clientScriptPath, clientScript, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+
+            using var server = new NamedPipeServerStream(
+                pipeName,
+                PipeDirection.InOut,
+                1,
+                PipeTransmissionMode.Byte,
+                PipeOptions.Asynchronous,
+                4096,
+                4096);
+
+            var startInfo = new ProcessStartInfo(normalizedClientPath)
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                WorkingDirectory = temporaryDirectory
+            };
+            startInfo.ArgumentList.Add("-NoLogo");
+            startInfo.ArgumentList.Add("-NoProfile");
+            startInfo.ArgumentList.Add("-NonInteractive");
+            startInfo.ArgumentList.Add("-ExecutionPolicy");
+            startInfo.ArgumentList.Add("Bypass");
+            startInfo.ArgumentList.Add("-File");
+            startInfo.ArgumentList.Add(clientScriptPath);
+            startInfo.ArgumentList.Add(pipeName);
+
+            using Process child = Process.Start(startInfo)
+                ?? throw new InvalidOperationException("Could not start the signed Named Pipe process fixture.");
+
+            try
+            {
+                server.WaitForConnectionAsync()
+                    .WaitAsync(TimeSpan.FromSeconds(15))
+                    .GetAwaiter()
+                    .GetResult();
+
+                int request = server.ReadByte();
+                if (request != 0x5A)
+                {
+                    throw new InvalidOperationException("The pipe client did not send the expected bounded test frame.");
+                }
+
+                using BrokerProcessImageLease lease =
+                    BrokerArtifactVerifier.VerifyNamedPipeClient(
+                        server.SafePipeHandle,
+                        expectedProcessId: checked((uint)child.Id),
+                        normalizedClientPath,
+                        pinnedSignerSha256,
+                        expectedProduct,
+                        minimumVersion);
+
+                Assert(lease.ProcessId == unchecked((uint)child.Id),
+                    "The PID captured from the actual pipe handle must equal the child process started by the harness.");
+                Assert(string.Equals(
+                        Path.GetFullPath(lease.ImagePath),
+                        normalizedClientPath,
+                        StringComparison.OrdinalIgnoreCase),
+                    "The process image path read from the retained process handle must match the expected signed executable.");
+                Assert(lease.Identity.SignerSha256 == pinnedSignerSha256,
+                    "The exact open image handle used by WinVerifyTrust must resolve to the pinned fixture signer.");
+                Assert(lease.Identity.ProductName == expectedProduct,
+                    "The running process image must match the expected product metadata.");
+                Assert(lease.Identity.FileVersion >= minimumVersion,
+                    "The running process image must satisfy the fixture version floor.");
+                Assert(lease.IsProcessAlive,
+                    "The retained kernel process handle must remain live while the pipe client awaits ACK.");
+
+                server.WriteByte(0xA5);
+                server.Flush();
+
+                if (!child.WaitForExit(15000))
+                {
+                    throw new TimeoutException("The signed Named Pipe process fixture did not exit after ACK.");
+                }
+
+                Assert(child.ExitCode == 0, "The signed Named Pipe process fixture must receive the ACK.");
+                Assert(lease.WaitForExit(5000),
+                    "The retained process handle must observe the exact pipe client's exit.");
+
+                Console.WriteLine("Pipe PID matched child process: PASS");
+                Console.WriteLine("Process-handle image path matched signed fixture: PASS");
+                Console.WriteLine("WinVerifyTrust used the same still-open image file handle: PASS");
+                Console.WriteLine("Retained process handle observed pipe-client exit: PASS");
+            }
+            finally
+            {
+                if (!child.HasExited)
+                {
+                    child.Kill(entireProcessTree: true);
+                    child.WaitForExit(5000);
+                }
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(temporaryDirectory))
+            {
+                Directory.Delete(temporaryDirectory, recursive: true);
+            }
+        }
     }
 
     private static void ExpectFailure(Action action, string expectedCode)
@@ -195,15 +354,131 @@ internal static class BrokerArtifactVerifier
         string expectedProductName,
         Version minimumVersion)
     {
-        if (string.IsNullOrWhiteSpace(filePath) ||
-            !File.Exists(filePath))
+        using FileStream stableImage = OpenStableImage(filePath, out string fullPath);
+        return VerifyOpenedImage(fullPath, stableImage, pinnedSignerSha256, expectedProductName, minimumVersion);
+    }
+
+    public static BrokerProcessImageLease VerifyNamedPipeClient(
+        SafePipeHandle serverPipeHandle,
+        uint expectedProcessId,
+        string expectedImagePath,
+        string pinnedSignerSha256,
+        string expectedProductName,
+        Version minimumVersion)
+    {
+        if (serverPipeHandle is null || serverPipeHandle.IsInvalid || serverPipeHandle.IsClosed)
+        {
+            throw new BrokerPackageVerificationException(
+                "BROKER_PIPE_HANDLE_INVALID",
+                "The server Named Pipe handle is invalid.");
+        }
+
+        if (!BrokerProcessNativeMethods.GetNamedPipeClientProcessId(serverPipeHandle, out uint pipeClientPid) ||
+            pipeClientPid == 0)
+        {
+            throw BrokerProcessNativeMethods.Failure("BROKER_PIPE_CLIENT_PID_UNAVAILABLE");
+        }
+
+        if (pipeClientPid != expectedProcessId)
+        {
+            throw new BrokerPackageVerificationException(
+                "BROKER_PIPE_CLIENT_PID_MISMATCH",
+                "The PID read from the actual pipe handle does not match the expected test process.");
+        }
+
+        const uint ProcessQueryLimitedInformation = 0x1000;
+        const uint Synchronize = 0x00100000;
+        SafeProcessHandle processHandle = BrokerProcessNativeMethods.OpenProcess(
+            ProcessQueryLimitedInformation | Synchronize,
+            inheritHandle: false,
+            processId: pipeClientPid);
+
+        if (processHandle.IsInvalid)
+        {
+            processHandle.Dispose();
+            throw BrokerProcessNativeMethods.Failure("BROKER_PIPE_CLIENT_PROCESS_OPEN_FAILED");
+        }
+
+        try
+        {
+            uint openedProcessId = BrokerProcessNativeMethods.GetProcessId(processHandle);
+            if (openedProcessId == 0 || openedProcessId != pipeClientPid)
+            {
+                throw new BrokerPackageVerificationException(
+                    "BROKER_PIPE_PROCESS_HANDLE_PID_MISMATCH",
+                    "The retained process handle does not refer to the PID obtained from the pipe handle.");
+            }
+
+            string processImagePath = ReadProcessImagePath(processHandle);
+            string normalizedExpectedPath = Path.GetFullPath(expectedImagePath);
+            string normalizedProcessPath = Path.GetFullPath(processImagePath);
+            if (!string.Equals(
+                    normalizedProcessPath,
+                    normalizedExpectedPath,
+                    StringComparison.OrdinalIgnoreCase))
+            {
+                throw new BrokerPackageVerificationException(
+                    "BROKER_PIPE_PROCESS_IMAGE_PATH_MISMATCH",
+                    "The image path resolved from the retained process handle is not the expected signed executable.");
+            }
+
+            FileStream stableImage = OpenStableImage(normalizedProcessPath, out string openedImagePath);
+            try
+            {
+                BrokerArtifactIdentity identity = VerifyOpenedImage(
+                    openedImagePath,
+                    stableImage,
+                    pinnedSignerSha256,
+                    expectedProductName,
+                    minimumVersion);
+
+                if (!BrokerProcessNativeMethods.GetNamedPipeClientProcessId(serverPipeHandle, out uint pidAfterVerification) ||
+                    pidAfterVerification != pipeClientPid)
+                {
+                    throw new BrokerPackageVerificationException(
+                        "BROKER_PIPE_CLIENT_PID_CHANGED",
+                        "The client PID on the pipe handle changed during image verification.");
+                }
+
+                uint processWait = BrokerProcessNativeMethods.WaitForSingleObject(processHandle, 0);
+                if (processWait != BrokerProcessNativeMethods.WaitTimeout)
+                {
+                    throw new BrokerPackageVerificationException(
+                        "BROKER_PIPE_CLIENT_EXITED_DURING_VERIFICATION",
+                        "The exact pipe client process exited while its image was being verified.");
+                }
+
+                SafeProcessHandle retainedProcessHandle = processHandle;
+                processHandle = null!;
+                return new BrokerProcessImageLease(
+                    pipeClientPid,
+                    normalizedProcessPath,
+                    identity,
+                    retainedProcessHandle,
+                    stableImage);
+            }
+            catch
+            {
+                stableImage.Dispose();
+                throw;
+            }
+        }
+        finally
+        {
+            processHandle?.Dispose();
+        }
+    }
+
+    private static FileStream OpenStableImage(string filePath, out string fullPath)
+    {
+        if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath))
         {
             throw new BrokerPackageVerificationException(
                 "BROKER_FILE_NOT_FOUND",
                 "Broker artifact does not exist.");
         }
 
-        string fullPath = Path.GetFullPath(filePath);
+        fullPath = Path.GetFullPath(filePath);
         FileAttributes attributes = File.GetAttributes(fullPath);
         if ((attributes & FileAttributes.Directory) != 0 ||
             (attributes & FileAttributes.ReparsePoint) != 0)
@@ -213,13 +488,30 @@ internal static class BrokerArtifactVerifier
                 "Broker artifact is not a regular non-reparse file.");
         }
 
-        using var stableImage = new FileStream(
+        var stream = new FileStream(
             fullPath,
             FileMode.Open,
             FileAccess.Read,
             FileShare.Read);
+        if (stream.SafeFileHandle.IsInvalid || stream.SafeFileHandle.IsClosed)
+        {
+            stream.Dispose();
+            throw new BrokerPackageVerificationException(
+                "BROKER_FILE_HANDLE_INVALID",
+                "Could not retain an open read handle to the broker artifact.");
+        }
 
-        int trustStatus = VerifyAuthenticode(fullPath);
+        return stream;
+    }
+
+    private static BrokerArtifactIdentity VerifyOpenedImage(
+        string fullPath,
+        FileStream stableImage,
+        string pinnedSignerSha256,
+        string expectedProductName,
+        Version minimumVersion)
+    {
+        int trustStatus = VerifyAuthenticode(fullPath, stableImage.SafeFileHandle);
         if (trustStatus != 0)
         {
             throw new BrokerPackageVerificationException(
@@ -270,6 +562,24 @@ internal static class BrokerArtifactVerifier
             signerFingerprint,
             versionInfo.ProductName ?? string.Empty,
             fileVersion);
+    }
+
+    private static string ReadProcessImagePath(SafeProcessHandle processHandle)
+    {
+        var buffer = new StringBuilder(32768);
+        uint length = (uint)buffer.Capacity;
+        if (!BrokerProcessNativeMethods.QueryFullProcessImageName(
+                processHandle,
+                0,
+                buffer,
+                ref length) ||
+            length == 0 ||
+            length >= (uint)buffer.Capacity)
+        {
+            throw BrokerProcessNativeMethods.Failure("BROKER_PIPE_CLIENT_IMAGE_PATH_UNAVAILABLE");
+        }
+
+        return buffer.ToString();
     }
 
     private static string ReadSignerSha256(FileStream stableImage)
@@ -432,7 +742,7 @@ internal static class BrokerArtifactVerifier
             "The PE certificate table contains no supported PKCS#7 signer.");
     }
 
-    private static int VerifyAuthenticode(string path)
+    private static int VerifyAuthenticode(string path, SafeFileHandle imageFileHandle)
     {
         IntPtr pathPointer = Marshal.StringToCoTaskMemUni(path);
         IntPtr fileInfoPointer = IntPtr.Zero;
@@ -440,7 +750,7 @@ internal static class BrokerArtifactVerifier
         {
             StructureSize = (uint)Marshal.SizeOf<WinTrustFileInfo>(),
             FilePath = pathPointer,
-            FileHandle = IntPtr.Zero,
+            FileHandle = imageFileHandle.DangerousGetHandle(),
             KnownSubject = IntPtr.Zero
         };
 
@@ -521,3 +831,133 @@ internal static class BrokerArtifactVerifier
             ref WinTrustData trustData);
     }
 }
+
+
+internal sealed class BrokerProcessImageLease : IDisposable
+{
+    private SafeProcessHandle? _processHandle;
+    private FileStream? _imageStream;
+
+    internal BrokerProcessImageLease(
+        uint processId,
+        string imagePath,
+        BrokerArtifactIdentity identity,
+        SafeProcessHandle processHandle,
+        FileStream imageStream)
+    {
+        ProcessId = processId;
+        ImagePath = imagePath;
+        Identity = identity;
+        _processHandle = processHandle;
+        _imageStream = imageStream;
+    }
+
+    public uint ProcessId { get; }
+    public string ImagePath { get; }
+    public BrokerArtifactIdentity Identity { get; }
+
+    public bool IsProcessAlive
+    {
+        get
+        {
+            SafeProcessHandle processHandle = _processHandle
+                ?? throw new ObjectDisposedException(nameof(BrokerProcessImageLease));
+            uint wait = BrokerProcessNativeMethods.WaitForSingleObject(processHandle, 0);
+            if (wait == BrokerProcessNativeMethods.WaitTimeout)
+            {
+                return true;
+            }
+
+            if (wait == BrokerProcessNativeMethods.WaitObject0)
+            {
+                return false;
+            }
+
+            throw BrokerProcessNativeMethods.Failure("BROKER_PROCESS_WAIT_FAILED");
+        }
+    }
+
+    public bool WaitForExit(int timeoutMilliseconds)
+    {
+        if (timeoutMilliseconds < 0 && timeoutMilliseconds != Timeout.Infinite)
+        {
+            throw new ArgumentOutOfRangeException(nameof(timeoutMilliseconds));
+        }
+
+        SafeProcessHandle processHandle = _processHandle
+            ?? throw new ObjectDisposedException(nameof(BrokerProcessImageLease));
+        uint wait = BrokerProcessNativeMethods.WaitForSingleObject(
+            processHandle,
+            timeoutMilliseconds == Timeout.Infinite
+                ? BrokerProcessNativeMethods.Infinite
+                : checked((uint)timeoutMilliseconds));
+
+        if (wait == BrokerProcessNativeMethods.WaitObject0)
+        {
+            return true;
+        }
+
+        if (wait == BrokerProcessNativeMethods.WaitTimeout)
+        {
+            return false;
+        }
+
+        throw BrokerProcessNativeMethods.Failure("BROKER_PROCESS_WAIT_FAILED");
+    }
+
+    public void Dispose()
+    {
+        _imageStream?.Dispose();
+        _imageStream = null;
+        _processHandle?.Dispose();
+        _processHandle = null;
+    }
+}
+
+internal static class BrokerProcessNativeMethods
+{
+    public const uint WaitObject0 = 0x00000000;
+    public const uint WaitTimeout = 0x00000102;
+    public const uint Infinite = 0xFFFFFFFF;
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool GetNamedPipeClientProcessId(
+        SafePipeHandle pipeHandle,
+        out uint clientProcessId);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern SafeProcessHandle OpenProcess(
+        uint desiredAccess,
+        [MarshalAs(UnmanagedType.Bool)] bool inheritHandle,
+        uint processId);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern uint GetProcessId(SafeProcessHandle processHandle);
+
+    [DllImport(
+        "kernel32.dll",
+        CharSet = CharSet.Unicode,
+        EntryPoint = "QueryFullProcessImageNameW",
+        SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool QueryFullProcessImageName(
+        SafeProcessHandle processHandle,
+        uint flags,
+        StringBuilder imageName,
+        ref uint size);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern uint WaitForSingleObject(
+        SafeProcessHandle handle,
+        uint milliseconds);
+
+    public static BrokerPackageVerificationException Failure(string code)
+    {
+        return new BrokerPackageVerificationException(
+            code + "_WIN32_" +
+            Marshal.GetLastWin32Error().ToString(System.Globalization.CultureInfo.InvariantCulture),
+            "A native Windows process/pipe operation failed.");
+    }
+}
+
