@@ -391,3 +391,57 @@ The fixture remains the hosted runner's signed PowerShell 7 process, not a Cormi
 2. Add PE-resource vectors for multiple named resource IDs, language fallbacks, malformed nested offsets, truncated blocks, missing `ProductName` and fixed-file-info-only fallback.
 3. Qualify revocation/time/timestamp/rotation and the signed update/release-manifest chain.
 4. Only then bind an independently protected Cormia package policy and the actual installed broker/Host Authority composition.
+
+
+## 18. Kernel process-image file-object binding — ProcessImageFileMapping SUCCESS (17 December 2026)
+
+The next gate is now exercised by the native qualification harness. [Windows Actions run #49992536070](https://github.com/LiberoNuvola/Cormia/actions/runs/49992536070) completed **SUCCESS** on code commit 59cd365a1051ea12e8f5a3796f29df86da37d76b.
+
+### What was added
+
+The test calls NtQueryInformationProcess with ProcessInformationClass = 44 (ProcessImageFileMapping) and supplies the open file handle returned by the existing root-relative NtCreateFile traversal. The process handle is opened with PROCESS_QUERY_INFORMATION | SYNCHRONIZE; the leaf file handle includes FILE_EXECUTE | SYNCHRONIZE in addition to the required read access. The native call is resolved dynamically from ntdll.dll; missing export, unsupported class or any unexpected NTSTATUS is a typed fail-closed error. There is no path-only fallback.
+
+PHNT/System Informer describes class 44 as a comparison between the supplied file handle and the file used to create the process, using the file's SectionObjectPointer as the equality criterion. A success status therefore supplies a stronger native identity relation than path equality or file-content equality.
+
+### Evidence from run #49992536070
+
+- .NET SDK **10.0.405**.
+- Native harness and unsigned fixture builds: **0 warnings / 0 errors**.
+- Six previous file-level signer/product/version assertions PASS.
+- Root-relative directory-handle traversal, reparse rejection, FILE_ID_INFO and same-handle WinVerifyTrust PASS.
+- Real Named Pipe PID → retained process handle → process image path → root-relative open file handle → WinTrust chain PASS.
+- **ProcessImageFileMapping positive:** the file handle used by the verifier returned STATUS_SUCCESS for the process connected to the Named Pipe; the job log reports identical SectionObjectPointer.
+- **ProcessImageFileMapping negative:** a byte-for-byte copy at a distinct file object was rejected with STATUS_UNSUCCESSFUL; identical bytes/signature/version do not pass as the process's image source.
+- Wrong expected pipe PID and wrong image path rejected.
+- The process remained alive through ACK and its retained process handle observed exit.
+
+This is the first hosted Windows result that directly checks the verifier's file object against the file object used to create the already-running process. It closes the prior path-derived-open versus mapped-image-source gap for this specific Windows runner build and test fixture.
+
+### Contract limitation — this is not yet a production API commitment
+
+Microsoft's public NtQueryInformationProcess documentation explicitly warns that the function and internal information structures may change or become unavailable, and recommends public alternatives when available. ProcessImageFileMapping class 44 itself is not listed as a supported public Win32 information class; its semantics are documented by the PHNT/System Informer community header/reference, not by a Microsoft Win32 compatibility contract.
+
+Therefore:
+- this result is **qualified on the hosted Windows Server 2025 runner only**;
+- it does not yet prove availability/identical behavior on the target Windows 11 host (known OS build 22631);
+- it must remain dynamically resolved and fail closed if absent or if the status differs from the expected success/mismatch statuses;
+- no NtQueryInformationProcess fallback, guessed file ID comparison or path-only acceptance is allowed;
+- its future production use requires an explicit compatibility policy, host-build qualification, regression matrix and decision whether a documented package-integrity/launch boundary (e.g. full MSIX) is preferred over an undocumented native class.
+
+Sources:
+- [Microsoft — NtQueryInformationProcess](https://learn.microsoft.com/en-us/windows/win32/api/winternl/nf-winternl-ntqueryinformationprocess): internal API warning and dynamic-linking guidance.
+- [PHNT/System Informer — PROCESSINFOCLASS](https://ntdoc.m417z.com/processinfoclass): class 44 input handle, required process/file access and SectionObjectPointer matching description.
+
+### Remaining production gates
+
+The fixture is still the hosted runner's signed PowerShell 7 process, not a Cormia broker. Signer pin/product/version values remain runner-derived. WinTrust revocation checks remain disabled/cache-only; timestamp/expiry, trusted UTC, signer rotation/compromise/recovery, signed release manifest, anti-downgrade persistence, package identity/MSIX integrity, installer/updater closure, Host Authority service identity/DACL, actual operator enrollment, consent UI and consent receipts remain unqualified.
+
+**Status:** exact process-image file-object relation is now demonstrated in this hosted candidate. The package-trust provider remains candidate-only; ProductionEligible=false. Operator identity/consent roles remain unavailable; Host Authority preflight remains BLOCKED; PA-04 v0.2 remains NOT ADOPTED and active v0.1 unchanged.
+
+### Next gates
+
+1. Run the same dynamic class-44 conformance on the actual target Windows 11 build 22631 (and any other supported host builds); absence or changed status must block the unpackaged Win32 route.
+2. Add adversarial tests for process/file handle reuse, file rename/replacement after process creation, hard-link aliases, delete-on-close/rename while image-mapped, and process exit/restart races.
+3. Qualify multi-language/named PE version resources and malformed/truncated resource vectors.
+4. Decide whether class 44 is acceptable as a controlled Windows-specific dependency or whether the broker should use a fully packaged/process-launch architecture with a documented package identity/integrity policy.
+5. Only after owner decisions, qualify the protected Cormia publisher policy, signer revocation/time/rotation/update chain and actual Host Authority service/DACL composition.

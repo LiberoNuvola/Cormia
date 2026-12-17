@@ -206,3 +206,19 @@ Do not promote package trust or operator roles. `ProductionEligible=false`; `hos
 [Run #49990562949](https://github.com/LiberoNuvola/Cormia/actions/runs/49990562949) is **SUCCESS** on `2ec45ed683f974d8b0e6e25bfe8723d11521d129`. The PE `RT_VERSION` parser reads `ProductName` and `FileVersion` from the same open image stream used to extract the signer and passed to WinVerifyTrust; no second `FileVersionInfo(path)` lookup is used by the verifier. The job explicitly reports this assertion PASS. All previous file, root-relative FILE_ID_INFO, reparse, PID/path mismatch and live pipe/image/exit tests remain PASS; both builds zero warning/error.
 
 **Remaining:** the file handle is obtained from the process-reported path after process start; it is not yet proven identical to the already-mapped kernel image-section backing object. The PE parser has a deliberately narrow resource-selection profile, and multi-language/resource variants need test vectors. Signer revocation/time/rotation/update, package identity, real broker/install, Host Authority service/DACL, operator enrollment and consent remain unqualified. Do not promote the package-trust provider; `ProductionEligible=false`.
+
+
+## 17. Exact process-image file-object comparison — Windows CI SUCCESS (17 December 2026)
+
+The isolated package-verification harness passed [run #49992536070](https://github.com/LiberoNuvola/Cormia/actions/runs/49992536070) on code commit 59cd365a1051ea12e8f5a3796f29df86da37d76b. In addition to the prior file/WinTrust/PE/rooted-open/reparse/PID/path tests, it now dynamically calls NtQueryInformationProcess(ProcessImageFileMapping=44) with the root-relative open file handle.
+
+- The handle used for signature/metadata verification returned success when compared to the file used to create the live Named Pipe client process.
+- A byte-identical copy with a distinct file object returned a mismatch and was rejected.
+- The process handle was retained through ACK and exit.
+- Both builds reported zero warning/error.
+
+PHNT/System Informer describes this class as comparing the provided file handle to the process's image-source file using SectionObjectPointer. **This is an undocumented NT information class, not a public Win32 compatibility contract.** Microsoft warns that NtQueryInformationProcess may change or disappear. The call is dynamically resolved and fail-closed; there is no fallback to path or file contents.
+
+The test is qualified only on hosted Windows Server 2025. The target Windows 11 build 22631 still needs a local compatibility run. The broker remains a signed PowerShell runner fixture, not a Cormia broker. No revocation/time/rotation/update, package publisher, service/DACL, enrollment or consent provider is promoted. ProductionEligible=false; operator roles unavailable; Host Authority preflight BLOCKED; PA-04 v0.2 NOT ADOPTED.
+
+See the [broker trust review](PA04_BROKER_PACKAGE_TRUST_AND_WINDOWS_INSTALLER_REALITY_REVIEW_2026-12-17.md) for precise caveats and next gates.

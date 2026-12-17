@@ -319,3 +319,16 @@ The path-based `FileVersionInfo.GetVersionInfo(fullPath)` call has been removed 
 [Run #49990562949](https://github.com/LiberoNuvola/Cormia/actions/runs/49990562949) completed **SUCCESS** on code commit `2ec45ed683f974d8b0e6e25bfe8723d11521d129`; .NET 10.0.405 and two builds zero warnings/errors; log explicitly confirms ProductName/FileVersion read from the open PE stream; all file, rooted-handle, reparse, PID/path mismatch and live pipe/process assertions pass.
 
 **Remaining limit:** process image identity is still path-derived. The host opens the path reported for the running process and verifies that file, but has not proved it is the exact kernel image-section backing object already mapped into the process. The parser currently follows a narrow RT_VERSION resource ID/language selection profile; additional resource-layout vectors remain to be tested. The actual broker, publisher policy, revocation/time/rotation/update lifecycle, service/DACL, enrollment and consent remain unqualified. `ProductionEligible=false`; operator identity/consent unavailable; PA-04 v0.2 NOT ADOPTED; active v0.1 unchanged.
+
+
+## 17. Process-image file-object identity — native Windows candidate SUCCESS (17 December 2026)
+
+[GitHub Actions run #49992536070](https://github.com/LiberoNuvola/Cormia/actions/runs/49992536070) completed **SUCCESS** on code commit 59cd365a1051ea12e8f5a3796f29df86da37d76b. The harness dynamically resolves NtQueryInformationProcess and calls ProcessImageFileMapping (information class 44) with the root-relative, still-open file handle used by WinTrust and PE metadata parsing.
+
+The positive case returned success for the actual process whose PID was obtained from the Named Pipe handle. A byte-for-byte copy with a distinct file object was rejected. The PHNT/System Informer description says this comparison is based on SectionObjectPointer, so it checks the file used to create the process rather than only path or content equality.
+
+**Important compatibility limit:** Microsoft documents NtQueryInformationProcess as internal and subject to change or removal. Class 44 is not a public Win32 compatibility contract; the class's detailed semantics are described by PHNT, not by Microsoft's supported API table. The code dynamically resolves it and fails closed on absence/unexpected status. This result is only on a hosted Windows Server 2025 runner; the target Windows 11 build 22631 has not been tested.
+
+The detailed evidence, required access, compatibility warning and next adversarial cases are in [PA-04 Broker Package Trust and Windows Installer Reality Review](PA04_BROKER_PACKAGE_TRUST_AND_WINDOWS_INSTALLER_REALITY_REVIEW_2026-12-17.md).
+
+The new test does not qualify a Cormia broker or production signer policy. Revocation/time/rotation/update, installer/package integrity, service/DACL, enrollment, UI and consent remain unqualified. ProductionEligible=false; operator identity/consent remain unavailable; Host Authority preflight BLOCKED; PA-04 v0.2 NOT ADOPTED; active v0.1 unchanged.
