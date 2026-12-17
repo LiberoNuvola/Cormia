@@ -189,3 +189,10 @@ The production security boundary was **not** relaxed by requesting a stronger im
 The workflow now enters the project directory so its `global.json` is honored and explicitly asserts .NET SDK **10.0.405**; the earlier run resolved SDK 11.0.100 because `dotnet --version` was invoked from repository root even though 10.0.405 had been installed.
 
 This correction is awaiting a new Windows run. The first run is a recorded failure, not a pass. The helper remains a test-only conformance harness with `ProductionEligible=false`; it is not connected to the Host Authority service or Runtime pipe.
+
+
+### Second Windows run — native WTS cleanup binding
+
+The second Windows Actions run [#2](https://github.com/LiberoNuvola/Cormia/actions/runs/49975132395) verified SDK 10.0.405, built with zero warnings/errors and passed the six synthetic policy assertions. The live Named Pipe path advanced past process-handle acquisition, client impersonation and process/token comparisons, then failed at cleanup with `EntryPointNotFoundException` for `WtsFreeMemory`.
+
+The issue is a case-sensitive Win32 export binding: the exported API name is `WTSFreeMemory`. The P/Invoke now sets `EntryPoint = "WTSFreeMemory"` explicitly. This changes only the native symbol binding; it does not change policy, token rights, impersonation level, WTS acceptance criteria or authority state. A further Windows run is required.

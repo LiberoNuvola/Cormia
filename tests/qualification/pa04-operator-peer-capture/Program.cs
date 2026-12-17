@@ -850,7 +850,7 @@ internal static class NativeMethods
         out IntPtr buffer,
         out uint bytesReturned);
 
-    [DllImport("wtsapi32.dll")]
+    [DllImport("wtsapi32.dll", EntryPoint = "WTSFreeMemory")]
     public static extern void WtsFreeMemory(IntPtr memory);
 
     public static OperatorPeerCaptureException Failure(string code)
