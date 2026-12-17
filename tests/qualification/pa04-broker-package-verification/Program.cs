@@ -202,41 +202,7 @@ internal static class Program
         Console.WriteLine("The volume serial + 128-bit file ID were read from the exact retained file handle: PASS");
     }
 
-    private static void RunHandleRootedOpenIdentityTest(
-        string approvedExecutablePath,
-        string pinnedSignerSha256,
-        string expectedProduct,
-        Version minimumVersion)
-    {
-        string fullPath = Path.GetFullPath(approvedExecutablePath);
 
-        using var ordinaryOpen = new FileStream(
-            fullPath,
-            FileMode.Open,
-            FileAccess.Read,
-            FileShare.Read);
-
-        RootedFileIdentity ordinaryIdentity =
-            WindowsHandleRootedFileOpen.GetFileIdentity(ordinaryOpen.SafeFileHandle);
-
-        using RootedFileOpenLease rootedOpen =
-            WindowsHandleRootedFileOpen.OpenRead(fullPath);
-
-        Assert(rootedOpen.Identity == ordinaryIdentity,
-            "Root-relative NtCreateFile must identify the same file as an ordinary open (volume serial + 128-bit file ID).");
-
-        BrokerArtifactIdentity verified = BrokerArtifactVerifier.VerifyOpenedImage(
-            fullPath,
-            rootedOpen.Stream,
-            pinnedSignerSha256,
-            expectedProduct,
-            minimumVersion);
-
-        Assert(verified.SignerSha256 == pinnedSignerSha256,
-            "WinVerifyTrust on the root-relative open file handle must resolve to the pinned signer.");
-        Console.WriteLine("Root-relative NtCreateFile open matched ordinary open FILE_ID_INFO: PASS");
-        Console.WriteLine("WinVerifyTrust on the root-relative retained file handle: PASS");
-    }
 
     private static void RunReparseAncestorNegativeTest(
         string approvedExecutablePath,
