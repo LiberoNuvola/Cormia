@@ -517,3 +517,25 @@ The exact local package provided to the operator has SHA-256:
 A PASS on build 22631 would demonstrate only that this OS build exposes class 44 and returns the expected positive/negative semantics for the current PowerShell image. It would not authorize a Cormia broker or qualify a production provider. A BLOCKED result means the unpackaged Win32 option cannot rely on class 44 on that host without a reviewed alternative (for example a package-identity/integrity design).
 
 Production gates still open: real Cormia package/publisher/version policy, WinTrust revocation/time/timestamp/rotation, authenticated release/update chain and anti-downgrade continuity, protected installation root and measured DACL, actual Host Authority service identity, enrollment, consent UI/receipt and end-to-end composition. ProductionEligible=false; Host Authority operator roles unavailable; preflight BLOCKED; PA-04 v0.2 NOT ADOPTED; active v0.1 unchanged.
+
+
+## 21. Signed C# pipe-client fixture — CI provisioning and trust-store blocker (17 December 2026)
+
+The PE client fixture change is recorded in [commit c482316](https://github.com/LiberoNuvola/Cormia/commit/c482316d4f836b94ade30c259fb16a7fca9c148d). Its goal is an end-to-end live Named Pipe test in which the verifier reads the PID from the server pipe handle, retains the process handle, opens the process image and passes the same file handle to WinVerifyTrust, checking signer SHA-256, product/version and process-image file-object identity, then retains handles through ACK and process exit.
+
+The first run [#49985480683](https://github.com/LiberoNuvola/Cormia/actions/runs/49985480683) was cancelled before certificate provisioning produced output. Diagnostic commit [e23408c](https://github.com/LiberoNuvola/Cormia/commit/e23408cc4f36a40af2628c36fe56915b90341006) isolated certificate creation in a child process with a 30-second timeout. The follow-up established that `New-SelfSignedCertificate` succeeds in approximately 1.4–2.2 seconds and the certificate is visible in `Cert:\CurrentUser\My`; this was not the underlying blocker.
+
+The next diagnostic [run #50125700820](https://github.com/LiberoNuvola/Cormia/actions/runs/50125700820) exposed `Import-Certificate` failing on the hosted non-interactive runner with `UI is not allowed in this operation` while importing into `CurrentUser\Root`. It never reached fixture compilation or SignTool.
+
+A subsequent candidate [commit 2eb9f4f](https://github.com/LiberoNuvola/Cormia/commit/2eb9f4f4dd001e2ef33e9943247aa31fd3cbe475) replaced that cmdlet with .NET `X509Store` using `StoreLocation.CurrentUser`. Run [#50125949643](https://github.com/LiberoNuvola/Cormia/actions/runs/50125949643) completed FAIL: after certificate creation, DER load and the `CurrentUser\My` check, `X509Store.Open(CurrentUser\Root, ReadWrite)` remained blocked until the runtime step's three-minute timeout. Root and TrustedPublisher imports did not complete; SignTool, WinVerifyTrust and the live Named Pipe/client assertions were not reached.
+
+This failure is evidence about the hosted runner's non-interactive user-store access path, not evidence that Authenticode or ProcessImageFileMapping failed. The CryptoAPI alternative was investigated but deliberately not committed because its interop and store-scope semantics have not been independently validated. Do not silently drop the Root trust anchor or weaken WinTrust merely to make the fixture proceed.
+
+### Next bounded investigation
+
+1. Build a minimal isolated CryptoAPI probe for `CertOpenStore` / `CertAddEncodedCertificateToStore` with `CERT_SYSTEM_STORE_CURRENT_USER`, `CERT_STORE_OPEN_EXISTING_FLAG`, no UI, explicit timeouts and postcondition read-back by exact thumbprint.
+2. Prove cleanup removes only the generated certificate from the same three CurrentUser stores; no LocalMachine store access.
+3. Keep the signer pin, embedded signature verification, exact product/version, tampered negative, process-handle/image binding, class-44 check, ACK and process-exit assertion unchanged.
+4. Only after the trust-store probe passes, rerun the full signed C# client integration.
+
+Status remains candidate-only: `ProductionEligible=false`; operator identity and consent unavailable; Host Authority preflight BLOCKED; PA-04 v0.2 NOT ADOPTED; active schema/resolver v0.1 unchanged. Revocation, trusted time, timestamp, signer rotation/compromise/recovery, signed release/update chain, actual installed broker identity, DACL, enrollment and consent remain open.
