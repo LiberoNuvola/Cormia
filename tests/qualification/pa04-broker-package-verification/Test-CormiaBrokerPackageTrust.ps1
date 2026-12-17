@@ -249,7 +249,20 @@ finally {
             }
         }
         $myStorePath = "Cert:\CurrentUser\My\$testCertificateThumbprint"
-        Remove-Item -LiteralPath $myStorePath -Force -ErrorAction SilentlyContinue
+        try {
+            if (Test-Path -LiteralPath $myStorePath) {
+                Remove-Item -LiteralPath $myStorePath -Force -ErrorAction Stop
+            }
+            if (Test-Path -LiteralPath $myStorePath) {
+                Write-Warning ("Temporary certificate remains in CurrentUser\My: " + $testCertificateThumbprint)
+            }
+            else {
+                Write-Output ("CERTIFICATE_STORE_REMOVE=PASS;STORE=My;THUMBPRINT=" + $testCertificateThumbprint)
+            }
+        }
+        catch {
+            Write-Warning ("Temporary certificate cleanup failed for CurrentUser\My: " + $_.Exception.Message)
+        }
     }
     Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
 }
