@@ -539,3 +539,34 @@ This failure is evidence about the hosted runner's non-interactive user-store ac
 4. Only after the trust-store probe passes, rerun the full signed C# client integration.
 
 Status remains candidate-only: `ProductionEligible=false`; operator identity and consent unavailable; Host Authority preflight BLOCKED; PA-04 v0.2 NOT ADOPTED; active schema/resolver v0.1 unchanged. Revocation, trusted time, timestamp, signer rotation/compromise/recovery, signed release/update chain, actual installed broker identity, DACL, enrollment and consent remain open.
+
+
+## 22. C# PE client — peer-trust store succeeds, standard Authenticode remains blocked (17 December 2026)
+
+The hosted runner's inability to import a self-signed leaf into `CurrentUser\Root` was isolated from the other certificate stores. The investigation did not write to `LocalMachine` and did not modify the WinTrust policy.
+
+### Exact evidence
+
+- [Run #50137652783](https://github.com/LiberoNuvola/Cormia/actions/runs/50137652783): CryptoAPI could open the physical CurrentUser Registry store, but `CertAddEncodedCertificateToStore` into `CurrentUser\Root` stalled. Cleanup/read-back confirmed the temporary thumbprint was absent.
+- [Run #50138044757](https://github.com/LiberoNuvola/Cormia/actions/runs/50138044757): the physical CurrentUser store opened; the Add call again stalled. This separated provider/store opening from the blocked write.
+- [Run #50138443703](https://github.com/LiberoNuvola/Cormia/actions/runs/50138443703): `certutil -user -f -addstore Root` stopped after `Signature matches Public Key`; cleanup by exact thumbprint succeeded. The root store remained unchanged.
+- [Run #50138834078](https://github.com/LiberoNuvola/Cormia/actions/runs/50138834078): importing the disposable signer into `CurrentUser\TrustedPeople` and `CurrentUser\TrustedPublisher` succeeded, and both stores returned the exact thumbprint. The C# fixture compiled with zero warnings/errors and SignTool successfully applied an embedded signature. `Get-AuthenticodeSignature` reported `UnknownError`: "A certificate chain processed, but terminated in a root certificate which is not trusted by the trust provider." This demonstrates that per-user peer/publisher stores are not a replacement for a trusted root under the standard Authenticode policy.
+- [Run #50139191090](https://github.com/LiberoNuvola/Cormia/actions/runs/50139191090): after making the Authenticode status diagnostic non-short-circuiting, the native same-handle verifier returned the precise result `0x800B0109` (`CERT_E_UNTRUSTEDROOT`). The temporary TrustedPeople/TrustedPublisher entries were removed and read back as absent.
+- [Run #50139461384](https://github.com/LiberoNuvola/Cormia/actions/runs/50139461384): the C# verifier harness was corrected to launch the PE fixture using its actual `--pipe-client <pipeName>` contract rather than obsolete PowerShell `-File` arguments. The runner again reached the native verifier, which rejected the signed fixture with `0x800B0109`. The process/pipe stage did not run because the fail-closed file trust gate correctly stops first.
+
+### What is and is not qualified
+
+The CI evidence now establishes that:
+- ephemeral certificate creation and `CurrentUser\My` provisioning work;
+- `TrustedPeople` and `TrustedPublisher` add/read-back/delete work for the exact ephemeral thumbprint;
+- the C# PE client builds cleanly and receives an embedded SignTool signature;
+- standard `WinVerifyTrust` does **not** trust that leaf when the chain terminates at an untrusted root, even with peer/publisher store entries;
+- the native verifier rejects the image before the Named Pipe client is launched.
+
+It does **not** establish the C# client process-to-image binding, ACK/exit lease or a trusted C# broker process. The previous PowerShell 7 process fixture evidence remains a separate result and must not be conflated with this C# executable. No alternate trust flags, custom trust provider, root-store bypass, registry write or LocalMachine import was used.
+
+### Next admissible route
+
+The hosted non-interactive runner cannot provide the self-signed leaf's Root trust anchor through the tested user-store APIs. The next valid route is an explicitly controlled Windows qualification environment that can perform the trust-anchor ceremony and cleanup under an interactive per-user profile, or a separately approved test certificate chain already anchored in that environment. Do not silently relax the standard Authenticode action, accept `TrustedPeople` as equivalent to Root, or claim the integrated C# process gate is green.
+
+**Status unchanged:** package-trust provider candidate-only; `ProductionEligible=false`; operator identity and consent unavailable; Host Authority preflight BLOCKED; PA-04 v0.2 NOT ADOPTED; active schema/resolver v0.1 unchanged. Revocation, trusted time, timestamp, signer rotation/compromise/recovery, signed release/update chain, protected installation root, actual installed broker identity, DACL, enrollment and consent remain open.
