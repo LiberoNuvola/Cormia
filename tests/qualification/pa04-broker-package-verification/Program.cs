@@ -117,9 +117,9 @@ internal static class Program
                 minimumVersion,
                 pipeClientScriptPath);
             Console.WriteLine("Named Pipe process-image/file-handle binding: PASS");
-            Console.WriteLine("PA-04 broker package-verification native qualification: 6 file assertions + handle-rooted verifier open + FILE_ID_INFO comparison + 2 reparse negatives + 2 pipe mismatches + live binding PASS");
+            Console.WriteLine("PA-04 broker package-verification native qualification: file assertions + handle-rooted open + FILE_ID_INFO + reparse/PID/path negatives + ProcessImageFileMapping exact-image binding PASS");
             Console.WriteLine("ProductionEligible=false; PowerShell 7 runner executable is only an OS-signed process fixture; no Cormia broker or Host Authority wiring.");
-            Console.WriteLine("Scope: pipe-derived PID, retained process handle, process image path, stable open image handle and handle-bound WinVerifyTrust; no revocation/time/rotation qualification or production update policy.");
+            Console.WriteLine("Scope: pipe-derived PID, retained process handle, kernel process-image file mapping comparison, stable open image handle and handle-bound WinVerifyTrust; no revocation/time/rotation qualification or production update policy.");
             return 0;
         }
         catch (Exception exception)
@@ -364,6 +364,36 @@ internal static class Program
                     expectedProduct,
                     minimumVersion);
 
+            // A byte-for-byte copy has a different file object and must not be
+            // accepted as the image file that created this already-running process.
+            string copyRoot = Path.Combine(
+                Path.GetTempPath(),
+                "cormia-pa04-image-object-negative-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                Directory.CreateDirectory(copyRoot);
+                string byteIdenticalCopy = Path.Combine(
+                    copyRoot,
+                    Path.GetFileName(normalizedClientPath));
+                File.Copy(normalizedClientPath, byteIdenticalCopy, overwrite: false);
+
+                using RootedFileOpenLease copiedImage =
+                    WindowsHandleRootedFileOpen.OpenRead(byteIdenticalCopy);
+                ExpectFailure(
+                    () => BrokerProcessNativeMethods.RequireImageFileMapping(
+                        lease.ProcessHandle,
+                        copiedImage.Stream.SafeFileHandle),
+                    "BROKER_PROCESS_IMAGE_FILE_MISMATCH");
+                Console.WriteLine("Byte-identical copy with a distinct file object rejected by SectionObjectPointer comparison: PASS");
+            }
+            finally
+            {
+                if (Directory.Exists(copyRoot))
+                {
+                    Directory.Delete(copyRoot, recursive: true);
+                }
+            }
+
             Assert(lease.ProcessId == unchecked((uint)child.Id),
                 "The PID captured from the actual pipe handle must equal the child process started by the harness.");
             Assert(string.Equals(
@@ -510,10 +540,10 @@ internal static class BrokerArtifactVerifier
                 "The PID read from the actual pipe handle does not match the expected test process.");
         }
 
-        const uint ProcessQueryLimitedInformation = 0x1000;
+        const uint ProcessQueryInformation = 0x0400;
         const uint Synchronize = 0x00100000;
         SafeProcessHandle processHandle = BrokerProcessNativeMethods.OpenProcess(
-            ProcessQueryLimitedInformation | Synchronize,
+            ProcessQueryInformation | Synchronize,
             inheritHandle: false,
             processId: pipeClientPid);
 
@@ -549,6 +579,14 @@ internal static class BrokerArtifactVerifier
             FileStream stableImage = OpenStableImage(normalizedProcessPath, out string openedImagePath);
             try
             {
+                // This native process information class compares the supplied
+                // file handle with the file object used to create the process.
+                // It is not a documented Win32 contract; absence/failure is fatal.
+                BrokerProcessNativeMethods.RequireImageFileMapping(
+                    processHandle,
+                    stableImage.SafeFileHandle);
+                Console.WriteLine("Kernel ProcessImageFileMapping confirmed identical SectionObjectPointer for pipe client and open file handle: PASS");
+
                 BrokerArtifactIdentity identity = VerifyOpenedImage(
                     openedImagePath,
                     stableImage,
@@ -967,6 +1005,9 @@ internal sealed class BrokerProcessImageLease : IDisposable
     public string ImagePath { get; }
     public BrokerArtifactIdentity Identity { get; }
 
+    internal SafeProcessHandle ProcessHandle => _processHandle
+        ?? throw new ObjectDisposedException(nameof(BrokerProcessImageLease));
+
     public bool IsProcessAlive
     {
         get
@@ -1080,6 +1121,7 @@ internal static class WindowsHandleRootedFileOpen
     private const uint FileReadData = 0x0001;
     private const uint FileReadAttributes = 0x0080;
     private const uint FileTraverse = 0x0020;
+    private const uint FileExecute = 0x0020;
     private const uint Synchronize = 0x00100000;
     private const uint ShareRead = 0x0001;
     private const uint ShareWrite = 0x0002;
@@ -1265,7 +1307,7 @@ internal static class WindowsHandleRootedFileOpen
             };
 
             uint desiredAccess = isLeafFile
-                ? FileReadData | FileReadAttributes | Synchronize
+                ? FileReadData | FileReadAttributes | FileExecute | Synchronize
                 : FileReadAttributes | FileTraverse | Synchronize;
 
             uint shareAccess = isLeafFile
@@ -1474,6 +1516,133 @@ internal static class BrokerProcessNativeMethods
     public const uint WaitObject0 = 0x00000000;
     public const uint WaitTimeout = 0x00000102;
     public const uint Infinite = 0xFFFFFFFF;
+
+    private const int ProcessImageFileMapping = 44;
+    private const int StatusSuccess = 0;
+    private const int StatusUnsuccessful = unchecked((int)0xC0000001);
+
+    [UnmanagedFunctionPointer(CallingConvention.Winapi)]
+    private delegate int NtQueryInformationProcessDelegate(
+        SafeProcessHandle processHandle,
+        int processInformationClass,
+        IntPtr processInformation,
+        uint processInformationLength,
+        out uint returnLength);
+
+    /// <summary>
+    /// Qualification-only use of PROCESSINFOCLASS.ProcessImageFileMapping.
+    /// The kernel compares SectionObjectPointer for the file used to create the
+    /// process against the supplied file handle. Microsoft documents
+    /// NtQueryInformationProcess as an internal API that can change or disappear;
+    /// this path must fail closed if the export/class is not usable.
+    /// </summary>
+    public static void RequireImageFileMapping(
+        SafeProcessHandle processHandle,
+        SafeFileHandle imageFileHandle)
+    {
+        ArgumentNullException.ThrowIfNull(processHandle);
+        ArgumentNullException.ThrowIfNull(imageFileHandle);
+
+        if (processHandle.IsInvalid || processHandle.IsClosed ||
+            imageFileHandle.IsInvalid || imageFileHandle.IsClosed)
+        {
+            throw new BrokerPackageVerificationException(
+                "BROKER_PROCESS_IMAGE_MAPPING_HANDLE_INVALID",
+                "The process or file handle supplied to the image-mapping check is invalid.");
+        }
+
+        if (!NativeLibrary.TryLoad("ntdll.dll", out IntPtr ntdllHandle))
+        {
+            throw new BrokerPackageVerificationException(
+                "BROKER_PROCESS_IMAGE_MAPPING_API_UNAVAILABLE",
+                "Could not load ntdll.dll for the native process-image mapping check.");
+        }
+
+        IntPtr processInformation = IntPtr.Zero;
+        bool processReferenceAdded = false;
+        bool fileReferenceAdded = false;
+        try
+        {
+            if (!NativeLibrary.TryGetExport(
+                    ntdllHandle,
+                    "NtQueryInformationProcess",
+                    out IntPtr queryAddress))
+            {
+                throw new BrokerPackageVerificationException(
+                    "BROKER_PROCESS_IMAGE_MAPPING_API_UNAVAILABLE",
+                    "NtQueryInformationProcess is not exported by this Windows build.");
+            }
+
+            var query = Marshal.GetDelegateForFunctionPointer<NtQueryInformationProcessDelegate>(
+                queryAddress);
+
+            processHandle.DangerousAddRef(ref processReferenceAdded);
+            imageFileHandle.DangerousAddRef(ref fileReferenceAdded);
+
+            processInformation = Marshal.AllocHGlobal(IntPtr.Size);
+            Marshal.WriteIntPtr(
+                processInformation,
+                imageFileHandle.DangerousGetHandle());
+
+            int status = query(
+                processHandle,
+                ProcessImageFileMapping,
+                processInformation,
+                checked((uint)IntPtr.Size),
+                out _);
+
+            if (status == StatusSuccess)
+            {
+                return;
+            }
+
+            if (status == StatusUnsuccessful)
+            {
+                throw new BrokerPackageVerificationException(
+                    "BROKER_PROCESS_IMAGE_FILE_MISMATCH",
+                    "The open file handle does not share the SectionObjectPointer of the file used to create the process.");
+            }
+
+            throw new BrokerPackageVerificationException(
+                "BROKER_PROCESS_IMAGE_MAPPING_API_FAILED",
+                "ProcessImageFileMapping returned NTSTATUS 0x" +
+                unchecked((uint)status).ToString("X8", System.Globalization.CultureInfo.InvariantCulture) +
+                "; no path-based fallback is permitted.");
+        }
+        catch (BrokerPackageVerificationException)
+        {
+            throw;
+        }
+        catch (Exception exception) when (
+            exception is EntryPointNotFoundException ||
+            exception is MarshalDirectiveException ||
+            exception is InvalidOperationException)
+        {
+            throw new BrokerPackageVerificationException(
+                "BROKER_PROCESS_IMAGE_MAPPING_API_FAILED",
+                "The native process-image mapping query could not be invoked safely: " +
+                exception.GetType().Name + ".");
+        }
+        finally
+        {
+            if (processInformation != IntPtr.Zero)
+            {
+                Marshal.FreeHGlobal(processInformation);
+            }
+
+            if (fileReferenceAdded)
+            {
+                imageFileHandle.DangerousRelease();
+            }
+
+            if (processReferenceAdded)
+            {
+                processHandle.DangerousRelease();
+            }
+
+            NativeLibrary.Free(ntdllHandle);
+        }
+    }
 
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
