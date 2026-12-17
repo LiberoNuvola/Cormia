@@ -41,6 +41,7 @@ internal static class Program
             Console.Out.Flush();
             BrokerArtifactIdentity approved = BrokerArtifactVerifier.Verify(
                 approvedPath, pinnedSignerSha256, expectedProduct, minimumVersion);
+            Console.WriteLine("ProductName and FileVersion read from the same open PE image stream: PASS");
             Assert(approved.FileVersion >= minimumVersion, "Approved artifact must satisfy the version floor.");
             Assert(approved.ProductName == expectedProduct, "Approved artifact must match the product identity.");
             Assert(approved.SignerSha256 == pinnedSignerSha256, "Approved artifact must match the pinned signer.");

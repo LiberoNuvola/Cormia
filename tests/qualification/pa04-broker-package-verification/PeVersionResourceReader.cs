@@ -93,10 +93,12 @@ internal static class PeVersionResourceReader
                 throw Invalid("BROKER_PE_SECTION_TABLE_INVALID", "The PE section table is truncated.");
             }
 
+            // Map the whole declared resource directory into raw file data,
+            // not merely its first IMAGE_RESOURCE_DIRECTORY header.
             long resourceRootOffset = MapRvaToFileOffset(
                 reader,
                 resourceRva,
-                16,
+                checked((int)resourceSize),
                 sectionTableOffset,
                 sectionCount,
                 image.Length);
