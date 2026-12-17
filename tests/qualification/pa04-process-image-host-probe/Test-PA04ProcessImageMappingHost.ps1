@@ -476,7 +476,7 @@ if ($NonInteractive) {
 }
 
 $form = New-Object System.Windows.Forms.Form
-$form.Text = "Cormia PA-04 — Windows compatibility probe"
+$form.Text = "Cormia PA-04 - Windows compatibility probe"
 $form.StartPosition = "CenterScreen"
 $form.Size = New-Object System.Drawing.Size(820, 600)
 $form.MinimumSize = New-Object System.Drawing.Size(720, 480)
@@ -536,14 +536,14 @@ $runButton.Add_Click({
         $copyButton.Enabled = $true
 
         if ($result.Success) {
-            $status.Text = "PASS — la classe 44 è disponibile e i casi positivi/negativi corrispondono."
+            $status.Text = "PASS - la classe 44 e disponibile e i casi positivi/negativi corrispondono."
         }
         else {
-            $status.Text = "BLOCKED — non usare il risultato come base di fiducia su questo PC."
+            $status.Text = "BLOCKED - non usare il risultato come base di fiducia su questo PC."
         }
     }
     catch {
-        $status.Text = "BLOCKED — errore non gestito."
+        $status.Text = "BLOCKED - errore non gestito."
         $output.Text = $_.Exception.ToString()
         [System.Windows.Forms.MessageBox]::Show(
             $_.Exception.Message,
