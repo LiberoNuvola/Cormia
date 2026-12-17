@@ -12,47 +12,37 @@ internal static class Program
     {
         try
         {
-            if (args.Length == 3 && args[0] == "--create-test-certificates")
-            {
-                Console.WriteLine("CERTIFICATE FACTORY: entered.");
-                Console.Out.Flush();
-                return CreateTestCertificates(args[1], args[2]);
-            }
-
-            if (args.Length != 9)
+            if (args.Length != 6)
             {
                 throw new ArgumentException(
                     "Expected approved, unapproved, unsigned, tampered, old-version, wrong-product paths, signer SHA-256, product name and minimum version.");
             }
 
             string approvedPath = args[0];
-            string unapprovedPath = args[1];
-            string unsignedPath = args[2];
-            string tamperedPath = args[3];
-            string oldVersionPath = args[4];
-            string wrongProductPath = args[5];
-            string pinnedSignerSha256 = NormalizeFingerprint(args[6]);
-            string expectedProduct = args[7];
-            if (!Version.TryParse(args[8], out Version? minimumVersion) || minimumVersion is null)
+            string unsignedPath = args[1];
+            string tamperedPath = args[2];
+            string pinnedSignerSha256 = NormalizeFingerprint(args[3]);
+            string expectedProduct = args[4];
+            if (!Version.TryParse(args[5], out Version? minimumVersion) || minimumVersion is null)
             {
                 throw new ArgumentException("Minimum version is invalid.");
             }
 
-            Console.WriteLine("CHECK: approved signer/product/version");
+            Console.WriteLine("CHECK: approved OS-signed artifact with exact signer/product/version");
             Console.Out.Flush();
             BrokerArtifactIdentity approved = BrokerArtifactVerifier.Verify(
                 approvedPath, pinnedSignerSha256, expectedProduct, minimumVersion);
-
             Assert(approved.FileVersion >= minimumVersion, "Approved artifact must satisfy the version floor.");
             Assert(approved.ProductName == expectedProduct, "Approved artifact must match the product identity.");
             Assert(approved.SignerSha256 == pinnedSignerSha256, "Approved artifact must match the pinned signer.");
-            Console.WriteLine("Approved signer + product + version: PASS");
+            Console.WriteLine("Approved OS signature + signer pin + product + version: PASS");
 
-            Console.WriteLine("CHECK: unapproved but OS-trusted signer");
+            string mismatchedPin = CreateMismatchedFingerprint(pinnedSignerSha256);
+            Console.WriteLine("CHECK: signed artifact with mismatched Cormia signer pin");
             Console.Out.Flush();
             ExpectFailure(
                 () => BrokerArtifactVerifier.Verify(
-                    unapprovedPath, pinnedSignerSha256, expectedProduct, minimumVersion),
+                    approvedPath, mismatchedPin, expectedProduct, minimumVersion),
                 "BROKER_SIGNER_NOT_PINNED");
 
             Console.WriteLine("CHECK: unsigned artifact");
@@ -69,27 +59,28 @@ internal static class Program
                     tamperedPath, pinnedSignerSha256, expectedProduct, minimumVersion),
                 "BROKER_AUTHENTICODE_NOT_TRUSTED");
 
+            Version higherVersionFloor = NextVersionFloor(approved.FileVersion);
             Console.WriteLine("CHECK: version below approved floor");
             Console.Out.Flush();
             ExpectFailure(
                 () => BrokerArtifactVerifier.Verify(
-                    oldVersionPath, pinnedSignerSha256, expectedProduct, minimumVersion),
+                    approvedPath, pinnedSignerSha256, expectedProduct, higherVersionFloor),
                 "BROKER_VERSION_BELOW_MINIMUM");
 
             Console.WriteLine("CHECK: wrong product identity");
             Console.Out.Flush();
             ExpectFailure(
                 () => BrokerArtifactVerifier.Verify(
-                    wrongProductPath, pinnedSignerSha256, expectedProduct, minimumVersion),
+                    approvedPath, pinnedSignerSha256, expectedProduct + " (mismatch)", minimumVersion),
                 "BROKER_PRODUCT_IDENTITY_MISMATCH");
 
-            Console.WriteLine("Unapproved signer rejected despite a valid OS trust chain: PASS");
+            Console.WriteLine("Mismatched signer pin rejected: PASS");
             Console.WriteLine("Unsigned artifact rejected: PASS");
             Console.WriteLine("Modified-after-signing artifact rejected: PASS");
-            Console.WriteLine("Older signed artifact rejected by version floor: PASS");
+            Console.WriteLine("Higher minimum-version floor enforced: PASS");
             Console.WriteLine("Wrong product identity rejected: PASS");
             Console.WriteLine("PA-04 broker package-verification native qualification: 6 assertions PASS");
-            Console.WriteLine("ProductionEligible=false; test certificates only; no Cormia broker or Host Authority wiring.");
+            Console.WriteLine("ProductionEligible=false; existing Windows SDK binary is only a generic OS-trust fixture; no Cormia broker or Host Authority wiring.");
             Console.WriteLine("Scope: file-path Authenticode + signer/product/version policy only; no process-image binding, revocation qualification or production update policy.");
             return 0;
         }
@@ -99,120 +90,6 @@ internal static class Program
             return 1;
         }
     }
-
-    private static int CreateTestCertificates(string directory, string pfxPassword)
-    {
-        Console.WriteLine("CERTIFICATE FACTORY: ensuring output directory.");
-        Console.Out.Flush();
-        Directory.CreateDirectory(directory);
-
-        Console.WriteLine("CERTIFICATE FACTORY: creating approved certificate.");
-        Console.Out.Flush();
-        TestSigningCertificate approved = CreateCodeSigningCertificate(
-            "CN=Cormia PA04 Approved Qualification Publisher",
-            pfxPassword);
-        Console.WriteLine("CERTIFICATE FACTORY: creating unapproved certificate.");
-        Console.Out.Flush();
-        TestSigningCertificate unapproved = CreateCodeSigningCertificate(
-            "CN=Cormia PA04 Unapproved Qualification Publisher",
-            pfxPassword);
-
-        Console.WriteLine("CERTIFICATE FACTORY: writing PFX and fingerprints.");
-        Console.Out.Flush();
-        WriteTestCertificate(directory, "approved", approved);
-        WriteTestCertificate(directory, "unapproved", unapproved);
-
-        Console.WriteLine("CERTIFICATE FACTORY: importing public certificates into CurrentUser stores.");
-        Console.Out.Flush();
-        AddPublicCertificateToCurrentUserTrust(approved.RawCertificate);
-        AddPublicCertificateToCurrentUserTrust(unapproved.RawCertificate);
-
-        Console.WriteLine("Created and trusted two ephemeral test-only Code Signing certificates.");
-        Console.WriteLine("Approved signer SHA-256: " + approved.Sha256Fingerprint);
-        Console.WriteLine("Unapproved signer SHA-256: " + unapproved.Sha256Fingerprint);
-        return 0;
-    }
-
-    private static TestSigningCertificate CreateCodeSigningCertificate(
-        string subject,
-        string pfxPassword)
-    {
-        Console.WriteLine("CERTIFICATE FACTORY: RSA.Create(2048) for " + subject);
-        Console.Out.Flush();
-        using RSA rsa = RSA.Create(2048);
-        Console.WriteLine("CERTIFICATE FACTORY: RSA ready; building certificate request.");
-        Console.Out.Flush();
-        var request = new CertificateRequest(
-            subject,
-            rsa,
-            HashAlgorithmName.SHA256,
-            RSASignaturePadding.Pkcs1);
-
-        request.CertificateExtensions.Add(
-            new X509BasicConstraintsExtension(false, false, 0, critical: true));
-        request.CertificateExtensions.Add(
-            new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature, critical: true));
-
-        var enhancedKeyUsages = new OidCollection();
-        enhancedKeyUsages.Add(new Oid("1.3.6.1.5.5.7.3.3"));
-        request.CertificateExtensions.Add(
-            new X509EnhancedKeyUsageExtension(enhancedKeyUsages, critical: true));
-
-        Console.WriteLine("CERTIFICATE FACTORY: creating self-signed certificate.");
-        Console.Out.Flush();
-        using X509Certificate2 certificate = request.CreateSelfSigned(
-            DateTimeOffset.UtcNow.AddMinutes(-5),
-            DateTimeOffset.UtcNow.AddDays(2));
-
-        Console.WriteLine("CERTIFICATE FACTORY: exporting certificate/PFX.");
-        Console.Out.Flush();
-        byte[] rawCertificate = certificate.RawData;
-        byte[] pkcs12 = certificate.Export(X509ContentType.Pfx, pfxPassword);
-
-        return new TestSigningCertificate(
-            pkcs12,
-            rawCertificate,
-            Convert.ToHexString(SHA256.HashData(rawCertificate)),
-            certificate.Thumbprint);
-    }
-
-    private static void WriteTestCertificate(
-        string directory,
-        string name,
-        TestSigningCertificate certificate)
-    {
-        File.WriteAllBytes(Path.Combine(directory, name + ".pfx"), certificate.Pkcs12);
-        File.WriteAllText(
-            Path.Combine(directory, name + "-fingerprint.txt"),
-            certificate.Sha256Fingerprint);
-        File.WriteAllText(
-            Path.Combine(directory, name + "-thumbprint.txt"),
-            certificate.Thumbprint);
-    }
-
-    private static void AddPublicCertificateToCurrentUserTrust(byte[] rawCertificate)
-    {
-        using X509Certificate2 publicCertificate =
-            X509CertificateLoader.LoadCertificate(rawCertificate);
-
-        using (var rootStore = new X509Store(StoreName.Root, StoreLocation.CurrentUser))
-        {
-            rootStore.Open(OpenFlags.ReadWrite);
-            rootStore.Add(publicCertificate);
-        }
-
-        using (var publisherStore = new X509Store(StoreName.TrustedPublisher, StoreLocation.CurrentUser))
-        {
-            publisherStore.Open(OpenFlags.ReadWrite);
-            publisherStore.Add(publicCertificate);
-        }
-    }
-
-    private sealed record TestSigningCertificate(
-        byte[] Pkcs12,
-        byte[] RawCertificate,
-        string Sha256Fingerprint,
-        string Thumbprint);
 
     private static void ExpectFailure(Action action, string expectedCode)
     {
