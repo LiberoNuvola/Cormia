@@ -200,7 +200,7 @@ namespace Cormia.PA04.HostProbe
 
                 lines.Add("");
                 lines.Add("RESULT: PASS");
-                lines.Add("The native information class is available and the positive, hard-link and distinct-copy cases behaved as expected.");
+                lines.Add("The native information class is available and the positive and distinct-copy cases behaved as expected.");
                 lines.Add("This is an OS compatibility probe only, not a Cormia broker trust decision or production qualification.");
                 success = true;
             }
