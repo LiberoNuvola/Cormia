@@ -89,6 +89,15 @@ internal static class Program
             Console.WriteLine("Higher minimum-version floor enforced: PASS");
             Console.WriteLine("Wrong product identity rejected: PASS");
 
+            Console.WriteLine("CHECK: root-relative open by directory handles + FILE_ID_INFO + handle-bound WinVerifyTrust");
+            Console.Out.Flush();
+            RunHandleRootedOpenIdentityTest(
+                approvedPath,
+                pinnedSignerSha256,
+                expectedProduct,
+                minimumVersion);
+            Console.WriteLine("Root-relative file handle identity and WinTrust: PASS");
+
             Console.WriteLine("CHECK: reject a signed executable reached through a reparse-point parent directory");
             Console.Out.Flush();
             RunReparseAncestorNegativeTest(
@@ -107,7 +116,7 @@ internal static class Program
                 minimumVersion,
                 pipeClientScriptPath);
             Console.WriteLine("Named Pipe process-image/file-handle binding: PASS");
-            Console.WriteLine("PA-04 broker package-verification native qualification: 6 file assertions + 1 reparse negative + 3 pipe-binding checks + 1 live binding PASS");
+            Console.WriteLine("PA-04 broker package-verification native qualification: 6 file assertions + 1 handle-rooted identity check + 2 reparse negatives + 2 pipe mismatches + live binding PASS");
             Console.WriteLine("ProductionEligible=false; PowerShell 7 runner executable is only an OS-signed process fixture; no Cormia broker or Host Authority wiring.");
             Console.WriteLine("Scope: pipe-derived PID, retained process handle, process image path, stable open image handle and handle-bound WinVerifyTrust; no revocation/time/rotation qualification or production update policy.");
             return 0;
@@ -154,6 +163,81 @@ internal static class Program
     }
 
 
+    private static void RunHandleRootedOpenIdentityTest(
+        string approvedExecutablePath,
+        string pinnedSignerSha256,
+        string expectedProduct,
+        Version minimumVersion)
+    {
+        string fullPath = Path.GetFullPath(approvedExecutablePath);
+
+        using var ordinaryOpen = new FileStream(
+            fullPath,
+            FileMode.Open,
+            FileAccess.Read,
+            FileShare.Read);
+
+        RootedFileIdentity ordinaryIdentity =
+            WindowsHandleRootedFileOpen.GetFileIdentity(ordinaryOpen.SafeFileHandle);
+
+        using RootedFileOpenLease rootedOpen =
+            WindowsHandleRootedFileOpen.OpenRead(fullPath);
+
+        Assert(rootedOpen.Identity == ordinaryIdentity,
+            "The root-relative open must resolve to the same volume serial and 128-bit file ID as the ordinary file handle.");
+
+        BrokerArtifactIdentity verified =
+            BrokerArtifactVerifier.VerifyOpenedImage(
+                fullPath,
+                rootedOpen.Stream,
+                pinnedSignerSha256,
+                expectedProduct,
+                minimumVersion);
+
+        Assert(verified.SignerSha256 == pinnedSignerSha256,
+            "WinVerifyTrust on the root-relative file handle must resolve to the pinned signer.");
+
+        Console.WriteLine("Root-relative NtCreateFile open returned the same FILE_ID_INFO as ordinary open: PASS");
+        Console.WriteLine("WinVerifyTrust accepted the root-relative open file handle: PASS");
+        Console.WriteLine("The volume serial + 128-bit file ID were read from the exact retained file handle: PASS");
+    }
+
+    private static void RunHandleRootedOpenIdentityTest(
+        string approvedExecutablePath,
+        string pinnedSignerSha256,
+        string expectedProduct,
+        Version minimumVersion)
+    {
+        string fullPath = Path.GetFullPath(approvedExecutablePath);
+
+        using var ordinaryOpen = new FileStream(
+            fullPath,
+            FileMode.Open,
+            FileAccess.Read,
+            FileShare.Read);
+
+        RootedFileIdentity ordinaryIdentity =
+            WindowsHandleRootedFileOpen.GetFileIdentity(ordinaryOpen.SafeFileHandle);
+
+        using RootedFileOpenLease rootedOpen =
+            WindowsHandleRootedFileOpen.OpenRead(fullPath);
+
+        Assert(rootedOpen.Identity == ordinaryIdentity,
+            "Root-relative NtCreateFile must identify the same file as an ordinary open (volume serial + 128-bit file ID).");
+
+        BrokerArtifactIdentity verified = BrokerArtifactVerifier.VerifyOpenedImage(
+            fullPath,
+            rootedOpen.Stream,
+            pinnedSignerSha256,
+            expectedProduct,
+            minimumVersion);
+
+        Assert(verified.SignerSha256 == pinnedSignerSha256,
+            "WinVerifyTrust on the root-relative open file handle must resolve to the pinned signer.");
+        Console.WriteLine("Root-relative NtCreateFile open matched ordinary open FILE_ID_INFO: PASS");
+        Console.WriteLine("WinVerifyTrust on the root-relative retained file handle: PASS");
+    }
+
     private static void RunReparseAncestorNegativeTest(
         string approvedExecutablePath,
         string pinnedSignerSha256,
@@ -197,6 +281,14 @@ internal static class Program
                     expectedProduct,
                     minimumVersion),
                 "BROKER_PATH_ANCESTOR_REPARSE_REJECTED");
+
+            ExpectFailure(
+                () =>
+                {
+                    using RootedFileOpenLease ignored =
+                        WindowsHandleRootedFileOpen.OpenRead(reparseExecutable);
+                },
+                "BROKER_ROOTED_PATH_REPARSE_REJECTED");
         }
         finally
         {
@@ -624,7 +716,7 @@ internal static class BrokerArtifactVerifier
         return stream;
     }
 
-    private static BrokerArtifactIdentity VerifyOpenedImage(
+    internal static BrokerArtifactIdentity VerifyOpenedImage(
         string fullPath,
         FileStream stableImage,
         string pinnedSignerSha256,
@@ -1046,6 +1138,423 @@ internal static class BrokerTestNativeMethods
         string symbolicLinkPath,
         string targetPath,
         int flags);
+}
+
+
+internal readonly record struct RootedFileIdentity(
+    ulong VolumeSerialNumber,
+    ulong FileIdLow,
+    ulong FileIdHigh);
+
+internal sealed class RootedFileOpenLease : IDisposable
+{
+    internal RootedFileOpenLease(FileStream stream, RootedFileIdentity identity)
+    {
+        Stream = stream;
+        Identity = identity;
+    }
+
+    public FileStream Stream { get; }
+    public RootedFileIdentity Identity { get; }
+
+    public void Dispose()
+    {
+        Stream.Dispose();
+    }
+}
+
+internal static class WindowsHandleRootedFileOpen
+{
+    private const uint FileReadData = 0x0001;
+    private const uint FileReadAttributes = 0x0080;
+    private const uint FileTraverse = 0x0020;
+    private const uint Synchronize = 0x00100000;
+    private const uint ShareRead = 0x0001;
+    private const uint ShareWrite = 0x0002;
+    private const uint ShareDelete = 0x0004;
+    private const uint FileOpen = 0x00000001;
+    private const uint FileAttributeNormal = 0x00000080;
+    private const uint FileSynchronousIoNonAlert = 0x00000020;
+    private const uint FileOpenReparsePoint = 0x00200000;
+    private const uint FileNonDirectoryFile = 0x00000040;
+    private const int FileAttributeTagInfoClass = 9;
+    private const int FileIdInfoClass = 18;
+    private const uint ObjCaseInsensitive = 0x00000040;
+
+    private const uint FileAttributeDirectory = 0x00000010;
+    private const uint FileAttributeReparsePoint = 0x00000400;
+
+    public static RootedFileOpenLease OpenRead(string path)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            throw new PlatformNotSupportedException("Windows is required for handle-rooted file opening.");
+        }
+
+        string fullPath = Path.GetFullPath(path);
+        string root = Path.GetPathRoot(fullPath)
+            ?? throw new BrokerPackageVerificationException(
+                "BROKER_ROOTED_PATH_ROOT_INVALID",
+                "The file path has no filesystem root.");
+
+        // The qualification profile intentionally supports a local drive-root path only.
+        if (root.Length != 3 ||
+            !char.IsLetter(root[0]) ||
+            root[1] != ':' ||
+            root[2] != Path.DirectorySeparatorChar)
+        {
+            throw new BrokerPackageVerificationException(
+                "BROKER_ROOTED_PATH_ROOT_UNSUPPORTED",
+                "The qualification profile supports only local drive-rooted paths.");
+        }
+
+        string[] components = fullPath[root.Length..].Split(
+            new[] { Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar },
+            StringSplitOptions.RemoveEmptyEntries);
+
+        if (components.Length == 0 ||
+            components.Any(component =>
+                component is "." or ".." ||
+                component.Contains(':') ||
+                component.Contains('\0')))
+        {
+            throw new BrokerPackageVerificationException(
+                "BROKER_ROOTED_PATH_COMPONENT_INVALID",
+                "The file path contains an unsupported component.");
+        }
+
+        var directoryHandles = new List<SafeFileHandle>();
+        SafeFileHandle? finalFileHandle = null;
+
+        try
+        {
+            SafeFileHandle rootHandle = OpenDriveRoot(root);
+            RequireDirectoryNotReparse(rootHandle, "BROKER_ROOTED_DRIVE_ROOT_INVALID");
+            directoryHandles.Add(rootHandle);
+
+            for (int index = 0; index < components.Length - 1; index++)
+            {
+                SafeFileHandle nextDirectory = OpenRelativeComponent(
+                    directoryHandles[^1],
+                    components[index],
+                    isLeafFile: false);
+
+                try
+                {
+                    RequireDirectoryNotReparse(
+                        nextDirectory,
+                        "BROKER_ROOTED_PATH_REPARSE_REJECTED");
+                }
+                catch
+                {
+                    nextDirectory.Dispose();
+                    throw;
+                }
+
+                directoryHandles.Add(nextDirectory);
+            }
+
+            finalFileHandle = OpenRelativeComponent(
+                directoryHandles[^1],
+                components[^1],
+                isLeafFile: true);
+
+            FileAttributeTagInfoNative leafInfo = ReadFileAttributeTagInfo(finalFileHandle);
+            if ((leafInfo.FileAttributes & FileAttributeReparsePoint) != 0)
+            {
+                throw new BrokerPackageVerificationException(
+                    "BROKER_ROOTED_PATH_REPARSE_REJECTED",
+                    "The final broker file is a reparse point.");
+            }
+
+            if ((leafInfo.FileAttributes & FileAttributeDirectory) != 0)
+            {
+                throw new BrokerPackageVerificationException(
+                    "BROKER_ROOTED_LEAF_IS_DIRECTORY",
+                    "The final broker path component is a directory.");
+            }
+
+            RootedFileIdentity identity = ReadFileIdentity(finalFileHandle);
+            var stream = new FileStream(finalFileHandle, FileAccess.Read);
+            finalFileHandle = null;
+            return new RootedFileOpenLease(stream, identity);
+        }
+        catch (BrokerPackageVerificationException)
+        {
+            throw;
+        }
+        finally
+        {
+            finalFileHandle?.Dispose();
+            for (int index = directoryHandles.Count - 1; index >= 0; index--)
+            {
+                directoryHandles[index].Dispose();
+            }
+        }
+    }
+
+    public static RootedFileIdentity GetFileIdentity(SafeFileHandle handle)
+    {
+        return ReadFileIdentity(handle);
+    }
+
+    private static SafeFileHandle OpenDriveRoot(string root)
+    {
+        const uint FileFlagOpenReparsePoint = 0x00200000;
+        const uint FileFlagBackupSemantics = 0x02000000;
+        SafeFileHandle handle = Native.CreateFile(
+            root,
+            FileReadAttributes | FileTraverse | Synchronize,
+            ShareRead | ShareWrite | ShareDelete,
+            IntPtr.Zero,
+            FileOpenExisting,
+            FileFlagOpenReparsePoint | FileFlagBackupSemantics,
+            IntPtr.Zero);
+
+        if (handle.IsInvalid)
+        {
+            handle.Dispose();
+            throw Native.Failure("BROKER_ROOTED_DRIVE_ROOT_OPEN_FAILED");
+        }
+
+        return handle;
+    }
+
+    private const uint FileOpenExisting = 3;
+
+    private static SafeFileHandle OpenRelativeComponent(
+        SafeFileHandle parentDirectory,
+        string component,
+        bool isLeafFile)
+    {
+        IntPtr componentBuffer = Marshal.StringToHGlobalUni(component);
+        IntPtr unicodeStringPointer = IntPtr.Zero;
+
+        try
+        {
+            var unicodeString = new UnicodeStringNative
+            {
+                Length = checked((ushort)(component.Length * sizeof(char))),
+                MaximumLength = checked((ushort)((component.Length + 1) * sizeof(char))),
+                Buffer = componentBuffer
+            };
+
+            unicodeStringPointer = Marshal.AllocHGlobal(Marshal.SizeOf<UnicodeStringNative>());
+            Marshal.StructureToPtr(unicodeString, unicodeStringPointer, fDeleteOld: false);
+
+            var objectAttributes = new ObjectAttributesNative
+            {
+                Length = (uint)Marshal.SizeOf<ObjectAttributesNative>(),
+                RootDirectory = parentDirectory.DangerousGetHandle(),
+                ObjectName = unicodeStringPointer,
+                Attributes = ObjCaseInsensitive,
+                SecurityDescriptor = IntPtr.Zero,
+                SecurityQualityOfService = IntPtr.Zero
+            };
+
+            uint desiredAccess = isLeafFile
+                ? FileReadData | FileReadAttributes | Synchronize
+                : FileReadAttributes | FileTraverse | Synchronize;
+
+            uint shareAccess = isLeafFile
+                ? ShareRead
+                : ShareRead | ShareWrite | ShareDelete;
+
+            uint createOptions = FileOpenReparsePoint | FileSynchronousIoNonAlert;
+            if (isLeafFile)
+            {
+                createOptions |= FileNonDirectoryFile;
+            }
+
+            int status = Native.NtCreateFile(
+                out SafeFileHandle openedHandle,
+                desiredAccess,
+                ref objectAttributes,
+                out _,
+                IntPtr.Zero,
+                FileAttributeNormal,
+                shareAccess,
+                FileOpen,
+                createOptions,
+                IntPtr.Zero,
+                0);
+
+            if (status < 0)
+            {
+                openedHandle?.Dispose();
+                throw new BrokerPackageVerificationException(
+                    "BROKER_ROOTED_RELATIVE_OPEN_FAILED",
+                    "NtCreateFile relative to a retained directory handle failed with NTSTATUS 0x" +
+                    unchecked((uint)status).ToString("X8", System.Globalization.CultureInfo.InvariantCulture) + ".");
+            }
+
+            if (openedHandle is null || openedHandle.IsInvalid)
+            {
+                openedHandle?.Dispose();
+                throw new BrokerPackageVerificationException(
+                    "BROKER_ROOTED_RELATIVE_HANDLE_INVALID",
+                    "NtCreateFile returned an invalid handle.");
+            }
+
+            return openedHandle;
+        }
+        finally
+        {
+            if (unicodeStringPointer != IntPtr.Zero)
+            {
+                Marshal.FreeHGlobal(unicodeStringPointer);
+            }
+
+            Marshal.FreeHGlobal(componentBuffer);
+        }
+    }
+
+    private static void RequireDirectoryNotReparse(
+        SafeFileHandle handle,
+        string failureCode)
+    {
+        FileAttributeTagInfoNative info = ReadFileAttributeTagInfo(handle);
+        if ((info.FileAttributes & FileAttributeReparsePoint) != 0)
+        {
+            throw new BrokerPackageVerificationException(
+                "BROKER_ROOTED_PATH_REPARSE_REJECTED",
+                "A path component opened relative to its retained parent handle is a reparse point.");
+        }
+
+        if ((info.FileAttributes & FileAttributeDirectory) == 0)
+        {
+            throw new BrokerPackageVerificationException(
+                failureCode,
+                "A parent component opened relative to its parent handle is not a directory.");
+        }
+    }
+
+    private static FileAttributeTagInfoNative ReadFileAttributeTagInfo(SafeFileHandle handle)
+    {
+        if (!Native.GetFileInformationByHandleEx(
+                handle,
+                FileAttributeTagInfoClass,
+                out FileAttributeTagInfoNative info,
+                (uint)Marshal.SizeOf<FileAttributeTagInfoNative>()))
+        {
+            throw Native.Failure("BROKER_ROOTED_FILE_ATTRIBUTE_QUERY_FAILED");
+        }
+
+        return info;
+    }
+
+    private static RootedFileIdentity ReadFileIdentity(SafeFileHandle handle)
+    {
+        if (!Native.GetFileInformationByHandleEx(
+                handle,
+                FileIdInfoClass,
+                out FileIdInfoNative info,
+                (uint)Marshal.SizeOf<FileIdInfoNative>()))
+        {
+            throw Native.Failure("BROKER_ROOTED_FILE_ID_QUERY_FAILED");
+        }
+
+        return new RootedFileIdentity(
+            info.VolumeSerialNumber,
+            info.FileIdLow,
+            info.FileIdHigh);
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct UnicodeStringNative
+    {
+        public ushort Length;
+        public ushort MaximumLength;
+        public IntPtr Buffer;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ObjectAttributesNative
+    {
+        public uint Length;
+        public IntPtr RootDirectory;
+        public IntPtr ObjectName;
+        public uint Attributes;
+        public IntPtr SecurityDescriptor;
+        public IntPtr SecurityQualityOfService;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct IoStatusBlockNative
+    {
+        public IntPtr Status;
+        public UIntPtr Information;
+    }
+
+    [StructLayout(LayoutKind.Sequential, Pack = 8)]
+    private struct FileAttributeTagInfoNative
+    {
+        public uint FileAttributes;
+        public uint ReparseTag;
+    }
+
+    [StructLayout(LayoutKind.Sequential, Pack = 8)]
+    private struct FileIdInfoNative
+    {
+        public ulong VolumeSerialNumber;
+        public ulong FileIdLow;
+        public ulong FileIdHigh;
+    }
+
+    private static class Native
+    {
+        [DllImport(
+            "kernel32.dll",
+            CharSet = CharSet.Unicode,
+            EntryPoint = "CreateFileW",
+            SetLastError = true)]
+        public static extern SafeFileHandle CreateFile(
+            string fileName,
+            uint desiredAccess,
+            uint shareMode,
+            IntPtr securityAttributes,
+            uint creationDisposition,
+            uint flagsAndAttributes,
+            IntPtr templateFile);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool GetFileInformationByHandleEx(
+            SafeFileHandle fileHandle,
+            int informationClass,
+            out FileAttributeTagInfoNative information,
+            uint bufferSize);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool GetFileInformationByHandleEx(
+            SafeFileHandle fileHandle,
+            int informationClass,
+            out FileIdInfoNative information,
+            uint bufferSize);
+
+        [DllImport("ntdll.dll", ExactSpelling = true)]
+        public static extern int NtCreateFile(
+            out SafeFileHandle fileHandle,
+            uint desiredAccess,
+            ref ObjectAttributesNative objectAttributes,
+            out IoStatusBlockNative ioStatusBlock,
+            IntPtr allocationSize,
+            uint fileAttributes,
+            uint shareAccess,
+            uint createDisposition,
+            uint createOptions,
+            IntPtr eaBuffer,
+            uint eaLength);
+
+        public static BrokerPackageVerificationException Failure(string code)
+        {
+            return new BrokerPackageVerificationException(
+                code + "_WIN32_" +
+                Marshal.GetLastWin32Error().ToString(System.Globalization.CultureInfo.InvariantCulture),
+                "A Windows handle-based file operation failed.");
+        }
+    }
 }
 
 internal static class BrokerProcessNativeMethods
