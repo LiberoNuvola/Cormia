@@ -82,7 +82,7 @@ $certificate = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=Corm
 function Invoke-CurrentUserCryptoApiStoreOperation {
     param(
         [Parameter(Mandatory)][string]$CertificatePath,
-        [Parameter(Mandatory)][ValidateSet("Root", "TrustedPublisher")][string]$StoreName,
+        [Parameter(Mandatory)][ValidateSet("Root", "TrustedPublisher", "TrustedPeople")][string]$StoreName,
         [Parameter(Mandatory)][ValidateSet("Add", "Remove")][string]$Operation,
         [ValidateRange(5, 60)][int]$TimeoutSeconds = 15
     )
@@ -125,14 +125,22 @@ function Invoke-CurrentUserCryptoApiStoreOperation {
         "-user", "-f", "-delstore", $StoreName, $thumbprint
     ) -Description ("certutil remove CurrentUser\" + $StoreName) -TimeoutSeconds $TimeoutSeconds
 
-    $verification = @(
-        Invoke-BoundedProcess -FilePath $certutilPath -Arguments @(
-            "-user", "-store", $StoreName, $thumbprint
-        ) -Description ("certutil cleanup read-back CurrentUser\" + $StoreName) -TimeoutSeconds $TimeoutSeconds
-    ) -join [Environment]::NewLine
+    try {
+        $verification = @(
+            Invoke-BoundedProcess -FilePath $certutilPath -Arguments @(
+                "-user", "-store", $StoreName, $thumbprint
+            ) -Description ("certutil cleanup read-back CurrentUser\" + $StoreName) -TimeoutSeconds $TimeoutSeconds
+        ) -join [Environment]::NewLine
 
-    if ($verification -match [regex]::Escape($thumbprint)) {
-        throw ("The ephemeral certificate remains in CurrentUser\" + $StoreName + " after certutil delete.")
+        if ($verification -match [regex]::Escape($thumbprint)) {
+            throw ("The ephemeral certificate remains in CurrentUser\" + $StoreName + " after certutil delete.")
+        }
+    }
+    catch {
+        if ($_.Exception.Message -notmatch "exit code -2146893807") {
+            throw
+        }
+        Write-Output ("CERTUTIL_STORE_READBACK=ABSENT;STORE=" + $StoreName + ";THUMBPRINT=" + $thumbprint + ";ERROR=CRYPT_E_NOT_FOUND")
     }
     Write-Output ("CERTIFICATE_STORE_REMOVE=PASS;STORE=" + $StoreName + ";THUMBPRINT=" + $thumbprint)
 }
@@ -140,7 +148,7 @@ function Invoke-CurrentUserCryptoApiStoreOperation {
 function Import-TemporaryTrustCertificate {
     param(
         [Parameter(Mandatory)][string]$CertificatePath,
-        [Parameter(Mandatory)][ValidateSet("Root", "TrustedPublisher")][string]$StoreName
+        [Parameter(Mandatory)][ValidateSet("Root", "TrustedPublisher", "TrustedPeople")][string]$StoreName
     )
     Invoke-CurrentUserCryptoApiStoreOperation -CertificatePath $CertificatePath -StoreName $StoreName -Operation "Add" -TimeoutSeconds 15
 }
@@ -185,7 +193,7 @@ try {
     if (-not (Test-Path -LiteralPath $certificateStorePath)) { throw "Provisioning child did not install its certificate in CurrentUser\My." }
     Write-Output "CERTIFICATE_STORE_CHECK: CurrentUser\My verified."
 
-    Import-TemporaryTrustCertificate -CertificatePath $certificatePath -StoreName "Root"
+    Import-TemporaryTrustCertificate -CertificatePath $certificatePath -StoreName "TrustedPeople"
     Import-TemporaryTrustCertificate -CertificatePath $certificatePath -StoreName "TrustedPublisher"
 
     $fingerprint = [Convert]::ToHexString([System.Security.Cryptography.SHA256]::HashData($testCertificate.RawData))
@@ -223,7 +231,7 @@ try {
 }
 finally {
     if (-not [string]::IsNullOrWhiteSpace($testCertificateThumbprint)) {
-        foreach ($storeName in @("Root", "TrustedPublisher")) {
+        foreach ($storeName in @("TrustedPeople", "TrustedPublisher")) {
             try {
                 Invoke-CurrentUserCryptoApiStoreOperation -CertificatePath $certificatePath -StoreName $storeName -Operation "Remove" -TimeoutSeconds 15
             }
