@@ -237,3 +237,16 @@ This distinguishes file identity from content equality. It does not authorize ar
 The underlying NT class 44 is not a public Win32 compatibility contract; it is dynamically resolved and fails closed. The run is hosted Windows Server 2025 only; target Windows 11 build 22631 remains untested. Operator roles unavailable, Host Authority preflight BLOCKED, package trust not production eligible, PA-04 v0.2 NOT ADOPTED, v0.1 unchanged.
 
 See the [broker package trust review](PA04_BROKER_PACKAGE_TRUST_AND_WINDOWS_INSTALLER_REALITY_REVIEW_2026-12-17.md) for precise limits.
+
+
+## 19. Windows host compatibility probe — Server CI PASS, target desktop pending (17 December 2026)
+
+The GUI host probe has been added at tests/qualification/pa04-process-image-host-probe/. Final workflow [#49996008440](https://github.com/LiberoNuvola/Cormia/actions/runs/49996008440) is SUCCESS on both matrix runners:
+- Windows Server 2022 build 20348: NtQueryInformationProcess export present; ProcessImageFileMapping positive 0x00000000; byte-identical copy with distinct FILE_ID_INFO rejected with 0xC0000001.
+- Windows Server 2025 build 26100: same expected positive/negative results.
+
+The workflow publishes a source-only GUI ZIP (artifact Cormia-PA04-Windows-Host-Probe-windows-2025, ID 17089467464; seven-day retention). It uses Windows PowerShell and no .NET 10 SDK. Double-clicking its CMD launcher opens a small Windows Forms UI; it makes only temporary per-user copy fixtures and no persistent system changes.
+
+**Target Windows 11 build 22631 still has no result.** The probe is ready for local execution, but the CI evidence must not be presented as a local host check. Only after the local report is returned can the compatibility dependency be evaluated for the user's target. The test does not qualify broker publisher, revocation/time/update policy, install root/DACL, service identity, enrollment or consent.
+
+Separate exact-image and hard-link/copy evidence: #49992536070 and #49993351887. All provider gates remain closed; ProductionEligible=false, operator roles unavailable, Host Authority preflight BLOCKED, PA-04 v0.2 NOT ADOPTED.

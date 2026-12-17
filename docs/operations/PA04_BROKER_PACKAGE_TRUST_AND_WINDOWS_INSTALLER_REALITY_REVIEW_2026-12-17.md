@@ -481,3 +481,39 @@ ProcessImageFileMapping remains NT information class 44, not a public Win32 comp
 The fixture remains the signed PowerShell 7 runner executable, not a Cormia broker. Revocation checks remain disabled/cache-only; timestamp/expiry, trusted UTC, signer rotation/compromise/recovery, signed release/update manifest, anti-downgrade persistence, package identity/MSIX integrity, installer/updater, actual Host Authority service/DACL, operator enrollment and consent remain unqualified.
 
 **Status:** exact process-image file-object identity, hard-link alias semantics and distinct-copy rejection are demonstrated on hosted Windows. Package-trust provider remains candidate-only; ProductionEligible=false; Host Authority operator roles remain unavailable; preflight remains BLOCKED; PA-04 v0.2 NOT ADOPTED and active v0.1 unchanged.
+
+
+## 20. Target-host compatibility probe — GUI package prepared; Windows 11 22631 execution pending (17 December 2026)
+
+A minimal local Windows Forms probe is now included under tests/qualification/pa04-process-image-host-probe/. It is designed to answer the compatibility question on the actual Cormia host without installing a service, driver, broker, certificate, key or SDK.
+
+### Hosted CI evidence
+
+[Run #49995647157](https://github.com/LiberoNuvola/Cormia/actions/runs/49995647157) and the final packaged run [#49996008440](https://github.com/LiberoNuvola/Cormia/actions/runs/49996008440) both completed **SUCCESS** on Windows Server 2022 and Windows Server 2025.
+
+The probe ran under Windows PowerShell and reported:
+- Server 2022 runner, OS build 20348: NtQueryInformationProcess export available; class 44 positive result 0x00000000; byte-identical copy has a distinct FILE_ID_INFO and returns 0xC0000001; RESULT PASS.
+- Server 2025 runner, OS build 26100: the same positive and negative results; RESULT PASS.
+
+This supplements the primary signed-process/pipe integration [run #49993351887](https://github.com/LiberoNuvola/Cormia/actions/runs/49993351887), which separately proved hard-link alias acceptance for the same file object and rejection of a byte-identical copy with a distinct file object.
+
+### Local GUI utility
+
+The latest workflow uploaded artifact Cormia-PA04-Windows-Host-Probe-windows-2025 (artifact ID 17089467464, expires 24 December 2026). It contains only:
+- README.md;
+- Run-PA04ProcessImageMappingHostProbe.cmd;
+- Test-PA04ProcessImageMappingHost.ps1.
+
+The launcher opens the Windows Forms probe without showing a terminal window. It uses Windows PowerShell already present in Windows 10/11 and Add-Type to compile the small native interop helper; it does not require the .NET 10 SDK. The script opens the current PowerShell process image, checks class 44 positive, creates a byte-identical copy in a per-user temporary directory on the same volume, expects that copy to be rejected, then deletes the temporary directory. It does not create a hard link to a protected Windows system executable; that alias case remains separately proven in hosted CI.
+
+The exact local package provided to the operator has SHA-256:
+
+`4909eb8bb7137ace9371e29f0fa2d06739b79eba78195068aed7235d92c36a8c`
+
+### Critical status distinction
+
+**Windows 11 build 22631 has not yet been executed.** The two CI runners are Server 2022/2025, not the user's desktop OS. The local GUI probe is prepared and delivered, but no result may be inferred until it is run on the target PC and its report is reviewed.
+
+A PASS on build 22631 would demonstrate only that this OS build exposes class 44 and returns the expected positive/negative semantics for the current PowerShell image. It would not authorize a Cormia broker or qualify a production provider. A BLOCKED result means the unpackaged Win32 option cannot rely on class 44 on that host without a reviewed alternative (for example a package-identity/integrity design).
+
+Production gates still open: real Cormia package/publisher/version policy, WinTrust revocation/time/timestamp/rotation, authenticated release/update chain and anti-downgrade continuity, protected installation root and measured DACL, actual Host Authority service identity, enrollment, consent UI/receipt and end-to-end composition. ProductionEligible=false; Host Authority operator roles unavailable; preflight BLOCKED; PA-04 v0.2 NOT ADOPTED; active v0.1 unchanged.

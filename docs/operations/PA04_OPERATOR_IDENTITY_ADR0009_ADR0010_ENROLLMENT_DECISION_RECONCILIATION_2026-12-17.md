@@ -345,3 +345,14 @@ This does not mean arbitrary hard links or directories are automatically trusted
 The result remains a hosted Windows Server 2025 fixture. ProcessImageFileMapping (NT class 44) is undocumented as a public Win32 contract and must remain dynamically resolved/fail-closed; the target Windows 11 build 22631 still needs qualification. No Cormia broker, signer lifecycle, revocation/time/rotation/update chain, service/DACL, operator enrollment or consent provider is qualified.
 
 The detailed evidence and interpretation are in the [PA-04 Broker Package Trust review](PA04_BROKER_PACKAGE_TRUST_AND_WINDOWS_INSTALLER_REALITY_REVIEW_2026-12-17.md). ProductionEligible=false; operator identity/consent unavailable; preflight BLOCKED; PA-04 v0.2 NOT ADOPTED; active v0.1 unchanged.
+
+
+## 19. Local Windows 11 compatibility probe prepared (17 December 2026)
+
+The native class-44 check has passed on two hosted Windows generations: [run #49996008440 SUCCESS](https://github.com/LiberoNuvola/Cormia/actions/runs/49996008440), Windows Server 2022 build 20348 and Server 2025 build 26100. Both report NtQueryInformationProcess present, ProcessImageFileMapping positive status 0x00000000 for the current executable, and expected rejection status 0xC0000001 for a byte-identical copy with distinct FILE_ID_INFO.
+
+A small GUI probe has been added under tests/qualification/pa04-process-image-host-probe/. Its artifact is published by the successful workflow; it runs in Windows PowerShell, requires no .NET 10 SDK and does not install a service or alter system configuration. It checks the current process image and distinct-copy negative case, using a per-user same-volume temporary folder. The separate hard-link semantics remain covered by run #49993351887.
+
+**The target Windows 11 build 22631 is not yet tested.** The local ZIP is prepared; until the user runs it and returns its report, the unpackaged Win32 class-44 dependency is not qualified for the target host. Even a local PASS will remain compatibility evidence only, not production broker trust.
+
+The broker review contains the package link, checksum and remaining gates. No production role/provider is promoted; operator identity/consent unavailable; preflight BLOCKED; PA-04 v0.2 NOT ADOPTED; active v0.1 unchanged.
