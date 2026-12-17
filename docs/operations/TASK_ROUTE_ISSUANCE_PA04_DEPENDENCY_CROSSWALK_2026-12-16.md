@@ -250,3 +250,16 @@ The workflow publishes a source-only GUI ZIP (artifact Cormia-PA04-Windows-Host-
 **Target Windows 11 build 22631 still has no result.** The probe is ready for local execution, but the CI evidence must not be presented as a local host check. Only after the local report is returned can the compatibility dependency be evaluated for the user's target. The test does not qualify broker publisher, revocation/time/update policy, install root/DACL, service identity, enrollment or consent.
 
 Separate exact-image and hard-link/copy evidence: #49992536070 and #49993351887. All provider gates remain closed; ProductionEligible=false, operator roles unavailable, Host Authority preflight BLOCKED, PA-04 v0.2 NOT ADOPTED.
+
+
+## 20. Signed C# pipe-client fixture — CI provisioning/trust-store blocker (17 December 2026)
+
+The signed C# client integration is still a qualification candidate. The original code change is [c482316](https://github.com/LiberoNuvola/Cormia/commit/c482316d4f836b94ade30c259fb16a7fca9c148d), intended to prove actual pipe-handle PID → retained process handle → image path → same open file handle to WinVerifyTrust → exact signer/product/version and class-44 image-file-object match → ACK → process exit.
+
+[Run #49985480683](https://github.com/LiberoNuvola/Cormia/actions/runs/49985480683) was cancelled before it produced certificate output. The bounded provisioning diagnostic [e23408c](https://github.com/LiberoNuvola/Cormia/commit/e23408cc4f36a40af2628c36fe56915b90341006) proved certificate creation completes in about 1.4 seconds and the cert is present in CurrentUser\My.
+
+The next diagnostic [run #50125700820](https://github.com/LiberoNuvola/Cormia/actions/runs/50125700820) exposed `Import-Certificate` failing with `UI is not allowed in this operation` on CurrentUser\Root. Replacing the import path with .NET X509Store in [commit 2eb9f4f](https://github.com/LiberoNuvola/Cormia/commit/2eb9f4f4dd001e2ef33e9943247aa31fd3cbe475) moved the failure: [run #50125949643](https://github.com/LiberoNuvola/Cormia/actions/runs/50125949643) timed out after three minutes at `X509Store.Open(CurrentUser\Root, ReadWrite)`. The job still built the native verifier harness successfully with zero warnings/errors; no C# client fixture build, SignTool signing, WinVerifyTrust or live pipe process/image test ran in this attempt.
+
+This is a hosted-runner user certificate-store provisioning failure, not a result against WinTrust or NtQueryInformationProcess class 44. No change to revocation, time, signer pin or trust policy is justified from this evidence. A bounded CryptoAPI CurrentUser-only probe is the next candidate, but it must be separately reviewed and read back by exact thumbprint before use. Do not write to LocalMachine or silently remove root-chain trust requirements.
+
+No provider promotion: ProductionEligible=false; Host Authority preflight BLOCKED; host.operator.identity and host.operator.consent unavailable; PA-04 v0.2 NOT ADOPTED; active v0.1 schema/resolver unchanged. Target Windows 11 build 22631 local class-44 compatibility probe, signer revocation/time/rotation, updater/release provenance, installed broker identity, DACL, enrollment and consent remain open.
