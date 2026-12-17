@@ -7,7 +7,11 @@ if ($LASTEXITCODE -ne 0 -or $sdk -ne $expectedSdk) {
     throw "Expected .NET SDK $expectedSdk; resolved '$sdk'."
 }
 
-$signToolRoot = Join-Path "$($env:ProgramFiles(x86))" "Windows Kits\10\bin"
+$programFilesX86 = [Environment]::GetFolderPath([Environment+SpecialFolder]::ProgramFilesX86)
+if ([string]::IsNullOrWhiteSpace($programFilesX86)) {
+    throw "Program Files (x86) root was not available."
+}
+$signToolRoot = Join-Path $programFilesX86 "Windows Kits\10\bin"
 $signTool = Get-ChildItem -LiteralPath $signToolRoot -Filter "signtool.exe" -File -Recurse -ErrorAction Stop |
     Where-Object { $_.DirectoryName -match "\\x64$" } |
     Sort-Object FullName -Descending |
@@ -33,6 +37,7 @@ try {
         -CertStoreLocation "Cert:\CurrentUser\My" `
         -KeyAlgorithm RSA `
         -KeyLength 2048 `
+        -KeyExportPolicy Exportable `
         -HashAlgorithm SHA256 `
         -NotAfter $notAfter
 

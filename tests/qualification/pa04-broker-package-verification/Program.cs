@@ -270,11 +270,12 @@ internal static class BrokerArtifactVerifier
             SignatureSettings = IntPtr.Zero
         };
 
+        Guid actionIdentifier = AuthenticodeVerifyAction;
         try
         {
             return NativeWinTrust.WinVerifyTrust(
                 new IntPtr(-1),
-                ref AuthenticodeVerifyAction,
+                ref actionIdentifier,
                 ref trustData);
         }
         finally
@@ -282,7 +283,7 @@ internal static class BrokerArtifactVerifier
             trustData.StateAction = StateActionClose;
             _ = NativeWinTrust.WinVerifyTrust(
                 new IntPtr(-1),
-                ref AuthenticodeVerifyAction,
+                ref actionIdentifier,
                 ref trustData);
 
             Marshal.FreeHGlobal(fileInfoPointer);
