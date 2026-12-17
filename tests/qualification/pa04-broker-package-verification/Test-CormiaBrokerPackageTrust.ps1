@@ -40,7 +40,7 @@ function Invoke-BoundedProcess {
 function Invoke-BoundedCertificateProvisioning {
     param([Parameter(Mandatory)][string]$OutputPath, [ValidateRange(5, 120)][int]$TimeoutSeconds = 30)
 
-    # Isolate Windows certificate provider/CNG work in a killable child process.
+    # Isolate certificate provider/CNG work in a killable child process.
     $certificateScript = @'
 $ErrorActionPreference = "Stop"
 $certificate = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=Cormia PA-04 Ephemeral Broker Fixture" -CertStoreLocation "Cert:\CurrentUser\My" -KeyAlgorithm RSA -KeyLength 2048 -HashAlgorithm SHA256 -KeyExportPolicy Exportable -NotBefore (Get-Date).AddMinutes(-5) -NotAfter (Get-Date).AddDays(2)
@@ -68,7 +68,7 @@ $certificate = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=Corm
         catch { Write-Warning ("Could not terminate certificate provisioning child: " + $_.Exception.Message) }
         $stdout = $stdoutTask.GetAwaiter().GetResult()
         $stderr = $stderrTask.GetAwaiter().GetResult()
-        throw "Ephemeral certificate provisioning timed out after $TimeoutSeconds seconds; provider/CNG operation did not complete. STDOUT: $stdout STDERR: $stderr"
+        throw "Ephemeral certificate provisioning timed out after $TimeoutSeconds seconds. STDOUT: $stdout STDERR: $stderr"
     }
     $stdout = $stdoutTask.GetAwaiter().GetResult()
     $stderr = $stderrTask.GetAwaiter().GetResult()
@@ -77,6 +77,48 @@ $certificate = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=Corm
     if ($process.ExitCode -ne 0) { throw "Certificate provisioning child failed with exit code $($process.ExitCode)." }
     if (-not (Test-Path -LiteralPath $OutputPath -PathType Leaf)) { throw "Certificate child exited without writing its DER output." }
     Write-Output "CERTIFICATE_PROVISIONING: completed within timeout."
+}
+
+function Import-TemporaryTrustCertificate {
+    param(
+        [Parameter(Mandatory)][string]$CertificatePath,
+        [Parameter(Mandatory)][string]$StoreName,
+        [ValidateRange(5, 60)][int]$TimeoutSeconds = 15
+    )
+    $script = @'
+$ErrorActionPreference = "Stop"
+$certificate = Import-Certificate -FilePath $env:CORMIA_PA04_CERT_PATH -CertStoreLocation ("Cert:\CurrentUser\" + $env:CORMIA_PA04_STORE_NAME)
+if ($null -eq $certificate) { throw "Import-Certificate returned no certificate object." }
+[Console]::WriteLine("CERTIFICATE_STORE_IMPORT=" + $env:CORMIA_PA04_STORE_NAME + ";THUMBPRINT=" + $certificate.Thumbprint)
+'@
+    $encoded = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($script))
+    $info = [System.Diagnostics.ProcessStartInfo]::new()
+    $info.FileName = (Get-Process -Id $PID).Path
+    $info.UseShellExecute = $false
+    $info.CreateNoWindow = $true
+    $info.RedirectStandardOutput = $true
+    $info.RedirectStandardError = $true
+    foreach ($argument in @("-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", $encoded)) { [void]$info.ArgumentList.Add($argument) }
+    $info.Environment["CORMIA_PA04_CERT_PATH"] = $CertificatePath
+    $info.Environment["CORMIA_PA04_STORE_NAME"] = $StoreName
+
+    Write-Output "CERTIFICATE_STORE_IMPORT: starting CurrentUser\$StoreName (timeout ${TimeoutSeconds}s)."
+    $process = [System.Diagnostics.Process]::new()
+    $process.StartInfo = $info
+    if (-not $process.Start()) { throw "Could not start import process for CurrentUser\$StoreName." }
+    $outTask = $process.StandardOutput.ReadToEndAsync()
+    $errTask = $process.StandardError.ReadToEndAsync()
+    if (-not $process.WaitForExit($TimeoutSeconds * 1000)) {
+        try { $process.Kill($true); $process.WaitForExit() } catch { }
+        $out = $outTask.GetAwaiter().GetResult()
+        $err = $errTask.GetAwaiter().GetResult()
+        throw "Import into CurrentUser\$StoreName timed out after $TimeoutSeconds seconds. STDOUT: $out STDERR: $err"
+    }
+    $out = $outTask.GetAwaiter().GetResult()
+    $err = $errTask.GetAwaiter().GetResult()
+    if (-not [string]::IsNullOrWhiteSpace($out)) { Write-Output $out.TrimEnd() }
+    if (-not [string]::IsNullOrWhiteSpace($err)) { Write-Output $err.TrimEnd() }
+    if ($process.ExitCode -ne 0) { throw "Import into CurrentUser\$StoreName failed with exit code $($process.ExitCode)." }
 }
 
 $expectedSdk = "10.0.405"
@@ -109,21 +151,31 @@ try {
     Write-Output "Creating one ephemeral Code Signing certificate for this isolated Windows qualification run."
     Invoke-BoundedCertificateProvisioning -OutputPath $certificatePath -TimeoutSeconds 30
 
+    Write-Output "CERTIFICATE_OBJECT: loading public DER certificate."
     $testCertificate = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new([System.IO.File]::ReadAllBytes($certificatePath))
     $testCertificateThumbprint = $testCertificate.Thumbprint
+    Write-Output ("CERTIFICATE_OBJECT: loaded; thumbprint=" + $testCertificateThumbprint)
+
     $certificateStorePath = "Cert:\CurrentUser\My\$testCertificateThumbprint"
-    if (-not (Test-Path -LiteralPath $certificateStorePath)) { throw "The isolated child did not install its certificate in CurrentUser\My." }
-    Import-Certificate -FilePath $certificatePath -CertStoreLocation "Cert:\CurrentUser\Root" | Out-Null
-    Import-Certificate -FilePath $certificatePath -CertStoreLocation "Cert:\CurrentUser\TrustedPublisher" | Out-Null
+    Write-Output "CERTIFICATE_STORE_CHECK: checking CurrentUser\My."
+    if (-not (Test-Path -LiteralPath $certificateStorePath)) { throw "Provisioning child did not install its certificate in CurrentUser\My." }
+    Write-Output "CERTIFICATE_STORE_CHECK: CurrentUser\My verified."
+
+    Import-TemporaryTrustCertificate -CertificatePath $certificatePath -StoreName "Root" -TimeoutSeconds 15
+    Import-TemporaryTrustCertificate -CertificatePath $certificatePath -StoreName "TrustedPublisher" -TimeoutSeconds 15
+
     $fingerprint = [Convert]::ToHexString([System.Security.Cryptography.SHA256]::HashData($testCertificate.RawData))
     Write-Output ("Ephemeral signer certificate provisioned. Thumbprint: " + $testCertificateThumbprint)
 
+    Write-Output "C# FIXTURE BUILD: starting."
     Invoke-BoundedProcess -FilePath "dotnet" -Arguments @("build", ".\BrokerFixture.Approved.csproj", "--configuration", "Release", "--output", $unsignedDirectory, "--nologo") -Description "Build ephemeral signed C# Named Pipe client fixture" -TimeoutSeconds 90
+    Write-Output "C# FIXTURE BUILD: completed."
     if (-not (Test-Path -LiteralPath $approvedExe -PathType Leaf)) { throw "The signed process fixture executable was not produced." }
     Copy-Item -LiteralPath $approvedExe -Destination $unsignedExe
 
-    Write-Output "Signing the C# Named Pipe process fixture with the ephemeral Code Signing certificate."
+    Write-Output "SIGNTOOL: starting embedded Authenticode signing."
     Invoke-BoundedProcess -FilePath $signToolPath -Arguments @("sign", "/fd", "SHA256", "/s", "My", "/sha1", $testCertificateThumbprint, $approvedExe) -Description "Sign ephemeral C# pipe-client PE fixture" -TimeoutSeconds 30
+    Write-Output "SIGNTOOL: completed."
     $signature = Get-AuthenticodeSignature -FilePath $approvedExe
     if ($signature.Status -ne "Valid" -or $null -eq $signature.SignerCertificate) { throw "The ephemeral C# pipe-client fixture did not verify as Authenticode-valid." }
     if ($signature.SignerCertificate.Thumbprint -ne $testCertificateThumbprint) { throw "The C# pipe-client fixture was signed by an unexpected certificate." }
