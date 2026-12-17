@@ -89,6 +89,15 @@ internal static class Program
             Console.WriteLine("Higher minimum-version floor enforced: PASS");
             Console.WriteLine("Wrong product identity rejected: PASS");
 
+            Console.WriteLine("CHECK: reject a signed executable reached through a reparse-point parent directory");
+            Console.Out.Flush();
+            RunReparseAncestorNegativeTest(
+                approvedPath,
+                pinnedSignerSha256,
+                expectedProduct,
+                minimumVersion);
+            Console.WriteLine("Parent-directory reparse point rejected: PASS");
+
             Console.WriteLine("CHECK: authenticated Named Pipe PID -> retained process handle -> same file handle passed to WinVerifyTrust");
             Console.Out.Flush();
             RunNamedPipeProcessImageBindingTest(
@@ -98,7 +107,7 @@ internal static class Program
                 minimumVersion,
                 pipeClientScriptPath);
             Console.WriteLine("Named Pipe process-image/file-handle binding: PASS");
-            Console.WriteLine("PA-04 broker package-verification native qualification: 6 file assertions + 1 process-image binding test PASS");
+            Console.WriteLine("PA-04 broker package-verification native qualification: 6 file assertions + 1 reparse negative + 3 pipe-binding checks + 1 live binding PASS");
             Console.WriteLine("ProductionEligible=false; PowerShell 7 runner executable is only an OS-signed process fixture; no Cormia broker or Host Authority wiring.");
             Console.WriteLine("Scope: pipe-derived PID, retained process handle, process image path, stable open image handle and handle-bound WinVerifyTrust; no revocation/time/rotation qualification or production update policy.");
             return 0;
@@ -144,6 +153,69 @@ internal static class Program
             Math.Max(0, version.Revision));
     }
 
+
+    private static void RunReparseAncestorNegativeTest(
+        string approvedExecutablePath,
+        string pinnedSignerSha256,
+        string expectedProduct,
+        Version minimumVersion)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            throw new PlatformNotSupportedException("Windows is required for the reparse-point test.");
+        }
+
+        string root = Path.Combine(
+            Path.GetTempPath(),
+            "cormia-pa04-reparse-" + Guid.NewGuid().ToString("N"));
+        string targetDirectory = Path.Combine(root, "target");
+        string reparseDirectory = Path.Combine(root, "alias");
+        string targetExecutable = Path.Combine(targetDirectory, Path.GetFileName(approvedExecutablePath));
+        string reparseExecutable = Path.Combine(reparseDirectory, Path.GetFileName(approvedExecutablePath));
+
+        try
+        {
+            Directory.CreateDirectory(targetDirectory);
+            File.Copy(approvedExecutablePath, targetExecutable, overwrite: false);
+
+            const int SymbolicLinkFlagDirectory = 0x1;
+            const int SymbolicLinkFlagAllowUnprivilegedCreate = 0x2;
+            if (!BrokerTestNativeMethods.CreateSymbolicLink(
+                    reparseDirectory,
+                    targetDirectory,
+                    SymbolicLinkFlagDirectory | SymbolicLinkFlagAllowUnprivilegedCreate))
+            {
+                throw new InvalidOperationException(
+                    "Could not create the directory reparse fixture; Win32=" +
+                    Marshal.GetLastWin32Error().ToString(System.Globalization.CultureInfo.InvariantCulture));
+            }
+
+            ExpectFailure(
+                () => BrokerArtifactVerifier.Verify(
+                    reparseExecutable,
+                    pinnedSignerSha256,
+                    expectedProduct,
+                    minimumVersion),
+                "BROKER_PATH_ANCESTOR_REPARSE_REJECTED");
+        }
+        finally
+        {
+            if (Directory.Exists(reparseDirectory))
+            {
+                Directory.Delete(reparseDirectory);
+            }
+
+            if (Directory.Exists(targetDirectory))
+            {
+                Directory.Delete(targetDirectory, recursive: true);
+            }
+
+            if (Directory.Exists(root))
+            {
+                Directory.Delete(root);
+            }
+        }
+    }
 
     private static void RunNamedPipeProcessImageBindingTest(
         string signedClientPath,
@@ -203,10 +275,31 @@ internal static class Program
                 throw new InvalidOperationException("The pipe client did not send the expected bounded test frame.");
             }
 
+            uint childProcessId = checked((uint)child.Id);
+            ExpectFailure(
+                () => BrokerArtifactVerifier.VerifyNamedPipeClient(
+                    server.SafePipeHandle,
+                    expectedProcessId: checked(childProcessId + 1),
+                    normalizedClientPath,
+                    pinnedSignerSha256,
+                    expectedProduct,
+                    minimumVersion),
+                "BROKER_PIPE_CLIENT_PID_MISMATCH");
+
+            ExpectFailure(
+                () => BrokerArtifactVerifier.VerifyNamedPipeClient(
+                    server.SafePipeHandle,
+                    expectedProcessId: childProcessId,
+                    normalizedClientPath + ".mismatch",
+                    pinnedSignerSha256,
+                    expectedProduct,
+                    minimumVersion),
+                "BROKER_PIPE_PROCESS_IMAGE_PATH_MISMATCH");
+
             using BrokerProcessImageLease lease =
                 BrokerArtifactVerifier.VerifyNamedPipeClient(
                     server.SafePipeHandle,
-                    expectedProcessId: checked((uint)child.Id),
+                    expectedProcessId: childProcessId,
                     normalizedClientPath,
                     pinnedSignerSha256,
                     expectedProduct,
@@ -240,6 +333,8 @@ internal static class Program
             Assert(lease.WaitForExit(5000),
                 "The retained process handle must observe the exact pipe client's exit.");
 
+            Console.WriteLine("Mismatched pipe PID rejected: PASS");
+            Console.WriteLine("Mismatched process image path rejected: PASS");
             Console.WriteLine("Pipe PID matched child process: PASS");
             Console.WriteLine("Process-handle image path matched signed fixture: PASS");
             Console.WriteLine("WinVerifyTrust used the same still-open image file handle: PASS");
@@ -439,16 +534,71 @@ internal static class BrokerArtifactVerifier
         }
     }
 
+    private static void RequireNoReparsePointAncestors(string fullPath)
+    {
+        string root = Path.GetPathRoot(fullPath)
+            ?? throw new BrokerPackageVerificationException(
+                "BROKER_PATH_ROOT_INVALID",
+                "Broker artifact path has no filesystem root.");
+
+        string relative = fullPath[root.Length..];
+        string[] components = relative.Split(
+            new[] { Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar },
+            StringSplitOptions.RemoveEmptyEntries);
+
+        // The leaf is checked separately by OpenStableImage. This walk rejects
+        // directory junctions/symlinks in every parent component before opening it.
+        string current = root;
+        for (int index = 0; index < components.Length - 1; index++)
+        {
+            current = Path.Combine(current, components[index]);
+            FileAttributes attributes;
+            try
+            {
+                attributes = File.GetAttributes(current);
+            }
+            catch (Exception exception) when (
+                exception is IOException || exception is UnauthorizedAccessException)
+            {
+                throw new BrokerPackageVerificationException(
+                    "BROKER_PATH_COMPONENT_UNAVAILABLE",
+                    "A parent component of the broker artifact path could not be inspected.");
+            }
+
+            if ((attributes & FileAttributes.ReparsePoint) != 0)
+            {
+                throw new BrokerPackageVerificationException(
+                    "BROKER_PATH_ANCESTOR_REPARSE_REJECTED",
+                    "A parent directory of the broker artifact is a reparse point.");
+            }
+
+            if ((attributes & FileAttributes.Directory) == 0)
+            {
+                throw new BrokerPackageVerificationException(
+                    "BROKER_PATH_PARENT_NOT_DIRECTORY",
+                    "A parent component of the broker artifact path is not a directory.");
+            }
+        }
+    }
+
     private static FileStream OpenStableImage(string filePath, out string fullPath)
     {
-        if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath))
+        if (string.IsNullOrWhiteSpace(filePath))
+        {
+            throw new BrokerPackageVerificationException(
+                "BROKER_FILE_NOT_FOUND",
+                "Broker artifact path is empty.");
+        }
+
+        fullPath = Path.GetFullPath(filePath);
+        RequireNoReparsePointAncestors(fullPath);
+        if (!File.Exists(fullPath))
         {
             throw new BrokerPackageVerificationException(
                 "BROKER_FILE_NOT_FOUND",
                 "Broker artifact does not exist.");
         }
 
-        fullPath = Path.GetFullPath(filePath);
         FileAttributes attributes = File.GetAttributes(fullPath);
         if ((attributes & FileAttributes.Directory) != 0 ||
             (attributes & FileAttributes.ReparsePoint) != 0)
@@ -882,6 +1032,20 @@ internal sealed class BrokerProcessImageLease : IDisposable
         _processHandle?.Dispose();
         _processHandle = null;
     }
+}
+
+internal static class BrokerTestNativeMethods
+{
+    [DllImport(
+        "kernel32.dll",
+        CharSet = CharSet.Unicode,
+        EntryPoint = "CreateSymbolicLinkW",
+        SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool CreateSymbolicLink(
+        string symbolicLinkPath,
+        string targetPath,
+        int flags);
 }
 
 internal static class BrokerProcessNativeMethods
