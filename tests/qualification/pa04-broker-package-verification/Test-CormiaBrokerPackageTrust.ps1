@@ -54,6 +54,7 @@ try {
         -CertStoreLocation "Cert:\CurrentUser\My" `
         -KeyAlgorithm RSA `
         -KeyLength 2048 `
+        -KeyExportPolicy Exportable `
         -HashAlgorithm SHA256 `
         -NotAfter $notAfter
 
