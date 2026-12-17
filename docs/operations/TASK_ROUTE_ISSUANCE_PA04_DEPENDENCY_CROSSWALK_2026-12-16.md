@@ -263,3 +263,22 @@ The next diagnostic [run #50125700820](https://github.com/LiberoNuvola/Cormia/ac
 This is a hosted-runner user certificate-store provisioning failure, not a result against WinTrust or NtQueryInformationProcess class 44. No change to revocation, time, signer pin or trust policy is justified from this evidence. A bounded CryptoAPI CurrentUser-only probe is the next candidate, but it must be separately reviewed and read back by exact thumbprint before use. Do not write to LocalMachine or silently remove root-chain trust requirements.
 
 No provider promotion: ProductionEligible=false; Host Authority preflight BLOCKED; host.operator.identity and host.operator.consent unavailable; PA-04 v0.2 NOT ADOPTED; active v0.1 schema/resolver unchanged. Target Windows 11 build 22631 local class-44 compatibility probe, signer revocation/time/rotation, updater/release provenance, installed broker identity, DACL, enrollment and consent remain open.
+
+
+## 21. C# PE client / Authenticode peer-trust experiment — hosted runner boundary (17 December 2026)
+
+A focused series separated certificate-store provisioning from the native process verifier:
+
+- [#50137652783](https://github.com/LiberoNuvola/Cormia/actions/runs/50137652783) and [#50138044757](https://github.com/LiberoNuvola/Cormia/actions/runs/50138044757): CryptoAPI can open CurrentUser Root, but encoded-certificate addition stalls.
+- [#50138443703](https://github.com/LiberoNuvola/Cormia/actions/runs/50138443703): `certutil -user -f -addstore Root` also stalls; exact certificate deletion and absence read-back succeed.
+- [#50138834078](https://github.com/LiberoNuvola/Cormia/actions/runs/50138834078): certutil successfully adds and reads back the ephemeral leaf in CurrentUser\TrustedPeople and CurrentUser\TrustedPublisher; the C# PE fixture builds and SignTool embeds its signature. The OS Authenticode summary is `UnknownError` because its chain terminates at an untrusted root.
+- [#50139191090](https://github.com/LiberoNuvola/Cormia/actions/runs/50139191090): native same-handle WinVerifyTrust returns `0x800B0109` (`CERT_E_UNTRUSTEDROOT`). Peer trust in TrustedPeople plus TrustedPublisher does not satisfy the standard Authenticode action.
+- [#50139461384](https://github.com/LiberoNuvola/Cormia/actions/runs/50139461384): the stale PowerShell launch contract in the native harness was corrected; the signed C# client is now described by its real `--pipe-client <pipeName>` arguments. The run still stops at the expected fail-closed WinVerifyTrust root-chain block, before Named Pipe process execution.
+
+The run sequence proves an isolated C# PE build/sign step and the per-user store add/read-back/cleanup mechanics. It does **not** prove a trusted C# client process, process-to-image binding, ACK or exit. The earlier PowerShell 7 signed-process integration is a separate fixture. Do not reclassify this as an end-to-end C# broker pass.
+
+The hosted non-interactive environment cannot add the self-signed test leaf to CurrentUser Root through the tested Import-Certificate, X509Store, CryptoAPI or certutil routes. TrustedPeople is not equivalent to Root for standard Authenticode. No custom WinTrust flag, LocalMachine import, direct registry mutation or trust-policy weakening is permitted to force a pass.
+
+Next gate: select a dedicated Windows qualification environment where an explicit interactive CurrentUser root trust operation and exact-thumbprint cleanup can be performed, or approve a pre-provisioned test signer chain rooted in that environment. Maintain the native WinTrust fail-closed path.
+
+**No adoption:** `ProductionEligible=false`; Host Authority preflight BLOCKED; `host.operator.identity` / `host.operator.consent` unavailable; PA-04 v0.2 NOT ADOPTED; active schema/resolver v0.1 unchanged.
