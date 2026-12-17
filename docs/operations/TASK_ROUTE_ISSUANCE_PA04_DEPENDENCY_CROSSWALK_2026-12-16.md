@@ -118,3 +118,14 @@ Only after A–D and native storage/service/key qualification can a new producti
 The transport boundary document is now exercised by the isolated read-only candidate under `tests/qualification/pa04-operator-peer-capture/`. [Windows CI run #3](https://github.com/LiberoNuvola/Cormia/actions/runs/49975268368) completed SUCCESS: .NET 10.0.405, zero-warning/zero-error build, six synthetic negative-policy assertions PASS, plus live cross-process Named Pipe OS capture (PID, Session ID, TokenUser SID, AuthenticationId, process creation FILETIME, process primary token match, WTSActive and process-handle exit).
 
 This proves a Windows OS peer-capture path only. It does **not** implement the host-owned operator enrollment registry, verify a signed/installed broker binary, present trusted consent UI, issue/verify a consent receipt, or qualify the actual Host Authority service SID/DACL. The test runner's SID is ephemeral and not a Cormia-enrolled human operator. The role `host.operator.consent` remains unavailable and the Host Authority preflight remains BLOCKED; PA-04 v0.2 is still NOT ADOPTED and active v0.1 unchanged.
+
+
+## 17 dicembre 2026 — operator peer capture e enrollment registry boundary
+
+Il peer-capture harness è stato eseguito con successo su Windows: [PA-04 Operator Peer Capture run #3](https://github.com/LiberoNuvola/Cormia/actions/runs/49975268368). La prova osserva PID/sessione dalla Named Pipe, token SID/AuthenticationId, process primary token, creation FILETIME, WTSActive e uscita del processo. È evidenza del trasporto OS, non di enrollment o consenso.
+
+Il contratto [PA04_OPERATOR_INTERACTIVE_SESSION_AUTHENTICATION_BOUNDARY_V0.1_CANDIDATE_2026-12-17.md](PA04_OPERATOR_INTERACTIVE_SESSION_AUTHENTICATION_BOUNDARY_V0.1_CANDIDATE_2026-12-17.md) definisce la separazione fra OS session, broker process e decisione esplicita.
+
+Il nuovo contratto [PA04_OPERATOR_ENROLLMENT_REGISTRY_BOUNDARY_V0.1_CANDIDATE_2026-12-17.md](PA04_OPERATOR_ENROLLMENT_REGISTRY_BOUNDARY_V0.1_CANDIDATE_2026-12-17.md) definisce il mapping host-owned da SID autenticato a operator principal installation-scoped, con stato active/disabled/revoked e reader Host Authority separato da un setup writer. Nessun auto-enrollment, inferenza da Administrators o writer accessibile a Runtime/broker/model.
+
+Resta non implementato/non qualificato: enrollment ceremony e host-owned SID registry; broker package signer/trust e UI reale; DACL/storage protetti; Service SID e servizio Host Authority installato; receipt verifier, replay, TTL/UTC e recovery. `host.operator.identity` e `host.operator.consent` restano unavailable. Il runner GitHub ha SID/sessione effimeri: non è un Cormia operator enrolled. PA-04 v0.2 resta NOT ADOPTED; v0.1 attivo invariato; nessuna promozione production.
