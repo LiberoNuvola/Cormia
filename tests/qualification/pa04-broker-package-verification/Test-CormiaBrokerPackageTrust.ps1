@@ -12,12 +12,18 @@ if ([string]::IsNullOrWhiteSpace($programFilesX86)) {
     throw "Program Files (x86) root was not available."
 }
 $signToolRoot = Join-Path $programFilesX86 "Windows Kits\10\bin"
-$signTool = Get-ChildItem -LiteralPath $signToolRoot -Filter "signtool.exe" -File -Recurse -ErrorAction Stop |
-    Where-Object { $_.DirectoryName -match "\\x64$" } |
-    Sort-Object FullName -Descending |
-    Select-Object -First 1
-if (-not $signTool) {
-    throw "Windows SDK SignTool x64 was not found."
+$signToolPath = $null
+$sdkVersionDirectories = Get-ChildItem -LiteralPath $signToolRoot -Directory -ErrorAction Stop |
+    Sort-Object Name -Descending
+foreach ($sdkDirectory in $sdkVersionDirectories) {
+    $candidate = Join-Path (Join-Path $sdkDirectory.FullName "x64") "signtool.exe"
+    if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+        $signToolPath = $candidate
+        break
+    }
+}
+if (-not $signToolPath) {
+    throw "Windows SDK SignTool x64 was not found in a versioned Windows Kits directory."
 }
 
 $approvedCertificate = $null
@@ -104,12 +110,12 @@ try {
         @{ Path = $wrongProductExe; Pfx = $approvedPfx },
         @{ Path = $unapprovedExe; Pfx = $unapprovedPfx }
     )) {
-        & $signTool.FullName sign /fd SHA256 /f $entry.Pfx /p "ephemeral-test-only" $entry.Path
+        & $signToolPath sign /fd SHA256 /f $entry.Pfx /p "ephemeral-test-only" $entry.Path
         if ($LASTEXITCODE -ne 0) {
             throw "SignTool failed to sign $($entry.Path)."
         }
 
-        & $signTool.FullName verify /pa /v $entry.Path
+        & $signToolPath verify /pa /v $entry.Path
         if ($LASTEXITCODE -ne 0) {
             throw "SignTool /pa verification failed for $($entry.Path)."
         }
