@@ -179,3 +179,12 @@ The integrated test [#49986755996](https://github.com/LiberoNuvola/Cormia/action
 The test is now free of certificate-store mutation and uses the runner's signed PowerShell 7 executable as a process fixture. The predecessor run `49985480683` was cancelled; the PowerShell 5 image attempt `49984915269` failed with WinTrust `0x800B0100`.
 
 **Do not overstate:** the fixture proves pipe PID → retained process handle → process image path → opened file handle → WinTrust on the same file handle. It does not yet prove the opened file object is the same kernel image-section backing object already mapped into the process or exclude every parent directory/hard-link/replacement race. It is not a Cormia broker and uses runner-derived signer metadata. Revocation, trusted time, timestamp/rotation, update policy, package identity, installed service/DACL, enrollment and consent remain unqualified. The package-trust provider remains candidate-only; `ProductionEligible=false`.
+
+
+## 14. Parent reparse / pipe PID / image path negatives — hosted Windows SUCCESS (17 December 2026)
+
+[Run #49987388155](https://github.com/LiberoNuvola/Cormia/actions/runs/49987388155) completed **SUCCESS** on `41d9e8631cc21c28cfe8716a39573dbd66cc4b30`: two builds with 0 warning/0 error; 6 file assertions PASS; parent-directory reparse rejection PASS; deliberately mismatched expected PID rejected; deliberately mismatched image path rejected; previous live process/WinTrust binding PASS.
+
+The candidate now checks parent path components for reparse points before opening the file. This is **not yet race-resistant**: parent directory handles are not retained, and the final open is still path-based. Hard-link/rename substitution and exact mapped-image-section backing-object identity remain unproven.
+
+The next gate is handle-rooted opening from protected directory handles plus file-ID/mapped-image correlation and adversarial hard-link/replacement tests. This remains a hosted runner fixture, not a real Cormia broker. Package-trust provider stays candidate-only; `ProductionEligible=false`; operator roles unavailable; Host Authority preflight BLOCKED; PA-04 v0.2 NOT ADOPTED.

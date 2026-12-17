@@ -284,3 +284,14 @@ The final fixture uses the runner's existing signed PowerShell 7 executable and 
 **Interpretation limit:** this proves PID → retained process handle → image path → opened file handle → WinTrust on that same file handle. It does not yet prove that the file object opened by path is exactly the file backing the process's already-mapped kernel image section, and it does not eliminate every parent-directory/hard-link/replacement race. The fixture is a Microsoft-signed PowerShell 7 runner process, not a Cormia broker; signer policy is runner-derived. Revocation/time/timestamp/rotation/update-chain, package identity, installed service/DACL, enrollment, UI and consent remain unqualified.
 
 The detailed acceptance boundary and next adversarial cases are in [PA-04 Broker Package Trust and Windows Installer Reality Review](PA04_BROKER_PACKAGE_TRUST_AND_WINDOWS_INSTALLER_REALITY_REVIEW_2026-12-17.md). No production provider is promoted; `ProductionEligible=false`; operator identity/consent roles remain unavailable; PA-04 v0.2 NOT ADOPTED and active v0.1 unchanged.
+
+
+## 14. Parent reparse and identity-mismatch negatives — Windows SUCCESS (17 December 2026)
+
+[Run #49987388155](https://github.com/LiberoNuvola/Cormia/actions/runs/49987388155) completed **SUCCESS** on code commit `41d9e8631cc21c28cfe8716a39573dbd66cc4b30`. The test passed the six file assertions, then rejected a signed executable reached through a parent directory symlink/reparse point, rejected a deliberately wrong expected PID against the pipe-derived PID, rejected a deliberately wrong image path against the process-handle-derived path, and re-passed the live peer/image/same-file-handle WinTrust binding.
+
+The implementation now enumerates parent path components and fails closed on `FILE_ATTRIBUTE_REPARSE_POINT` before opening the leaf. The test uses a real Windows directory symbolic link in the hosted runner.
+
+**Limit:** this is a pre-open path walk, not a race-resistant directory-handle-relative open. It does not pin parent directories while opening the leaf, exclude concurrent parent substitution, rule out hard-link/rename aliases, or prove the opened file object is exactly the kernel image-section backing object. The test remains a Microsoft-signed PowerShell 7 runner fixture, not a Cormia broker. No revocation, trusted time, timestamp/rotation, update policy, package identity, service/DACL, enrollment or consent provider is qualified.
+
+The next gate is a handle-rooted, race-resistant open and file-ID comparison plus hard-link/replacement tests. No production promotion: `ProductionEligible=false`; operator identity/consent unavailable; PA-04 v0.2 NOT ADOPTED; active v0.1 unchanged.

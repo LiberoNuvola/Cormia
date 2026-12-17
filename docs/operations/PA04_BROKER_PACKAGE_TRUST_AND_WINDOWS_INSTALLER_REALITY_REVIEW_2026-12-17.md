@@ -280,3 +280,29 @@ This is materially stronger than the earlier file-only check. It demonstrates th
 ### Next qualification gate
 
 Before using this boundary in Host Authority, add adversarial cases for PID/handle mismatch, process exit/restart/PID reuse, image path replacement, reparse points in parent directories, hard-link aliasing, file identity before/after open, and a mismatch between the running process image and the verified backing image. Then define the protected host-owned signer/product/package/version policy and only afterward qualify revocation, timestamp, rotation and update continuity.
+
+
+## 15. Parent-directory reparse and pipe mismatch negatives — SUCCESS (17 December 2026)
+
+[GitHub Actions run #49987388155](https://github.com/LiberoNuvola/Cormia/actions/runs/49987388155) completed **SUCCESS** on code commit `41d9e8631cc21c28cfe8716a39573dbd66cc4b30`. Both .NET builds again completed with **0 warnings / 0 errors**.
+
+In addition to the prior six file assertions and the live Named Pipe/process-image binding, the run passed:
+- a directory symbolic-link/reparse-point parent test: a signed executable reachable through a reparse parent was rejected with `BROKER_PATH_ANCESTOR_REPARSE_REJECTED`;
+- a wrong expected PID test: the verifier rejected the expected PID that did not match the PID returned by the real pipe handle;
+- a wrong expected image path test: the verifier rejected a path that did not match the image path queried from the retained process handle.
+
+The implementation now walks each parent path component before opening the leaf and rejects any parent with `FILE_ATTRIBUTE_REPARSE_POINT`. The CI fixture successfully created the directory symbolic link using the Windows `CreateSymbolicLinkW` unprivileged-create flag.
+
+### Precise limit of this reparse result
+
+This is a **pre-open path-component check**, not a race-free directory-handle traversal. It does not pin each parent directory with retained handles or use a handle-relative `NtCreateFile` open, so a concurrent parent-directory substitution between the attribute walk and the final file open is not yet excluded. The leaf is opened read-only and the same open handle is passed to WinTrust; this prevents replacement of that opened file during the check under its share mode, but does not settle every race before the open.
+
+Hard-link aliases, path replacement races, and proof that the opened file object is exactly the kernel image-section backing object remain open. No DACL/ACL qualification is implied.
+
+**Evidence summary:** six file assertions PASS; parent reparse negative PASS; PID mismatch negative PASS; process image path mismatch negative PASS; live peer-to-open-file-handle WinTrust and process-exit checks PASS.
+
+No certificate-store changes are made by this fixture. It still uses the hosted runner's signed PowerShell 7 process, not a Cormia broker, and derives its signer/product/version fixture metadata from that host. WinTrust revocation remains disabled in this qualification helper. `ProductionEligible=false` remains mandatory.
+
+### Next adversarial gate
+
+Qualify a race-resistant open rooted in trusted directory handles, verify leaf and parent file identities using OS file IDs, test hard-link and rename/replacement races, and compare the actual mapped process image to the opened file object. Only after that, define the independently protected Cormia publisher/package/version policy and qualify revocation/time/rotation/update lifecycle.
