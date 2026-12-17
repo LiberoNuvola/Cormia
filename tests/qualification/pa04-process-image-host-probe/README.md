@@ -8,7 +8,7 @@ The broker candidate now uses the Windows NT process information class ProcessIm
 
 ## Run on the target PC
 
-A ZIP named **Cormia-PA04-Windows-Host-Probe** is uploaded by each successful host-probe workflow run. Download the artifact from the latest run and extract it to a normal user folder.
+A GitHub Actions artifact named **Cormia-PA04-Windows-Host-Probe-windows-2025** is uploaded by each successful host-probe workflow run. Download that artifact from the latest run and extract it once to a normal user folder. The ZIP contains the three files directly; there is no second nested ZIP.
 
 1. Open the extracted folder in File Explorer.
 2. Double-click **Run-PA04-ProcessImageMappingHostProbe.cmd**.
@@ -30,7 +30,7 @@ A PASS means only that the native class behaved as expected on that Windows buil
 
 - Does not install or activate a service, broker, driver or scheduled task.
 - Does not modify Registry, DACL/ACL, certificate stores, keys, pins, TPM, policies or environment variables.
-- Does not create persistent files; temporary hard-link/copy fixtures are deleted at exit.
+- Does not create persistent files; a temporary byte-identical copy is deleted at exit. The local probe deliberately does not create a hard link to a protected Windows system executable. Hard-link alias semantics are covered separately by hosted CI run #49993351887.
 - Does not connect to Host Authority, enroll an operator, create consent or modify Runtime IPC.
 - Does not qualify publisher identity, revocation checking, timestamp/trusted-time, signer rotation, updater/release manifest or production installation ACL.
 

@@ -38,14 +38,15 @@ jobs:
           Copy-Item -LiteralPath ".\Test-PA04ProcessImageMappingHost.ps1" -Destination $package
           Copy-Item -LiteralPath ".\Run-PA04ProcessImageMappingHostProbe.cmd" -Destination $package
           Copy-Item -LiteralPath ".\README.md" -Destination $package
-          $zip = Join-Path $env:RUNNER_TEMP "Cormia-PA04-Windows-Host-Probe.zip"
-          Compress-Archive -Path (Join-Path $package "*") -DestinationPath $zip -Force
-          $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash
-          Write-Output ("Local probe ZIP SHA-256: " + $hash)
+          Get-ChildItem -LiteralPath $package -File |
+            ForEach-Object {
+              $hash = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash
+              Write-Output ($_.Name + " SHA-256: " + $hash)
+            }
       - name: Upload double-click local probe
         uses: actions/upload-artifact@v4
         with:
           name: Cormia-PA04-Windows-Host-Probe-${{ matrix.windows }}
-          path: ${{ runner.temp }}/Cormia-PA04-Windows-Host-Probe.zip
+          path: ${{ runner.temp }}/Cormia-PA04-Windows-Host-Probe/
           if-no-files-found: error
           retention-days: 7
