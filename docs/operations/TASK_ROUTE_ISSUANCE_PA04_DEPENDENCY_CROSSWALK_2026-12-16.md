@@ -49,6 +49,8 @@ The cross-store PA-04 model (including PREPARED state, exact receipt/mandate byt
 
 The existing Windows process-principal provider authenticates the calling process token. It is not an interactive operator identity source for a Host Authority service. The Runtime pipe authenticates the Runtime service; it must not be widened to double as the operator consent channel. The separate operator broker/user-session channel and host-owned SID enrollment remain open.
 
+The transport/identity candidate is now recorded in [PA04_OPERATOR_INTERACTIVE_SESSION_AUTHENTICATION_BOUNDARY_V0.1_CANDIDATE_2026-12-17.md](PA04_OPERATOR_INTERACTIVE_SESSION_AUTHENTICATION_BOUNDARY_V0.1_CANDIDATE_2026-12-17.md). It distinguishes OS token/logon-session proof, approved broker-process proof and the explicit user action. The Runtime pipe remains unchanged. This design does not create an operator enrollment provider or receipt verifier and does not adopt PA-04 v0.2.
+
 ## 4. Five downstream execution/evidence blockers
 
 These roles are not the first gate for issuing a route, but they remain required for the broader autonomous Runtime.
@@ -77,7 +79,7 @@ Until the owner decision is recorded, keep v0.2 NOT ADOPTED and active v0.1 unch
 
 ### Gate B — separate operator identity from Runtime identity
 
-Specify and qualify a local user-session consent broker/channel. The operator SID must come from a host-owned enrollment/identity source and the actual authenticated interactive token; it must not be supplied by task/IPC/model JSON. Keep the existing Runtime pipe and Service SID trust unchanged. Peer process PID/creation-time/epoch evidence is useful for Runtime peer binding but is not, by itself, operator identity or operator consent.
+Use the candidate transport boundary as the review baseline, then qualify a local user-session broker/channel. The operator SID must come from a host-owned enrollment/identity source and the actual authenticated interactive token; it must not be supplied by task/IPC/model JSON. Keep the existing Runtime pipe and Service SID trust unchanged. Peer process PID/creation-time/epoch evidence is useful for Runtime peer binding but is not, by itself, operator identity or operator consent. The native capture must abort if ImpersonateNamedPipeClient fails; no fallback to the privileged Host Authority token is permitted.
 
 ### Gate C — independent consent receipt and mandate revocation authorities
 
