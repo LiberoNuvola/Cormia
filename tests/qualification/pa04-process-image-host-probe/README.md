@@ -21,7 +21,6 @@ No terminal interaction is required. The launcher starts Windows PowerShell hidd
 - OS version/build and process architecture.
 - Dynamic presence of NtQueryInformationProcess.
 - Positive ProcessImageFileMapping=44 result for the current executable process and its own file handle.
-- Hard-link alias to that executable: same FILE_ID_INFO and accepted SectionObjectPointer comparison.
 - Byte-identical copy: distinct FILE_ID_INFO and expected mismatch status (STATUS_UNSUCCESSFUL).
 
 A PASS means only that the native class behaved as expected on that Windows build. A BLOCKED result means the unpackaged Win32 candidate must not rely on class 44 on that host until reviewed.

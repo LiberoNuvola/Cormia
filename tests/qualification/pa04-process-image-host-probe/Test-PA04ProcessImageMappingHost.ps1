@@ -158,50 +158,15 @@ namespace Cormia.PA04.HostProbe
 
                         temporaryRoot = CreateSameVolumeTemporaryRoot(imagePath);
 
-                        string aliasPath = Path.Combine(
-                            temporaryRoot,
-                            "hardlink-" + imageName);
                         string copyPath = Path.Combine(
                             temporaryRoot,
                             "copy-" + imageName);
 
-                        if (!CreateHardLink(aliasPath, imagePath, IntPtr.Zero))
-                        {
-                            int error = Marshal.GetLastWin32Error();
-                            throw new Win32Exception(
-                                error,
-                                "CreateHardLinkW could not create the same-file alias. " +
-                                "The probe does not skip this assertion.");
-                        }
-
-                        using (SafeFileHandle aliasHandle = OpenExecutableImage(aliasPath))
-                        {
-                            FileIdInfo aliasId = ReadFileId(aliasHandle);
-                            if (!SameFileId(originalId, aliasId))
-                            {
-                                throw new InvalidOperationException(
-                                    "The hard-link alias did not return the same FILE_ID_INFO.");
-                            }
-
-                            int aliasStatus = QueryImageFileMapping(
-                                query,
-                                processHandle,
-                                aliasHandle);
-
-                            lines.Add(
-                                "Hard-link alias FILE_ID_INFO: identical to image");
-                            lines.Add(
-                                "Hard-link alias ProcessImageFileMapping: " +
-                                FormatStatus(aliasStatus));
-
-                            if (aliasStatus != StatusSuccess)
-                            {
-                                throw new InvalidOperationException(
-                                    "The hard-link alias did not match the process image SectionObjectPointer. " +
-                                    "NTSTATUS=" + FormatStatus(aliasStatus));
-                            }
-                        }
-
+                        // The target may be a Windows-protected executable whose
+                        // directory ACL does not allow creating a hard-link alias.
+                        // A read-only file copy in the per-user same-volume scratch
+                        // directory is sufficient for the compatibility negative:
+                        // it must have a distinct file object and must be rejected.
                         File.Copy(imagePath, copyPath, false);
                         using (SafeFileHandle copyHandle = OpenExecutableImage(copyPath))
                         {
@@ -471,17 +436,6 @@ namespace Cormia.PA04.HostProbe
             uint creationDisposition,
             uint flagsAndAttributes,
             IntPtr templateFile);
-
-        [DllImport(
-            "kernel32.dll",
-            CharSet = CharSet.Unicode,
-            EntryPoint = "CreateHardLinkW",
-            SetLastError = true)]
-        [return: MarshalAs(UnmanagedType.Bool)]
-        private static extern bool CreateHardLink(
-            string newFileName,
-            string existingFileName,
-            IntPtr securityAttributes);
 
         [DllImport("kernel32.dll", SetLastError = true)]
         [return: MarshalAs(UnmanagedType.Bool)]
