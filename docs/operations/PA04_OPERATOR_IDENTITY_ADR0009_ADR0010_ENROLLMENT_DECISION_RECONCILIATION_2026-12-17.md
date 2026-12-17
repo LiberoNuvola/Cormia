@@ -310,3 +310,12 @@ The run passed zero-warning/zero-error builds; six file assertions; a FILE_ID_IN
 The helper currently supports local drive-rooted paths only; other path namespaces fail closed. No broker Cormia, independently protected package policy, service/DACL, updater, revocation/time/rotation, operator enrollment or consent provider is qualified. `ProductionEligible=false`; operator identity/consent unavailable; PA-04 v0.2 NOT ADOPTED; active v0.1 unchanged.
 
 The complete evidence, P/Invoke contract and next gates are in [PA-04 Broker Package Trust and Windows Installer Reality Review](PA04_BROKER_PACKAGE_TRUST_AND_WINDOWS_INSTALLER_REALITY_REVIEW_2026-12-17.md).
+
+
+## 16. Product/version metadata now read from the same open PE stream — Windows SUCCESS (17 December 2026)
+
+The path-based `FileVersionInfo.GetVersionInfo(fullPath)` call has been removed from the native verifier. `PeVersionResourceReader` parses the PE `RT_VERSION` resource from the retained image stream used for signer extraction and the same handle passed to WinVerifyTrust. The parser bounds section/resource ranges, directory entries, resource byte size and nested version blocks.
+
+[Run #49990562949](https://github.com/LiberoNuvola/Cormia/actions/runs/49990562949) completed **SUCCESS** on code commit `2ec45ed683f974d8b0e6e25bfe8723d11521d129`; .NET 10.0.405 and two builds zero warnings/errors; log explicitly confirms ProductName/FileVersion read from the open PE stream; all file, rooted-handle, reparse, PID/path mismatch and live pipe/process assertions pass.
+
+**Remaining limit:** process image identity is still path-derived. The host opens the path reported for the running process and verifies that file, but has not proved it is the exact kernel image-section backing object already mapped into the process. The parser currently follows a narrow RT_VERSION resource ID/language selection profile; additional resource-layout vectors remain to be tested. The actual broker, publisher policy, revocation/time/rotation/update lifecycle, service/DACL, enrollment and consent remain unqualified. `ProductionEligible=false`; operator identity/consent unavailable; PA-04 v0.2 NOT ADOPTED; active v0.1 unchanged.

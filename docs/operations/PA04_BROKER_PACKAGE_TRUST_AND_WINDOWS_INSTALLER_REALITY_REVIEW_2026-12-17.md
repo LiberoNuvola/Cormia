@@ -352,3 +352,42 @@ The duplicate-method compile error in the first rooted-open attempt was fixed be
 - Establish exact mapped-image/file identity using an independently justified Windows primitive; do not infer it from matching paths.
 - Add adversarial hard-link, rename/replacement and reparse races; bind to a protected install-root policy and measured ACL.
 - Only after these pass, qualify the actual package publisher, revocation/time/rotation/update lifecycle and real Host Authority service composition.
+
+
+## 17. Handle-bound PE version metadata — Windows SUCCESS (17 December 2026)
+
+The verifier no longer obtains `ProductName` / `FileVersion` through `FileVersionInfo.GetVersionInfo(path)`. A new qualification-only `PeVersionResourceReader` reads the PE `RT_VERSION` resource directly from the already-open `FileStream` that is also used for signer extraction and whose safe file handle is passed to WinVerifyTrust.
+
+The reader parses the PE header, section table, resource data directory, resource type/name/language hierarchy, version resource data entry and `VS_VERSION_INFO` / `StringFileInfo` string blocks. It reads `ProductName` and `FileVersion` from the byte stream; the fixed-file-info version is the fallback only when the string `FileVersion` is absent. Bounds are enforced for the PE sections, resource directory, resource data size, entries, version-block count/depth and block/value offsets. The entire declared resource directory size must map to raw file data in one PE section.
+
+### Conformance evidence
+
+[GitHub Actions run #49990562949](https://github.com/LiberoNuvola/Cormia/actions/runs/49990562949) completed **SUCCESS** on code commit `2ec45ed683f974d8b0e6e25bfe8723d11521d129`.
+
+- .NET SDK **10.0.405**.
+- Native harness and fixture builds: **0 warnings / 0 errors**.
+- Log explicitly reports: `ProductName and FileVersion read from the same open PE image stream: PASS`.
+- Six file-level assertions PASS.
+- Root-relative `NtCreateFile` traversal and `FILE_ID_INFO` equality PASS.
+- WinVerifyTrust on the same root-relative handle PASS.
+- Parent reparse, mismatched pipe PID and mismatched process-image path negatives PASS.
+- Live pipe PID → retained process handle → image path → root-relative open file handle → WinVerifyTrust → ACK/process exit PASS.
+
+The initial parser attempt failed because it modelled the language resource level as another subdirectory. That was corrected: language entries point directly to `IMAGE_RESOURCE_DATA_ENTRY` records. A subsequent bounds tightening verified that the full declared resource directory range maps into raw section data; the run above includes that correction.
+
+### Scope and remaining limitations
+
+This now binds **signature, signer certificate, ProductName and FileVersion** to one retained PE file stream. It still does not prove that the file object opened from the process-reported path is the exact backing object of the kernel image section already mapped into the running process. This distinction remains critical: the peer process is already running before Host Authority opens the path-derived image file.
+
+The parser's current candidate profile chooses numeric resource type `RT_VERSION (16)`, resource name ID `1` when present (otherwise the first resource name subdirectory), and language `0409` when present (otherwise the first available language leaf). Broader multi-name/multi-language edge cases need dedicated vectors before production adoption. It is not a generic PE parser and must fail closed on missing/malformed version resources.
+
+The fixture remains the hosted runner's signed PowerShell 7 process, not a Cormia broker. Signer/product/version policy remains runner-derived. Revocation checks are still disabled and cache-only URL retrieval is used; revocation freshness, trusted UTC, timestamp/expiry, signer rotation/compromise/recovery, signed release manifests and anti-downgrade persistence are not qualified. Package identity/MSIX integrity, installer/updater closure, Host Authority service identity/DACL, operator enrollment, consent UI and consent receipts remain unqualified.
+
+**Status:** same-open-stream PE metadata is now demonstrated on hosted Windows. The package-trust provider remains candidate-only; `ProductionEligible=false`.
+
+### Next gates
+
+1. Establish the exact backing image identity for the already-running process. Do not equate QueryFullProcessImageName plus a new file open with the kernel image-section file object.
+2. Add PE-resource vectors for multiple named resource IDs, language fallbacks, malformed nested offsets, truncated blocks, missing `ProductName` and fixed-file-info-only fallback.
+3. Qualify revocation/time/timestamp/rotation and the signed update/release-manifest chain.
+4. Only then bind an independently protected Cormia package policy and the actual installed broker/Host Authority composition.

@@ -199,3 +199,10 @@ The run passed: zero-warning/zero-error builds; six file-level assertions; FILE_
 **Remaining limits:** the verifier still starts from the process-reported path and does not prove that the opened file object is the exact backing object of the already-mapped kernel image section. ProductName/FileVersion are still read via path-based `FileVersionInfo`, not the open file stream. The fixture is runner-signed PowerShell 7, not a Cormia broker; UNC/device paths, hard-link policy, revocation/time/rotation, update chain, package identity, installed Host Authority service/DACL, enrollment and consent remain unqualified.
 
 Do not promote package trust or operator roles. `ProductionEligible=false`; `host.operator.identity` / `host.operator.consent` unavailable; preflight BLOCKED; PA-04 v0.2 NOT ADOPTED; active v0.1 unchanged.
+
+
+## 16. PE ProductName/FileVersion now handle-bound — hosted Windows SUCCESS (17 December 2026)
+
+[Run #49990562949](https://github.com/LiberoNuvola/Cormia/actions/runs/49990562949) is **SUCCESS** on `2ec45ed683f974d8b0e6e25bfe8723d11521d129`. The PE `RT_VERSION` parser reads `ProductName` and `FileVersion` from the same open image stream used to extract the signer and passed to WinVerifyTrust; no second `FileVersionInfo(path)` lookup is used by the verifier. The job explicitly reports this assertion PASS. All previous file, root-relative FILE_ID_INFO, reparse, PID/path mismatch and live pipe/image/exit tests remain PASS; both builds zero warning/error.
+
+**Remaining:** the file handle is obtained from the process-reported path after process start; it is not yet proven identical to the already-mapped kernel image-section backing object. The PE parser has a deliberately narrow resource-selection profile, and multi-language/resource variants need test vectors. Signer revocation/time/rotation/update, package identity, real broker/install, Host Authority service/DACL, operator enrollment and consent remain unqualified. Do not promote the package-trust provider; `ProductionEligible=false`.
