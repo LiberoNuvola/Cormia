@@ -3,6 +3,7 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Security.Cryptography.Pkcs;
+using System.Diagnostics.CodeAnalysis;
 
 namespace Cormia.PA04.BrokerPackageVerification;
 
@@ -91,7 +92,7 @@ internal static class Program
         }
     }
 
-    private static bool TryParseNumericVersion(string? text, out Version? version)
+    internal static bool TryParseNumericVersion(string? text, [NotNullWhen(true)] out Version? version)
     {
         version = null;
         if (string.IsNullOrWhiteSpace(text))
@@ -249,7 +250,7 @@ internal static class BrokerArtifactVerifier
                 "The signed file's product identity does not match the authorized broker product.");
         }
 
-        if (!TryParseNumericVersion(versionInfo.FileVersion, out Version? fileVersion) ||
+        if (!Program.TryParseNumericVersion(versionInfo.FileVersion, out Version? fileVersion) ||
             fileVersion is null)
         {
             throw new BrokerPackageVerificationException(
