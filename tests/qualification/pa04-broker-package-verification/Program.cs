@@ -16,10 +16,10 @@ internal static class Program
     {
         try
         {
-            if (args.Length != 10)
+            if (args.Length != 6)
             {
                 throw new ArgumentException(
-                    "Expected approved, unsigned and tampered paths, signer/product/version, then the signed pipe-client path and its signer/product/version.");
+                    "Expected approved, unsigned and tampered paths, signer SHA-256, product name and minimum version.");
             }
 
             string approvedPath = args[0];
@@ -32,14 +32,6 @@ internal static class Program
                 throw new ArgumentException("Minimum version is invalid.");
             }
 
-            string pipeClientPath = args[6];
-            string pipeClientSigner = NormalizeFingerprint(args[7]);
-            string pipeClientProduct = args[8];
-            if (!TryParseNumericVersion(args[9], out Version? pipeClientMinimumVersion) ||
-                pipeClientMinimumVersion is null)
-            {
-                throw new ArgumentException("Pipe-client minimum version is invalid.");
-            }
 
             Console.WriteLine("CHECK: approved OS-signed artifact with exact signer/product/version");
             Console.Out.Flush();
@@ -96,10 +88,10 @@ internal static class Program
             Console.WriteLine("CHECK: authenticated Named Pipe PID -> retained process handle -> same file handle passed to WinVerifyTrust");
             Console.Out.Flush();
             RunNamedPipeProcessImageBindingTest(
-                pipeClientPath,
-                pipeClientSigner,
-                pipeClientProduct,
-                pipeClientMinimumVersion);
+                approvedPath,
+                pinnedSignerSha256,
+                expectedProduct,
+                minimumVersion);
             Console.WriteLine("Named Pipe process-image/file-handle binding: PASS");
             Console.WriteLine("PA-04 broker package-verification native qualification: 6 file assertions + 1 process-image binding test PASS");
             Console.WriteLine("ProductionEligible=false; Windows PowerShell is only a signed OS process fixture; no Cormia broker or Host Authority wiring.");
@@ -160,127 +152,91 @@ internal static class Program
         }
 
         string normalizedClientPath = Path.GetFullPath(signedClientPath);
-        string temporaryDirectory = Path.Combine(
-            Path.GetTempPath(),
-            "cormia-pa04-pipe-image-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(temporaryDirectory);
-        string clientScriptPath = Path.Combine(temporaryDirectory, "pipe-client.ps1");
         string pipeName = "cormia-pa04-image-" + Guid.NewGuid().ToString("N");
 
-        const string clientScript =
-            "param([Parameter(Mandatory=$true)][string]$PipeName)\r\n" +
-            "$ErrorActionPreference = 'Stop'\r\n" +
-            "$client = [System.IO.Pipes.NamedPipeClientStream]::new('.', $PipeName, [System.IO.Pipes.PipeDirection]::InOut)\r\n" +
-            "try {\r\n" +
-            "    $client.Connect(15000)\r\n" +
-            "    $client.WriteByte([byte]0x5A)\r\n" +
-            "    $client.Flush()\r\n" +
-            "    $ack = $client.ReadByte()\r\n" +
-            "    if ($ack -ne 0xA5) { throw 'Named Pipe acknowledgement did not match.' }\r\n" +
-            "} finally {\r\n" +
-            "    $client.Dispose()\r\n" +
-            "}\r\n";
+        using var server = new NamedPipeServerStream(
+            pipeName,
+            PipeDirection.InOut,
+            1,
+            PipeTransmissionMode.Byte,
+            PipeOptions.Asynchronous,
+            4096,
+            4096);
+
+        var startInfo = new ProcessStartInfo(normalizedClientPath)
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            WorkingDirectory = Path.GetDirectoryName(normalizedClientPath)
+                ?? throw new InvalidOperationException("The signed fixture directory could not be resolved.")
+        };
+        startInfo.ArgumentList.Add("--pipe-client");
+        startInfo.ArgumentList.Add(pipeName);
+
+        using Process child = Process.Start(startInfo)
+            ?? throw new InvalidOperationException("Could not start the signed Named Pipe process fixture.");
 
         try
         {
-            File.WriteAllText(clientScriptPath, clientScript, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+            server.WaitForConnectionAsync()
+                .WaitAsync(TimeSpan.FromSeconds(15))
+                .GetAwaiter()
+                .GetResult();
 
-            using var server = new NamedPipeServerStream(
-                pipeName,
-                PipeDirection.InOut,
-                1,
-                PipeTransmissionMode.Byte,
-                PipeOptions.Asynchronous,
-                4096,
-                4096);
-
-            var startInfo = new ProcessStartInfo(normalizedClientPath)
+            int request = server.ReadByte();
+            if (request != 0x5A)
             {
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                WorkingDirectory = temporaryDirectory
-            };
-            startInfo.ArgumentList.Add("-NoLogo");
-            startInfo.ArgumentList.Add("-NoProfile");
-            startInfo.ArgumentList.Add("-NonInteractive");
-            startInfo.ArgumentList.Add("-ExecutionPolicy");
-            startInfo.ArgumentList.Add("Bypass");
-            startInfo.ArgumentList.Add("-File");
-            startInfo.ArgumentList.Add(clientScriptPath);
-            startInfo.ArgumentList.Add(pipeName);
-
-            using Process child = Process.Start(startInfo)
-                ?? throw new InvalidOperationException("Could not start the signed Named Pipe process fixture.");
-
-            try
-            {
-                server.WaitForConnectionAsync()
-                    .WaitAsync(TimeSpan.FromSeconds(15))
-                    .GetAwaiter()
-                    .GetResult();
-
-                int request = server.ReadByte();
-                if (request != 0x5A)
-                {
-                    throw new InvalidOperationException("The pipe client did not send the expected bounded test frame.");
-                }
-
-                using BrokerProcessImageLease lease =
-                    BrokerArtifactVerifier.VerifyNamedPipeClient(
-                        server.SafePipeHandle,
-                        expectedProcessId: checked((uint)child.Id),
-                        normalizedClientPath,
-                        pinnedSignerSha256,
-                        expectedProduct,
-                        minimumVersion);
-
-                Assert(lease.ProcessId == unchecked((uint)child.Id),
-                    "The PID captured from the actual pipe handle must equal the child process started by the harness.");
-                Assert(string.Equals(
-                        Path.GetFullPath(lease.ImagePath),
-                        normalizedClientPath,
-                        StringComparison.OrdinalIgnoreCase),
-                    "The process image path read from the retained process handle must match the expected signed executable.");
-                Assert(lease.Identity.SignerSha256 == pinnedSignerSha256,
-                    "The exact open image handle used by WinVerifyTrust must resolve to the pinned fixture signer.");
-                Assert(lease.Identity.ProductName == expectedProduct,
-                    "The running process image must match the expected product metadata.");
-                Assert(lease.Identity.FileVersion >= minimumVersion,
-                    "The running process image must satisfy the fixture version floor.");
-                Assert(lease.IsProcessAlive,
-                    "The retained kernel process handle must remain live while the pipe client awaits ACK.");
-
-                server.WriteByte(0xA5);
-                server.Flush();
-
-                if (!child.WaitForExit(15000))
-                {
-                    throw new TimeoutException("The signed Named Pipe process fixture did not exit after ACK.");
-                }
-
-                Assert(child.ExitCode == 0, "The signed Named Pipe process fixture must receive the ACK.");
-                Assert(lease.WaitForExit(5000),
-                    "The retained process handle must observe the exact pipe client's exit.");
-
-                Console.WriteLine("Pipe PID matched child process: PASS");
-                Console.WriteLine("Process-handle image path matched signed fixture: PASS");
-                Console.WriteLine("WinVerifyTrust used the same still-open image file handle: PASS");
-                Console.WriteLine("Retained process handle observed pipe-client exit: PASS");
+                throw new InvalidOperationException("The pipe client did not send the expected bounded test frame.");
             }
-            finally
+
+            using BrokerProcessImageLease lease =
+                BrokerArtifactVerifier.VerifyNamedPipeClient(
+                    server.SafePipeHandle,
+                    expectedProcessId: checked((uint)child.Id),
+                    normalizedClientPath,
+                    pinnedSignerSha256,
+                    expectedProduct,
+                    minimumVersion);
+
+            Assert(lease.ProcessId == unchecked((uint)child.Id),
+                "The PID captured from the actual pipe handle must equal the child process started by the harness.");
+            Assert(string.Equals(
+                    Path.GetFullPath(lease.ImagePath),
+                    normalizedClientPath,
+                    StringComparison.OrdinalIgnoreCase),
+                "The process image path read from the retained process handle must match the expected signed executable.");
+            Assert(lease.Identity.SignerSha256 == pinnedSignerSha256,
+                "The exact open image handle used by WinVerifyTrust must resolve to the pinned fixture signer.");
+            Assert(lease.Identity.ProductName == expectedProduct,
+                "The running process image must match the expected product metadata.");
+            Assert(lease.Identity.FileVersion >= minimumVersion,
+                "The running process image must satisfy the fixture version floor.");
+            Assert(lease.IsProcessAlive,
+                "The retained kernel process handle must remain live while the pipe client awaits ACK.");
+
+            server.WriteByte(0xA5);
+            server.Flush();
+
+            if (!child.WaitForExit(15000))
             {
-                if (!child.HasExited)
-                {
-                    child.Kill(entireProcessTree: true);
-                    child.WaitForExit(5000);
-                }
+                throw new TimeoutException("The signed Named Pipe process fixture did not exit after ACK.");
             }
+
+            Assert(child.ExitCode == 0, "The signed Named Pipe process fixture must receive the ACK.");
+            Assert(lease.WaitForExit(5000),
+                "The retained process handle must observe the exact pipe client's exit.");
+
+            Console.WriteLine("Pipe PID matched child process: PASS");
+            Console.WriteLine("Process-handle image path matched signed fixture: PASS");
+            Console.WriteLine("WinVerifyTrust used the same still-open image file handle: PASS");
+            Console.WriteLine("Retained process handle observed pipe-client exit: PASS");
         }
         finally
         {
-            if (Directory.Exists(temporaryDirectory))
+            if (!child.HasExited)
             {
-                Directory.Delete(temporaryDirectory, recursive: true);
+                child.Kill(entireProcessTree: true);
+                child.WaitForExit(5000);
             }
         }
     }
