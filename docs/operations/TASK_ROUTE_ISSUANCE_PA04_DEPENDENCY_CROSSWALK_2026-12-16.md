@@ -143,3 +143,12 @@ The existing ADRs already define the target consent model; the enrollment/peer-c
 The detailed source reconciliation and unresolved owner choices are in [PA04_OPERATOR_IDENTITY_ADR0009_ADR0010_ENROLLMENT_DECISION_RECONCILIATION_2026-12-17.md](PA04_OPERATOR_IDENTITY_ADR0009_ADR0010_ENROLLMENT_DECISION_RECONCILIATION_2026-12-17.md).
 
 **Next gate:** owner review of first-operator bootstrap/recovery, broker package signer/update trust, setup-writer authority and accepted session types. Until then, no enrollment schema/writer, broker, DACL or production Host Authority role is activated. PA-04 v0.2 remains NOT ADOPTED, active v0.1 unchanged, and the route issuer remains `productionEligible=false`.
+
+
+## 9. Broker packaging and current Windows manager — 17 December 2026
+
+The existing `tools/local-windows` package is a development checkout manager only. `Install-Cormia.ps1` requires `-HostInventoryReviewed` and remains on hold pending review of the target host's actual read-only inventory; `Update-Cormia.ps1` is a clean-tree, fixed-repository/branch, fast-forward-only Git updater. Neither is a trusted consent broker or signed application/update chain. No Windows service or Host Authority package is installed by this manager.
+
+The [PA-04 Broker Package Trust and Windows Installer Reality Review](PA04_BROKER_PACKAGE_TRUST_AND_WINDOWS_INSTALLER_REALITY_REVIEW_2026-12-17.md) records Windows MSIX/Authenticode verification requirements, exact publisher/package allowlisting, artifact/version policy, updater signing, process/file binding and the distinct first-operator/bootstrap steps. It deliberately selects no package format, signer or update channel.
+
+**Next safe gate:** define the actual broker artifact/runtime and independent package trust path; preserve the current development manager and host-inventory installation hold. Operator enrollment and consent remain separate Host Authority roles, and no writer/service/DACL/provider is activated.

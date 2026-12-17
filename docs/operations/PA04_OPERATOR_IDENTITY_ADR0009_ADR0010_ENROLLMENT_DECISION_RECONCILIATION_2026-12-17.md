@@ -238,3 +238,12 @@ No production provider graph, service, broker, DACL, enrollment record, operator
 - Do not enable per-operation approvals as a substitute for one-time project delegation.
 - Do not change active PA-04 v0.1 schemas/resolver, adopt PA-04 v0.2, or modify ADRs in this candidate.
 - Do not create a service, writer, DACL, key, pin, enrollment or receipt until the required owner decisions and host qualification gates are complete.
+
+
+## 10. Repository packaging reality — 17 December 2026
+
+A focused inspection of `tools/local-windows/Install-Cormia.ps1`, `Update-Cormia.ps1`, `Cormia-Manager.ps1` and `README.md` confirms that the existing Windows package is a **development checkout manager**, not a production broker or Host Authority installation. The installer remains on hold unless `-HostInventoryReviewed` is supplied after the actual read-only host inventory and reuse-plan review. It creates/reuses a source checkout/worktree, configures the development branch and may create a desktop shortcut; the updater checks repository/branch/worktree cleanliness and uses fast-forward-only Git. It does not install a service, verify a broker publisher/package identity, or provide a consent channel.
+
+Do not turn this existing manager into the consent broker. See the separate [PA-04 Broker Package Trust and Windows Installer Reality Review](PA04_BROKER_PACKAGE_TRUST_AND_WINDOWS_INSTALLER_REALITY_REVIEW_2026-12-17.md) for the Microsoft signing/verification boundary, package alternatives, first-operator bootstrap layering and conformance matrix.
+
+The existing installation hold and host-inventory dependency remain in force. No installer was run or changed. No broker format or signer was selected.
