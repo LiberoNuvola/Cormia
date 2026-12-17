@@ -37,6 +37,7 @@ try {
     $password = ConvertTo-SecureString "ephemeral-test-only" -AsPlainText -Force
     $notAfter = (Get-Date).AddDays(2)
 
+    Write-Output "Creating ephemeral code-signing certificates."
     $approvedCertificate = New-SelfSignedCertificate `
         -Type CodeSigningCert `
         -Subject "CN=Cormia PA04 Approved Qualification Publisher" `
@@ -87,6 +88,7 @@ try {
         @{ Project = ".\BrokerFixture.WrongProduct.csproj"; Output = $wrongProductDirectory }
     )
 
+    Write-Output "Building signed PE fixtures."
     foreach ($fixture in $fixtureProjects) {
         dotnet build $fixture.Project --configuration Release --output $fixture.Output --nologo
         if ($LASTEXITCODE -ne 0) {
@@ -110,17 +112,14 @@ try {
         @{ Path = $wrongProductExe; Pfx = $approvedPfx },
         @{ Path = $unapprovedExe; Pfx = $unapprovedPfx }
     )) {
+        Write-Output ("Signing fixture: " + $entry.Path)
         & $signToolPath sign /fd SHA256 /f $entry.Pfx /p "ephemeral-test-only" $entry.Path
         if ($LASTEXITCODE -ne 0) {
             throw "SignTool failed to sign $($entry.Path)."
         }
-
-        & $signToolPath verify /pa /v $entry.Path
-        if ($LASTEXITCODE -ne 0) {
-            throw "SignTool /pa verification failed for $($entry.Path)."
-        }
     }
 
+    Write-Output "Creating unsigned and modified-after-signing negative fixtures."
     [byte[]]$tamperedBytes = [System.IO.File]::ReadAllBytes($tamperedExe)
     if ($tamperedBytes.Length -lt 2048) {
         throw "Fixture executable unexpectedly small; cannot perform a meaningful tamper test."
@@ -132,6 +131,7 @@ try {
         [System.Security.Cryptography.SHA256]::HashData($approvedCertificate.RawData)
     )
 
+    Write-Output "Running native WinVerifyTrust and Cormia publisher/product/version policy assertions."
     dotnet run --project .\BrokerPackageTrust.csproj --configuration Release --no-build -- `
         $approvedExe `
         $unapprovedExe `
