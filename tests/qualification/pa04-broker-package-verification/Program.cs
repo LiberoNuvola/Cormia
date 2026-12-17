@@ -14,6 +14,8 @@ internal static class Program
         {
             if (args.Length == 3 && args[0] == "--create-test-certificates")
             {
+                Console.WriteLine("CERTIFICATE FACTORY: entered.");
+                Console.Out.Flush();
                 return CreateTestCertificates(args[1], args[2]);
             }
 
@@ -100,18 +102,28 @@ internal static class Program
 
     private static int CreateTestCertificates(string directory, string pfxPassword)
     {
+        Console.WriteLine("CERTIFICATE FACTORY: ensuring output directory.");
+        Console.Out.Flush();
         Directory.CreateDirectory(directory);
 
+        Console.WriteLine("CERTIFICATE FACTORY: creating approved certificate.");
+        Console.Out.Flush();
         TestSigningCertificate approved = CreateCodeSigningCertificate(
             "CN=Cormia PA04 Approved Qualification Publisher",
             pfxPassword);
+        Console.WriteLine("CERTIFICATE FACTORY: creating unapproved certificate.");
+        Console.Out.Flush();
         TestSigningCertificate unapproved = CreateCodeSigningCertificate(
             "CN=Cormia PA04 Unapproved Qualification Publisher",
             pfxPassword);
 
+        Console.WriteLine("CERTIFICATE FACTORY: writing PFX and fingerprints.");
+        Console.Out.Flush();
         WriteTestCertificate(directory, "approved", approved);
         WriteTestCertificate(directory, "unapproved", unapproved);
 
+        Console.WriteLine("CERTIFICATE FACTORY: importing public certificates into CurrentUser stores.");
+        Console.Out.Flush();
         AddPublicCertificateToCurrentUserTrust(approved.RawCertificate);
         AddPublicCertificateToCurrentUserTrust(unapproved.RawCertificate);
 
@@ -125,7 +137,11 @@ internal static class Program
         string subject,
         string pfxPassword)
     {
+        Console.WriteLine("CERTIFICATE FACTORY: RSA.Create(2048) for " + subject);
+        Console.Out.Flush();
         using RSA rsa = RSA.Create(2048);
+        Console.WriteLine("CERTIFICATE FACTORY: RSA ready; building certificate request.");
+        Console.Out.Flush();
         var request = new CertificateRequest(
             subject,
             rsa,
@@ -142,10 +158,14 @@ internal static class Program
         request.CertificateExtensions.Add(
             new X509EnhancedKeyUsageExtension(enhancedKeyUsages, critical: true));
 
+        Console.WriteLine("CERTIFICATE FACTORY: creating self-signed certificate.");
+        Console.Out.Flush();
         using X509Certificate2 certificate = request.CreateSelfSigned(
             DateTimeOffset.UtcNow.AddMinutes(-5),
             DateTimeOffset.UtcNow.AddDays(2));
 
+        Console.WriteLine("CERTIFICATE FACTORY: exporting certificate/PFX.");
+        Console.Out.Flush();
         byte[] rawCertificate = certificate.RawData;
         byte[] pkcs12 = certificate.Export(X509ContentType.Pfx, pfxPassword);
 

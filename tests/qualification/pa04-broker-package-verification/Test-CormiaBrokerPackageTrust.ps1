@@ -86,6 +86,7 @@ if (-not $signToolPath) {
 }
 
 $root = Join-Path $env:RUNNER_TEMP "cormia-pa04-broker-package-trust"
+$verifierExe = (Resolve-Path ".\bin\Release\net10.0\Cormia.BrokerPackageTrust.Qualification.exe").Path
 $approvedPfx = Join-Path $root "approved.pfx"
 $unapprovedPfx = Join-Path $root "unapproved.pfx"
 $approvedThumbprintPath = Join-Path $root "approved-thumbprint.txt"
@@ -96,9 +97,7 @@ $approvedFingerprintPath = Join-Path $root "approved-fingerprint.txt"
 try {
     New-Item -ItemType Directory -Path $root -Force | Out-Null
     Write-Output "Creating ephemeral certificates in the qualification C# helper."
-    Invoke-BoundedProcess -FilePath "dotnet" -Arguments @(
-        "run", "--project", ".\BrokerPackageTrust.csproj",
-        "--configuration", "Release", "--no-build", "--",
+    Invoke-BoundedProcess -FilePath $verifierExe -Arguments @(
         "--create-test-certificates", $root, "ephemeral-test-only"
     ) -Description "Create ephemeral Code Signing fixtures" -TimeoutSeconds 45
     $fingerprint = (Get-Content -LiteralPath $approvedFingerprintPath -Raw).Trim()
@@ -155,9 +154,7 @@ try {
     [System.IO.File]::WriteAllBytes($tamperedExe, $tamperedBytes)
 
     Write-Output "Running native WinVerifyTrust and Cormia publisher/product/version policy assertions."
-    Invoke-BoundedProcess -FilePath "dotnet" -Arguments @(
-        "run", "--project", ".\BrokerPackageTrust.csproj",
-        "--configuration", "Release", "--no-build", "--",
+    Invoke-BoundedProcess -FilePath $verifierExe -Arguments @(
         $approvedExe, $unapprovedExe, $unsignedExe, $tamperedExe,
         $oldExe, $wrongProductExe, $fingerprint,
         "Cormia Broker Trust Fixture", "1.2.0.0"
