@@ -267,3 +267,20 @@ The first live process-image attempt used Windows PowerShell as the Named Pipe c
 The new harness binds the kernel PID obtained from the actual Named Pipe handle to a retained process handle, resolves the image path from that process handle, opens the image and passes the same open file handle to WinTrust. The same file stream is used to read the embedded PE signer certificate; the test holds the process and image handles through ACK and process exit.
 
 [Run #49985480683](https://github.com/LiberoNuvola/Cormia/actions/runs/49985480683) is the follow-up Windows run. At the time of this record it is still `in_progress`; no outcome is asserted. Even if it passes, the evidence is limited to a test-signed PE fixture and does not qualify a Cormia broker, signer lifecycle, revocation/time, update chain, process installation integrity, Host Authority service/DACL or consent flow. `ProductionEligible=false` remains unchanged.
+
+
+## 13. Live broker peer/image verification — first integrated fixture SUCCESS (17 December 2026)
+
+[GitHub Actions run #49986755996](https://github.com/LiberoNuvola/Cormia/actions/runs/49986755996) completed **SUCCESS** on code commit `7f14a782c6ef5173e247ab3d7deb6bd0c8ff4ebd`.
+
+The hosted Windows test passed both zero-warning/zero-error builds, six file-level assertions and four live process/Named Pipe assertions:
+- kernel PID from the actual pipe handle matched the launched client;
+- retained process handle resolved the expected image path;
+- WinVerifyTrust used the same still-open file handle used to extract the PE signer;
+- retained process handle observed client exit after ACK.
+
+The final fixture uses the runner's existing signed PowerShell 7 executable and does not create/import/delete certificates or mutate certificate stores. The attempt `49985480683` was cancelled; the preceding Windows PowerShell image test `49984915269` failed with `0x800B0100` after its six file assertions.
+
+**Interpretation limit:** this proves PID → retained process handle → image path → opened file handle → WinTrust on that same file handle. It does not yet prove that the file object opened by path is exactly the file backing the process's already-mapped kernel image section, and it does not eliminate every parent-directory/hard-link/replacement race. The fixture is a Microsoft-signed PowerShell 7 runner process, not a Cormia broker; signer policy is runner-derived. Revocation/time/timestamp/rotation/update-chain, package identity, installed service/DACL, enrollment, UI and consent remain unqualified.
+
+The detailed acceptance boundary and next adversarial cases are in [PA-04 Broker Package Trust and Windows Installer Reality Review](PA04_BROKER_PACKAGE_TRUST_AND_WINDOWS_INSTALLER_REALITY_REVIEW_2026-12-17.md). No production provider is promoted; `ProductionEligible=false`; operator identity/consent roles remain unavailable; PA-04 v0.2 NOT ADOPTED and active v0.1 unchanged.

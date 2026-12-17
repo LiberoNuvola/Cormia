@@ -170,3 +170,12 @@ The initial live integration attempt [#49984915269](https://github.com/LiberoNuv
 The new test reads the client PID from the Named Pipe handle, retains a query/synchronize process handle, resolves the process image path, opens the image and passes that same file handle to WinTrust. It holds the image and process handles through ACK and observed client exit. Follow-up [run #49985480683](https://github.com/LiberoNuvola/Cormia/actions/runs/49985480683) was `in_progress` at the time of this note; no final outcome is claimed.
 
 This remains a hosted fixture. No real broker, installation publisher, updater, revocation/timestamp/rotation policy, Host Authority service/DACL, operator enrollment or consent receipt is qualified. Do not promote the package-trust provider or change `host.operator.identity` / `host.operator.consent` availability from this evidence alone.
+
+
+## 13. Operator broker peer-to-image WinTrust — hosted Windows SUCCESS (17 December 2026)
+
+The integrated test [#49986755996](https://github.com/LiberoNuvola/Cormia/actions/runs/49986755996) is **SUCCESS** on code commit `7f14a782c6ef5173e247ab3d7deb6bd0c8ff4ebd`: .NET SDK 10.0.405; both builds zero warnings/errors; six file assertions PASS; four live pipe/process assertions PASS. The server reads the client PID from the real Named Pipe handle, retains the process handle, resolves its executable path, opens the file and passes the same still-open file handle to WinVerifyTrust, then observes process exit after ACK.
+
+The test is now free of certificate-store mutation and uses the runner's signed PowerShell 7 executable as a process fixture. The predecessor run `49985480683` was cancelled; the PowerShell 5 image attempt `49984915269` failed with WinTrust `0x800B0100`.
+
+**Do not overstate:** the fixture proves pipe PID → retained process handle → process image path → opened file handle → WinTrust on the same file handle. It does not yet prove the opened file object is the same kernel image-section backing object already mapped into the process or exclude every parent directory/hard-link/replacement race. It is not a Cormia broker and uses runner-derived signer metadata. Revocation, trusted time, timestamp/rotation, update policy, package identity, installed service/DACL, enrollment and consent remain unqualified. The package-trust provider remains candidate-only; `ProductionEligible=false`.

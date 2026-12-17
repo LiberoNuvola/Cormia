@@ -238,3 +238,45 @@ The live test starts that exact signed PE fixture, reads its PID from the server
 Limitations remain even if the fixture passes: the signer and trust root are ephemeral test-only values; the executable is not a Cormia broker; certificate revocation checks remain disabled in this fixture; there is no real Host Authority service, process-image-to-installed-package policy, DACL, updater/release manifest, service/package identity, enrollment, UI or consent receipt. The process path is derived from the pipe-derived retained process handle, but this test does not independently inspect the kernel image section's backing file object or qualify every possible path substitution before process creation.
 
 `ProductionEligible=false` remains mandatory. This is a conformance harness only.
+
+
+## 14. Live Named Pipe peer → process image → same-file-handle WinTrust — SUCCESS (17 December 2026)
+
+The revised runner-only fixture completed [GitHub Actions run #49986755996](https://github.com/LiberoNuvola/Cormia/actions/runs/49986755996) with **SUCCESS** on the exact code commit `7f14a782c6ef5173e247ab3d7deb6bd0c8ff4ebd`.
+
+Evidence from the job log:
+
+- .NET SDK **10.0.405**.
+- Native verification harness build: **0 warnings / 0 errors**.
+- Unsigned PE fixture build: **0 warnings / 0 errors**.
+- **Six file-level assertions PASS:** trusted PE with signer SHA-256 pin/product/version accepted; mismatched signer pin rejected; unsigned PE rejected; modified-after-signing PE rejected; higher version floor enforced; wrong product identity rejected.
+- **Four live process/pipe assertions PASS:** PID obtained from the server's actual Named Pipe handle matched the launched client process; image path obtained from the retained process handle matched the intended executable path; WinVerifyTrust was called with the same still-open file handle used to read the embedded PE signer; the retained process handle observed the client exit after ACK.
+- The step has a three-minute timeout and the pipe frame read is time-bounded.
+
+The final fixture uses the runner's existing PowerShell 7 executable (`$PSHOME\\pwsh.exe`) as a signed process client and a temporary script to exchange a bounded frame/ACK. It no longer creates a certificate, calls `New-SelfSignedCertificate`, imports a certificate or modifies any certificate store. The preceding attempt [#49985480683](https://github.com/LiberoNuvola/Cormia/actions/runs/49985480683) was cancelled; no pass/fail is attributed to it. The earlier Windows PowerShell fixture attempt [#49984915269](https://github.com/LiberoNuvola/Cormia/actions/runs/49984915269) passed the six file tests but returned `0x800B0100` for the process image, which is why the fixture was replaced.
+
+### What this SUCCESS proves
+
+It proves a Windows test path connecting:
+1. the kernel-reported client PID on a real Named Pipe handle;
+2. a retained process handle opened from that PID;
+3. the image path queried from that process handle;
+4. a read-only file handle opened for that path;
+5. WinVerifyTrust verification and PE signer extraction against that same open file handle;
+6. process liveness and exit observation through the retained handle.
+
+This is materially stronger than the earlier file-only check. It demonstrates that the candidate can perform handle-bound WinTrust verification for the path resolved from the actual pipe peer, without certificate-store mutation.
+
+### Remaining limitations — do not overstate the result
+
+- The process fixture is Microsoft's signed PowerShell 7 runner executable, **not a Cormia broker**. The signer pin, product metadata and version floor are derived from that hosted fixture. No independent host-owned Cormia publisher policy exists yet.
+- The implementation resolves an image **path** from the pipe-derived retained process handle, then opens that path and binds WinTrust to the resulting file handle. It does not yet prove that the opened file object is exactly the kernel image-section backing object already mapped into the running process, nor eliminate every parent-directory, hard-link or replacement race before the open. Keep this distinction explicit.
+- The run does not qualify revocation checking, online freshness, trusted UTC, timestamp/expiry semantics, signer rotation, compromise/recovery, multi-signature selection, signed update manifests, anti-downgrade high-water persistence, package identity/MSIX integrity, installer/updater closure, installed service identity/DACL or a production Host Authority.
+- WinTrust remains configured in this qualification helper with revocation checks disabled and cache-only URL retrieval. This is a fixture scope choice, not an acceptable production trust policy.
+- No operator enrollment, consent UI, DEN-01b receipt, mandate, service, key, pin, DACL or provider graph is created or activated.
+
+**Status:** peer-to-process-path-to-same-open-file-handle WinTrust fixture = qualified on hosted Windows CI. Broker package trust provider and operator roles remain **not production-eligible**; `ProductionEligible=false` remains mandatory.
+
+### Next qualification gate
+
+Before using this boundary in Host Authority, add adversarial cases for PID/handle mismatch, process exit/restart/PID reuse, image path replacement, reparse points in parent directories, hard-link aliasing, file identity before/after open, and a mismatch between the running process image and the verified backing image. Then define the protected host-owned signer/product/package/version policy and only afterward qualify revocation, timestamp, rotation and update continuity.
