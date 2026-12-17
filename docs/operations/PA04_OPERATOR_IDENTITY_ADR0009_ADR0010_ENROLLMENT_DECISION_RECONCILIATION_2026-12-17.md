@@ -332,3 +332,16 @@ The positive case returned success for the actual process whose PID was obtained
 The detailed evidence, required access, compatibility warning and next adversarial cases are in [PA-04 Broker Package Trust and Windows Installer Reality Review](PA04_BROKER_PACKAGE_TRUST_AND_WINDOWS_INSTALLER_REALITY_REVIEW_2026-12-17.md).
 
 The new test does not qualify a Cormia broker or production signer policy. Revocation/time/rotation/update, installer/package integrity, service/DACL, enrollment, UI and consent remain unqualified. ProductionEligible=false; operator identity/consent remain unavailable; Host Authority preflight BLOCKED; PA-04 v0.2 NOT ADOPTED; active v0.1 unchanged.
+
+
+## 18. Hard-link aliases versus copied images — Windows candidate SUCCESS (17 December 2026)
+
+[GitHub Actions run #49993351887](https://github.com/LiberoNuvola/Cormia/actions/runs/49993351887) completed SUCCESS on code commit ae3342ee374bbbcd1442df28070cb152eea22ea2.
+
+A hard link to the actual live Named Pipe client image was opened through the root-relative opener. The alias had the same FILE_ID_INFO as the original and ProcessImageFileMapping accepted it as the same SectionObjectPointer. A byte-for-byte copy with a distinct file object was rejected. This confirms that the native comparison is about underlying file-object identity, not merely identical bytes.
+
+This does not mean arbitrary hard links or directories are automatically trusted. The eventual broker policy still needs a host-owned protected install root, measured ACL, pinned publisher/package identity and version/update policy. The client cannot nominate its own trusted path.
+
+The result remains a hosted Windows Server 2025 fixture. ProcessImageFileMapping (NT class 44) is undocumented as a public Win32 contract and must remain dynamically resolved/fail-closed; the target Windows 11 build 22631 still needs qualification. No Cormia broker, signer lifecycle, revocation/time/rotation/update chain, service/DACL, operator enrollment or consent provider is qualified.
+
+The detailed evidence and interpretation are in the [PA-04 Broker Package Trust review](PA04_BROKER_PACKAGE_TRUST_AND_WINDOWS_INSTALLER_REALITY_REVIEW_2026-12-17.md). ProductionEligible=false; operator identity/consent unavailable; preflight BLOCKED; PA-04 v0.2 NOT ADOPTED; active v0.1 unchanged.

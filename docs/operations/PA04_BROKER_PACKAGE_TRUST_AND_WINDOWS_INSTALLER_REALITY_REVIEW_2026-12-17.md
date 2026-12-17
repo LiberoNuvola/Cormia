@@ -445,3 +445,39 @@ The fixture is still the hosted runner's signed PowerShell 7 process, not a Corm
 3. Qualify multi-language/named PE version resources and malformed/truncated resource vectors.
 4. Decide whether class 44 is acceptable as a controlled Windows-specific dependency or whether the broker should use a fully packaged/process-launch architecture with a documented package identity/integrity policy.
 5. Only after owner decisions, qualify the protected Cormia publisher policy, signer revocation/time/rotation/update chain and actual Host Authority service/DACL composition.
+
+
+## 19. Hard-link alias versus byte-identical copy — Windows SUCCESS (17 December 2026)
+
+The native qualification harness now checks both alias classes against the live Named Pipe process. [GitHub Actions run #49993351887](https://github.com/LiberoNuvola/Cormia/actions/runs/49993351887) completed SUCCESS on code commit ae3342ee374bbbcd1442df28070cb152eea22ea2.
+
+The new positive case creates a hard link to the process image in a temporary directory on the same volume. The root-relative handle opener reports the same FILE_ID_INFO (volume serial plus 128-bit file ID), and ProcessImageFileMapping accepts the handle because it refers to the same underlying file object / SectionObjectPointer as the image that created the running process.
+
+The distinct-copy negative remains in place: a byte-for-byte copy with its own file object is rejected by ProcessImageFileMapping even though the bytes and signer match.
+
+### Evidence
+
+- .NET SDK 10.0.405.
+- Native verifier build: 0 warnings / 0 errors.
+- Unsigned fixture build: 0 warnings / 0 errors.
+- Hard-link alias: same FILE_ID_INFO as original image — PASS.
+- Hard-link alias: accepted by ProcessImageFileMapping SectionObjectPointer comparison — PASS.
+- Original image handle: exact SectionObjectPointer positive — PASS.
+- Byte-identical copy with distinct file object: rejected — PASS.
+- Existing six file assertions, root-relative open, PE metadata, reparse negative, pipe PID/path mismatch negatives and live ACK/process-exit assertions remain PASS.
+
+### Security interpretation
+
+This result distinguishes file-object identity from byte/content equality:
+- A hard link is another directory entry for the same underlying file object; the kernel mapping comparison accepts it.
+- A copied file has a new file object, so it is rejected even if its contents and Authenticode signature are identical.
+
+Do not turn this into a general “hard links are safe” rule. The test only proves alias identity for the same file object on the hosted runner's filesystem. It does not authorize arbitrary aliases outside a future protected broker installation root, qualify directory ACLs, or define which install paths are trusted. A production package policy must still bind the broker to a host-owned install root/package identity and signer/version policy; the Host Authority must not accept client-supplied path strings as the trust anchor.
+
+### Compatibility / scope limit
+
+ProcessImageFileMapping remains NT information class 44, not a public Win32 compatibility contract. Microsoft warns that NtQueryInformationProcess may change or disappear. The call stays dynamically resolved and fail-closed. Run #49993351887 is hosted Windows Server 2025 evidence only; target Windows 11 build 22631 still needs a local compatibility qualification.
+
+The fixture remains the signed PowerShell 7 runner executable, not a Cormia broker. Revocation checks remain disabled/cache-only; timestamp/expiry, trusted UTC, signer rotation/compromise/recovery, signed release/update manifest, anti-downgrade persistence, package identity/MSIX integrity, installer/updater, actual Host Authority service/DACL, operator enrollment and consent remain unqualified.
+
+**Status:** exact process-image file-object identity, hard-link alias semantics and distinct-copy rejection are demonstrated on hosted Windows. Package-trust provider remains candidate-only; ProductionEligible=false; Host Authority operator roles remain unavailable; preflight remains BLOCKED; PA-04 v0.2 NOT ADOPTED and active v0.1 unchanged.

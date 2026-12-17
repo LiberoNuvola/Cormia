@@ -222,3 +222,18 @@ PHNT/System Informer describes this class as comparing the provided file handle 
 The test is qualified only on hosted Windows Server 2025. The target Windows 11 build 22631 still needs a local compatibility run. The broker remains a signed PowerShell runner fixture, not a Cormia broker. No revocation/time/rotation/update, package publisher, service/DACL, enrollment or consent provider is promoted. ProductionEligible=false; operator roles unavailable; Host Authority preflight BLOCKED; PA-04 v0.2 NOT ADOPTED.
 
 See the [broker trust review](PA04_BROKER_PACKAGE_TRUST_AND_WINDOWS_INSTALLER_REALITY_REVIEW_2026-12-17.md) for precise caveats and next gates.
+
+
+## 18. Hard-link alias and distinct-copy semantics — Windows SUCCESS (17 December 2026)
+
+[Run #49993351887](https://github.com/LiberoNuvola/Cormia/actions/runs/49993351887) completed SUCCESS on ae3342ee374bbbcd1442df28070cb152eea22ea2.
+
+The candidate now proves both cases:
+- A hard-link alias to the live pipe-client image has identical FILE_ID_INFO and is accepted by ProcessImageFileMapping because it is the same underlying file object.
+- A byte-identical copy with a distinct file object is rejected by the same kernel comparison.
+
+This distinguishes file identity from content equality. It does not authorize arbitrary hard links or paths: a future production broker still requires a host-owned protected install root, measured DACL/ACL, package/signer/version policy and authenticated update chain. The test uses a hosted PowerShell fixture, not a Cormia broker.
+
+The underlying NT class 44 is not a public Win32 compatibility contract; it is dynamically resolved and fails closed. The run is hosted Windows Server 2025 only; target Windows 11 build 22631 remains untested. Operator roles unavailable, Host Authority preflight BLOCKED, package trust not production eligible, PA-04 v0.2 NOT ADOPTED, v0.1 unchanged.
+
+See the [broker package trust review](PA04_BROKER_PACKAGE_TRUST_AND_WINDOWS_INSTALLER_REALITY_REVIEW_2026-12-17.md) for precise limits.
