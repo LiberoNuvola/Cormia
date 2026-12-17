@@ -282,3 +282,12 @@ The hosted non-interactive environment cannot add the self-signed test leaf to C
 Next gate: select a dedicated Windows qualification environment where an explicit interactive CurrentUser root trust operation and exact-thumbprint cleanup can be performed, or approve a pre-provisioned test signer chain rooted in that environment. Maintain the native WinTrust fail-closed path.
 
 **No adoption:** `ProductionEligible=false`; Host Authority preflight BLOCKED; `host.operator.identity` / `host.operator.consent` unavailable; PA-04 v0.2 NOT ADOPTED; active schema/resolver v0.1 unchanged.
+
+
+## 22. Ephemeral signer cleanup explicitly verified — CurrentUser My, TrustedPeople and TrustedPublisher (17 December 2026)
+
+[Run #50140171432](https://github.com/LiberoNuvola/Cormia/actions/runs/50140171432) on [commit 476798d](https://github.com/LiberoNuvola/Cormia/commit/476798d5e90b398faa0b7dd4135fc64733fff0a2) now emits an explicit removal PASS for `CurrentUser\My`, complementing the existing thumbprint delete/read-back for `TrustedPeople` and `TrustedPublisher`. All three stores report the ephemeral certificate absent after cleanup.
+
+This run still fails at standard WinVerifyTrust with `0x800B0109 CERT_E_UNTRUSTEDROOT`; the C# client process/pipe stage is not reached. The change closes only the test-certificate cleanup evidence, not the broker trust gate or process-to-image gate. No LocalMachine store or persistent host state is touched.
+
+No adoption: ProductionEligible=false; Host Authority preflight BLOCKED; operator identity/consent unavailable; PA-04 v0.2 NOT ADOPTED; active v0.1 schema/resolver unchanged.
