@@ -1,0 +1,41 @@
+name: PA-04 Operator Peer Capture
+
+on:
+  push:
+    paths:
+      - ".github/workflows/pa04-operator-peer-capture.yml"
+      - "tests/qualification/pa04-operator-peer-capture/**"
+      - "docs/operations/PA04_OPERATOR_INTERACTIVE_SESSION_AUTHENTICATION_BOUNDARY_V0.1_CANDIDATE_2026-12-17.md"
+  pull_request:
+    paths:
+      - ".github/workflows/pa04-operator-peer-capture.yml"
+      - "tests/qualification/pa04-operator-peer-capture/**"
+      - "docs/operations/PA04_OPERATOR_INTERACTIVE_SESSION_AUTHENTICATION_BOUNDARY_V0.1_CANDIDATE_2026-12-17.md"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  operator-peer-capture:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout Cormia
+        uses: actions/checkout@v4
+      - name: Set up .NET SDK 10.0.405
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.405
+      - name: Verify pinned SDK
+        shell: pwsh
+        run: |
+          dotnet --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build candidate helper
+        shell: pwsh
+        run: |
+          dotnet build tests/qualification/pa04-operator-peer-capture/OperatorPeerCapture.csproj --configuration Release
+      - name: Run pure policy and live Named Pipe conformance
+        shell: pwsh
+        run: |
+          dotnet run --project tests/qualification/pa04-operator-peer-capture/OperatorPeerCapture.csproj --configuration Release --no-build
