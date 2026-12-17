@@ -122,15 +122,25 @@ public static class CormiaCertStoreNative {
     [DllImport("crypt32.dll", SetLastError = true)]
     public static extern bool CertCloseStore(IntPtr store, uint flags);
 
-    public static IntPtr OpenCurrentUserSystemStore(string storeName) {
-        const uint X509_ASN_ENCODING = 0x00000001;
-        const uint PKCS_7_ASN_ENCODING = 0x00010000;
+    public static IntPtr OpenCurrentUserPhysicalRegistryStore(string storeName) {
+        const uint CERT_SYSTEM_STORE_CURRENT_USER = 0x00010000;
+        const uint CERT_STORE_OPEN_EXISTING_FLAG = 0x00004000;
+        const int CERT_STORE_PROV_SYSTEM_REGISTRY_W = 13;
+        return CertOpenStore(
+            new IntPtr(CERT_STORE_PROV_SYSTEM_REGISTRY_W),
+            0,
+            IntPtr.Zero,
+            CERT_SYSTEM_STORE_CURRENT_USER | CERT_STORE_OPEN_EXISTING_FLAG,
+            storeName);
+    }
+
+    public static IntPtr OpenCurrentUserLogicalSystemStore(string storeName) {
         const uint CERT_SYSTEM_STORE_CURRENT_USER = 0x00010000;
         const uint CERT_STORE_OPEN_EXISTING_FLAG = 0x00004000;
         const int CERT_STORE_PROV_SYSTEM_W = 10;
         return CertOpenStore(
             new IntPtr(CERT_STORE_PROV_SYSTEM_W),
-            X509_ASN_ENCODING | PKCS_7_ASN_ENCODING,
+            0,
             IntPtr.Zero,
             CERT_SYSTEM_STORE_CURRENT_USER | CERT_STORE_OPEN_EXISTING_FLAG,
             storeName);
@@ -179,27 +189,47 @@ $certificate = [System.Security.Cryptography.X509Certificates.X509Certificate2]:
 $thumbprint = $certificate.Thumbprint
 $sha1 = $certificate.GetCertHash([System.Security.Cryptography.HashAlgorithmName]::SHA1)
 
-Write-Output ("CRYPTOAPI_STORE: opening CurrentUser\" + $storeName + "; operation=" + $operation)
-$store = [CormiaCertStoreNative]::OpenCurrentUserSystemStore($storeName)
+Write-Output ("CRYPTOAPI_STORE: opening physical Registry CurrentUser\" + $storeName + "; operation=" + $operation)
+$store = [CormiaCertStoreNative]::OpenCurrentUserPhysicalRegistryStore($storeName)
 if ($store -eq [IntPtr]::Zero) {
     $errorCode = [Runtime.InteropServices.Marshal]::GetLastWin32Error()
-    throw ("CertOpenStore failed for CurrentUser\" + $storeName + "; Win32=" + $errorCode)
+    throw ("CertOpenStore physical Registry failed for CurrentUser\" + $storeName + "; Win32=" + $errorCode)
 }
+Write-Output ("CRYPTOAPI_STORE: physical Registry store opened CurrentUser\" + $storeName)
 
 $addedContext = [IntPtr]::Zero
 try {
     if ($operation -eq "Add") {
+        Write-Output ("CRYPTOAPI_ADD: calling CertAddEncodedCertificateToStore for CurrentUser\" + $storeName)
         if (-not [CormiaCertStoreNative]::AddCertificate($store, $encoded, [ref]$addedContext)) {
             $errorCode = [Runtime.InteropServices.Marshal]::GetLastWin32Error()
             throw ("CertAddEncodedCertificateToStore failed for CurrentUser\" + $storeName + "; Win32=" + $errorCode)
         }
+        Write-Output ("CRYPTOAPI_ADD: CertAddEncodedCertificateToStore returned success for CurrentUser\" + $storeName)
 
         $found = [CormiaCertStoreNative]::FindBySha1($store, $sha1)
         if ($found -eq [IntPtr]::Zero) {
             throw ("Certificate read-back by SHA-1 thumbprint failed in CurrentUser\" + $storeName)
         }
         [void][CormiaCertStoreNative]::CertFreeCertificateContext($found)
-        [Console]::WriteLine("CERTIFICATE_STORE_ADD_READBACK=PASS;STORE=" + $storeName + ";THUMBPRINT=" + $thumbprint)
+        Write-Output ("CRYPTOAPI_ADD: physical Registry store read-back passed for CurrentUser\" + $storeName)
+
+        $logicalStore = [CormiaCertStoreNative]::OpenCurrentUserLogicalSystemStore($storeName)
+        if ($logicalStore -eq [IntPtr]::Zero) {
+            $errorCode = [Runtime.InteropServices.Marshal]::GetLastWin32Error()
+            throw ("Logical CertOpenStore read-back failed for CurrentUser\" + $storeName + "; Win32=" + $errorCode)
+        }
+        try {
+            $logicalFound = [CormiaCertStoreNative]::FindBySha1($logicalStore, $sha1)
+            if ($logicalFound -eq [IntPtr]::Zero) {
+                throw ("Certificate is not visible through the logical CurrentUser\" + $storeName + " system store.")
+            }
+            [void][CormiaCertStoreNative]::CertFreeCertificateContext($logicalFound)
+            [Console]::WriteLine("CERTIFICATE_STORE_ADD_LOGICAL_READBACK=PASS;STORE=" + $storeName + ";THUMBPRINT=" + $thumbprint)
+        }
+        finally {
+            [void][CormiaCertStoreNative]::CertCloseStore($logicalStore, 0)
+        }
     }
     elseif ($operation -eq "Remove") {
         $found = [CormiaCertStoreNative]::FindBySha1($store, $sha1)
