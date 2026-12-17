@@ -295,3 +295,18 @@ The implementation now enumerates parent path components and fails closed on `FI
 **Limit:** this is a pre-open path walk, not a race-resistant directory-handle-relative open. It does not pin parent directories while opening the leaf, exclude concurrent parent substitution, rule out hard-link/rename aliases, or prove the opened file object is exactly the kernel image-section backing object. The test remains a Microsoft-signed PowerShell 7 runner fixture, not a Cormia broker. No revocation, trusted time, timestamp/rotation, update policy, package identity, service/DACL, enrollment or consent provider is qualified.
 
 The next gate is a handle-rooted, race-resistant open and file-ID comparison plus hard-link/replacement tests. No production promotion: `ProductionEligible=false`; operator identity/consent unavailable; PA-04 v0.2 NOT ADOPTED; active v0.1 unchanged.
+
+
+## 15. Root-relative file opening wired into process-image verification — Windows SUCCESS (17 December 2026)
+
+[GitHub Actions run #49989029676](https://github.com/LiberoNuvola/Cormia/actions/runs/49989029676) completed **SUCCESS** on code commit `cacc7f98b25b6c824bd60cc7eb76e513183d36ec`. The candidate `OpenStableImage` path now uses a root-relative handle opener: drive-root handle → per-component `NtCreateFile` with `RootDirectory` → per-handle reparse rejection → leaf handle → `FILE_ID_INFO` → same file handle passed to WinVerifyTrust.
+
+The run passed zero-warning/zero-error builds; six file assertions; a FILE_ID_INFO comparison to ordinary open; WinTrust on the root-relative handle; integrated parent reparse rejection; PID and image-path mismatch negatives; and live pipe/process exit binding.
+
+**Two important limits remain:**
+- The root-relative open is the actual file object WinTrust examines, but it does not yet prove that this file object is exactly the kernel image-section backing object already mapped into the process.
+- WinTrust and PE signer extraction use the retained handle; ProductName/FileVersion are still read through `FileVersionInfo.GetVersionInfo(path)`, so metadata is not yet fully handle-bound.
+
+The helper currently supports local drive-rooted paths only; other path namespaces fail closed. No broker Cormia, independently protected package policy, service/DACL, updater, revocation/time/rotation, operator enrollment or consent provider is qualified. `ProductionEligible=false`; operator identity/consent unavailable; PA-04 v0.2 NOT ADOPTED; active v0.1 unchanged.
+
+The complete evidence, P/Invoke contract and next gates are in [PA-04 Broker Package Trust and Windows Installer Reality Review](PA04_BROKER_PACKAGE_TRUST_AND_WINDOWS_INSTALLER_REALITY_REVIEW_2026-12-17.md).

@@ -188,3 +188,14 @@ The test is now free of certificate-store mutation and uses the runner's signed 
 The candidate now checks parent path components for reparse points before opening the file. This is **not yet race-resistant**: parent directory handles are not retained, and the final open is still path-based. Hard-link/rename substitution and exact mapped-image-section backing-object identity remain unproven.
 
 The next gate is handle-rooted opening from protected directory handles plus file-ID/mapped-image correlation and adversarial hard-link/replacement tests. This remains a hosted runner fixture, not a real Cormia broker. Package-trust provider stays candidate-only; `ProductionEligible=false`; operator roles unavailable; Host Authority preflight BLOCKED; PA-04 v0.2 NOT ADOPTED.
+
+
+## 15. Handle-rooted verifier open — integrated Windows SUCCESS (17 December 2026)
+
+[Run #49989029676](https://github.com/LiberoNuvola/Cormia/actions/runs/49989029676) is **SUCCESS** on code commit `cacc7f98b25b6c824bd60cc7eb76e513183d36ec). The actual `OpenStableImage` path now uses `WindowsHandleRootedFileOpen.OpenRead`: local drive root and every parent component are opened by retained handles; each component is checked for reparse; the leaf is opened relative to its parent with `NtCreateFile`; `FILE_ID_INFO` is read from the leaf handle; WinVerifyTrust receives the same open file handle.
+
+The run passed: zero-warning/zero-error builds; six file-level assertions; FILE_ID_INFO equality for ordinary/root-relative opens; handle-bound WinTrust; integrated parent reparse rejection; mismatched PID and process path rejection; live pipe/process-image/exit check.
+
+**Remaining limits:** the verifier still starts from the process-reported path and does not prove that the opened file object is the exact backing object of the already-mapped kernel image section. ProductName/FileVersion are still read via path-based `FileVersionInfo`, not the open file stream. The fixture is runner-signed PowerShell 7, not a Cormia broker; UNC/device paths, hard-link policy, revocation/time/rotation, update chain, package identity, installed Host Authority service/DACL, enrollment and consent remain unqualified.
+
+Do not promote package trust or operator roles. `ProductionEligible=false`; `host.operator.identity` / `host.operator.consent` unavailable; preflight BLOCKED; PA-04 v0.2 NOT ADOPTED; active v0.1 unchanged.

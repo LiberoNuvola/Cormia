@@ -306,3 +306,49 @@ No certificate-store changes are made by this fixture. It still uses the hosted 
 ### Next adversarial gate
 
 Qualify a race-resistant open rooted in trusted directory handles, verify leaf and parent file identities using OS file IDs, test hard-link and rename/replacement races, and compare the actual mapped process image to the opened file object. Only after that, define the independently protected Cormia publisher/package/version policy and qualify revocation/time/rotation/update lifecycle.
+
+
+## 16. Root-relative file opening now wired into the broker verifier — hosted Windows SUCCESS (17 December 2026)
+
+The native qualification harness completed [GitHub Actions run #49989029676](https://github.com/LiberoNuvola/Cormia/actions/runs/49989029676) with **SUCCESS** on code commit `cacc7f98b25b6c824bd60cc7eb76e513183d36ec`.
+
+The tested verifier no longer relies on the earlier component-by-component `File.GetAttributes(path)` walk followed by a normal path open. `OpenStableImage` now calls the candidate `WindowsHandleRootedFileOpen.OpenRead` helper, which:
+1. opens the local drive root as a directory handle;
+2. opens each next path component relative to the retained parent directory handle via `NtCreateFile` / `OBJECT_ATTRIBUTES.RootDirectory`;
+3. uses `FILE_OPEN_REPARSE_POINT` and checks `FILE_ATTRIBUTE_REPARSE_POINT` on each resulting handle;
+4. opens the leaf as a non-directory file relative to the final retained parent handle;
+5. obtains `FILE_ID_INFO` (volume serial plus 128-bit file ID) from the exact leaf handle;
+6. transfers that still-open handle to the verifier, which passes it to WinVerifyTrust and extracts the embedded PE signer certificate from the same file stream.
+
+### Evidence from run #49989029676
+
+- .NET SDK **10.0.405**.
+- Native harness build: **0 warnings / 0 errors**.
+- Unsigned fixture build: **0 warnings / 0 errors**.
+- Six file-level assertions PASS: valid signer/product/version fixture accepted; mismatched signer pin rejected; unsigned and modified PE rejected; higher version floor enforced; wrong product metadata rejected.
+- Root-relative opener's `FILE_ID_INFO` matched an ordinary open of the same fixture (volume serial and both halves of the 128-bit file ID).
+- WinVerifyTrust accepted the file handle returned by the root-relative opener.
+- A signed executable reached through a parent directory symlink/reparse point was rejected by the integrated verifier.
+- Deliberately mismatched pipe PID and process image path were rejected.
+- Live pipe PID → retained process handle → image path → root-relative file handle → WinVerifyTrust binding passed; the retained process handle observed exit after ACK.
+
+The implementation is candidate/test-only and supports **local drive-rooted paths** in this qualification profile. UNC/device/GUID-volume namespaces are not handled by this harness and must not silently fall back to path-based opening.
+
+### Important remaining gaps
+
+1. **Mapped image-section identity:** the test still does not obtain a kernel file handle to the exact file object backing the executable image section already mapped into the running process. It starts with the PID and image path returned from the retained process handle, then performs a new root-relative open of that path. The file ID proves which object the new open reached; it does not yet prove that this is the exact mapped image-section backing object.
+2. **Version metadata source:** WinTrust and embedded signer extraction use the retained file handle, but `FileVersionInfo.GetVersionInfo(fullPath)` still reads `ProductName` / `FileVersion` using the path. A path substitution after the handle-rooted open could make those metadata fields describe a different file. This is not yet a production-safe metadata binding.
+3. **Hard links and file-ID policy:** the test compares the rooted-open handle with an ordinary handle for the same fixture. It does not yet compare against a file ID recorded in an independently protected installation manifest, nor qualify hard-link alias/replacement policy.
+4. **Trust lifecycle:** the WinTrust fixture still sets revocation checks to none and cache-only URL retrieval. Revocation freshness, timestamps/expiry, signer rollover/compromise/recovery, signed release manifests and anti-downgrade persistence are not qualified.
+5. **Deployment:** the executable is the hosted runner's signed PowerShell 7 process, not a Cormia broker; package identity/MSIX integrity, installer/updater, actual Host Authority service identity/DACL, enrollment, UI and consent remain unimplemented/unqualified.
+
+The duplicate-method compile error in the first rooted-open attempt was fixed before this successful run; that earlier run did not execute the tests.
+
+**Status:** handle-rooted open is now exercised by the verifier path and has hosted Windows conformance evidence. It is still a qualification candidate, not a production broker trust provider: `ProductionEligible=false`.
+
+### Next gates
+
+- Read ProductName/FileVersion metadata from the same open image stream (or derive it from a protected signed release manifest) rather than reopening the path.
+- Establish exact mapped-image/file identity using an independently justified Windows primitive; do not infer it from matching paths.
+- Add adversarial hard-link, rename/replacement and reparse races; bind to a protected install-root policy and measured ACL.
+- Only after these pass, qualify the actual package publisher, revocation/time/rotation/update lifecycle and real Host Authority service composition.
