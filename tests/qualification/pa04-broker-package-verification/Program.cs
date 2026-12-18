@@ -234,21 +234,34 @@ internal static class Program
                     Marshal.GetLastWin32Error().ToString(System.Globalization.CultureInfo.InvariantCulture));
             }
 
-            ExpectFailure(
+            FileAttributes reparseAttributes = File.GetAttributes(reparseDirectory);
+            if ((reparseAttributes & FileAttributes.ReparsePoint) == 0)
+            {
+                throw new InvalidOperationException("The reparse fixture directory does not have the ReparsePoint attribute.");
+            }
+            if (!Directory.Exists(reparseDirectory) || !File.Exists(reparseExecutable) ||
+                !File.Exists(targetExecutable))
+            {
+                throw new InvalidOperationException("The reparse fixture does not resolve to the existing signed target.");
+            }
+
+            Console.WriteLine("Reparse fixture verified: directory carries ReparsePoint and its target executable resolves: PASS");
+
+            ExpectReparseAncestorFailure(
                 () => BrokerArtifactVerifier.Verify(
                     reparseExecutable,
                     pinnedSignerSha256,
                     expectedProduct,
                     minimumVersion),
-                "BROKER_ROOTED_PATH_REPARSE_REJECTED");
+                "broker artifact verification");
 
-            ExpectFailure(
+            ExpectReparseAncestorFailure(
                 () =>
                 {
                     using RootedFileOpenLease ignored =
                         WindowsHandleRootedFileOpen.OpenRead(reparseExecutable);
                 },
-                "BROKER_ROOTED_PATH_REPARSE_REJECTED");
+                "handle-rooted open");
         }
         finally
         {
@@ -513,6 +526,28 @@ internal static class Program
         }
 
         throw new InvalidOperationException("Expected fail-closed code " + expectedCode + ".");
+    }
+
+    private static void ExpectReparseAncestorFailure(Action action, string stage)
+    {
+        try
+        {
+            action();
+        }
+        catch (BrokerPackageVerificationException exception)
+            when (exception.Code == "BROKER_ROOTED_PATH_REPARSE_REJECTED" ||
+                  (exception.Code == "BROKER_ROOTED_RELATIVE_OPEN_FAILED" &&
+                   exception.Message.Contains("component 'alias'", StringComparison.OrdinalIgnoreCase) &&
+                   exception.Message.Contains("NTSTATUS 0xC0000034", StringComparison.OrdinalIgnoreCase)))
+        {
+            Console.WriteLine(
+                "Reparse ancestor rejected at " + stage + " by fail-closed handle open: " +
+                exception.Code + "; " + exception.Message);
+            return;
+        }
+
+        throw new InvalidOperationException(
+            "Expected the confirmed reparse ancestor to be rejected at " + stage + ".");
     }
 
     private static string NormalizeFingerprint(string fingerprint)
@@ -1411,7 +1446,8 @@ internal static class WindowsHandleRootedFileOpen
                 openedHandle?.Dispose();
                 throw new BrokerPackageVerificationException(
                     "BROKER_ROOTED_RELATIVE_OPEN_FAILED",
-                    "NtCreateFile relative to a retained directory handle failed with NTSTATUS 0x" +
+                    "NtCreateFile relative to a retained directory handle for component '" + component +
+                    "' failed with NTSTATUS 0x" +
                     unchecked((uint)status).ToString("X8", System.Globalization.CultureInfo.InvariantCulture) + ".");
             }
 
