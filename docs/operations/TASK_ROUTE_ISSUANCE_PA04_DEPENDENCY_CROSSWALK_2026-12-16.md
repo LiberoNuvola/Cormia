@@ -434,3 +434,9 @@ Boundary: è una prova hosted del verifier C# e del process-image/Named Pipe pat
 La precedente run hosted [#50231869928](https://github.com/LiberoNuvola/Cormia/actions/runs/50231869928) ha compilato correttamente ma il signer self-signed senza Root trust è stato rifiutato dal normale WinVerifyTrust con `0x800B0109 CERT_E_UNTRUSTEDROOT`. Il workflow ora evita l'import Root non disponibile sul runner usando l'immagine OS-trusted; non accetta TrustedPeople come sostituto della Root.
 
 Invarianti: `ProductionEligible=false`; Host Authority preflight BLOCKED; identity/consent unavailable; PA-04 v0.2 NOT ADOPTED; schema/resolver v0.1 invariati; nessun servizio, DACL, key, pin, enrollment, mandate o consent receipt attivato.
+
+## 18 dicembre 2026 — Gate A: provenienza DEN-01 / KEY-01 riconciliata
+
+Il Core Architecture Baseline Notion documenta un packet owner del 15 dicembre per DEN-01a–c e KEY-01a–e, ma i due file repo citati e gli artefatti fake-only DEN-01b puntati non sono stati trovati nelle refs GitHub verificate (`work/reconcile-exp-generalization-20261212`, `work/exp-generalization-crosswalk`, `main`). La nota `PA04_DENIAL_AND_KEY_HISTORY_SOURCE_RECONCILIATION_2026-12-18.md` registra esattamente il gap, il contenuto attestato da Notion e la distinzione tra ruling proprietario parziale e alternative research-only; non è una ricostruzione verbatim del packet mancante.
+
+Il solo ruling owner confermato è DEN-01b partial: denial solo con azione esplicita, autenticata e legata a intent/interaction/challenge esatti. Gli altri fallimenti restano typed nonapproval. DEN-01a, DEN-01c, KEY-01a–e e dettagli di journal/replay/sequence/recovery/retention restano OPEN. Nessuna modifica ad ADR, schema, resolver, runtime o policy.
