@@ -196,7 +196,7 @@ test("selects one ready fixed composition, persists selection before checkpoint 
   assert.equal(selectedCandidate.generationProfileRef, "profile:colibri-test");
   assert.equal(selectedCandidate.privacyProfileRef, "privacy:local-project-context");
   assert.equal(harness.getSavedRecord().selectedResourceOfferId, "offer:colibri-test");
-  assert.deepEqual(harness.getSavedRecord().selectedQualificationRefs, ["qualification:provider:local:colibri"]);
+  assert.deepEqual(harness.getSavedRecord().selectedQualificationRefs, ["qualification:provider:colibri"]);
   assert.equal(Object.hasOwn(harness.calls.resolverInput, "goal"), false);
   assert.equal(JSON.stringify(harness.calls.resolverInput).includes("private task goal"), false);
 });
