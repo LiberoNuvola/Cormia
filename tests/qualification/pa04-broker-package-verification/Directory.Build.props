@@ -1,0 +1,6 @@
+<Project>
+  <PropertyGroup>
+    <!-- These qualification projects share one directory; isolate NuGet/obj state per project. -->
+    <BaseIntermediateOutputPath>obj/$(MSBuildProjectName)/</BaseIntermediateOutputPath>
+  </PropertyGroup>
+</Project>
