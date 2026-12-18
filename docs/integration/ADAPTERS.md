@@ -168,3 +168,10 @@ M2 remains read-only and disabled for live discovery until the deployed Registry
 
 
 Evolution Manager update (2026-12-05): the host controller now uses the v2 full candidate-tree snapshot and requires the manager's atomic compare-and-set port. Candidate-authored tests are included in the digest. Real Windows Agent integration, authenticated runner receipts, pinned image verification, and the Agent/Runtime registry remain open.
+
+
+### Cormia Colibrì local ModelProvider adapter — 2026-12-18
+
+Cormia's optional local backend is exposed through `runtime/core/colibri-model-provider.mjs`, which adapts the narrow loopback HTTP client in `runtime/reference-worker/colibri-inference-adapter.mjs` to the existing Core `ModelProvider v0.1` contract. The host can inject this provider into the shared host composition; it does not create a second Planner, Supervisor, capability engine or resource authority.
+
+The adapter checks the advertised model ID, pins a generation profile, rejects artifact inputs, preserves incomplete-generation status and returns model tool calls as inert data. No Colibrì source code or model weights are vendored or modified. A synthetic application-composition test exercises the same Task Store → Supervisor → Resource Provider/Gateway → Planner → verifier path as the llama.cpp adapter. It does not establish a live Colibrì integration, AEP conformance, model attestation, Windows resource enforcement or production readiness.
