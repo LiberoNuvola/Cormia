@@ -131,7 +131,13 @@ A trusted local consent broker must display the complete project mandate digest 
 - expiry, network destinations, resource/retry limits and protected actions;
 - the complete mandate fingerprint and a short challenge derived from it.
 
-The operator explicitly approves or denies the whole mandate once. The proposed initial challenge is the final eight lowercase hexadecimal characters of the mandate digest; the operator must type the displayed suffix to approve the project authority. A change that widens the mandate requires a new consent; routine tool calls and automatically derived child grants do not. A timeout, closed window, missing authenticated operator identity, denied action, mismatched challenge or unavailable consent broker is a denial.
+The operator may explicitly approve or deny the whole mandate once. Any accepted action must be authenticated through the trusted broker/operator boundary and bound to the exact pending mandate intent, mandate digest, interaction and challenge. An authenticated user denial (`USER_DENIAL`) exists only when the operator explicitly selects `deny` through that authenticated boundary and the action matches the exact pending mandate digest, interaction and challenge. An approval likewise requires an explicit `approve` action bound to that exact pending interaction and the applicable trust checks.
+
+The proposed initial challenge is the final eight lowercase hexadecimal characters of the mandate digest; the operator must type the displayed suffix to approve the project authority. This challenge representation remains a candidate interaction format, not a frozen policy. A change that widens the mandate requires a new consent; routine tool calls and automatically derived child grants do not.
+
+A timeout, closed window, pre-decision cancellation, lost focus or session, WTS disconnect, broker exit/restart, Host Authority restart, unavailable or failed operator identity, broker authentication failure, challenge mismatch, unavailable signing-key/provider or trusted-time source, and stale-before-PREPARED are separate typed fail-closed non-approval outcomes (`NON_APPROVAL` or a more specific typed failure). They must not be converted into `USER_DENIAL`, an approval, or a signed denial artifact. A mismatch or replayed response is a security/admission failure, not operator intent. These labels describe semantic outcomes only; they do not add fields or enum values to active v0.1 schemas or resolver contracts.
+
+The journal disposition, replay identifier and sequence effects, cancellation anti-replay, terminalization, PREPARED recovery, receipt representation, TTL/trusted-time policy and evidence retention remain subject to separate owner decisions.
 
 This proposal is one-time and project-scoped. It allows autonomous child tasks only within the displayed mandate, project worktree, budgets and protected-action limits. It does not allow model-generated approval or silent widening/renewal. The existing `APPROVO` command remains unchanged as a legacy interactive mode until the separately reviewed autonomous Runtime path is implemented.
 
@@ -162,7 +168,7 @@ To avoid a circular hash:
 5. sign the final grant;
 6. at invocation, require both the valid grant and the matching consent receipt.
 
-A missing, denied, expired, mismatched, replayed or unverifiable project-mandate consent receipt is a hard denial for new autonomous tasks. Existing in-scope tasks may continue only if host policy explicitly allows graceful completion during renewal; no fallback to model judgement is permitted. The legacy interactive `/code` path remains separate.
+At the grant-use/verifier boundary, a missing, invalid, expired, mismatched, replayed or unverifiable project-mandate consent receipt, or a receipt whose decision is not `approve`, results in `AUTHORIZATION_REJECTED` for new autonomous tasks. This is an access-control/verifier result; by itself it is not a `USER_DENIAL` event and does not prove that the operator explicitly chose `deny`. A `USER_DENIAL` classification remains subject to the explicit authenticated action and exact intent/interaction/challenge binding in §4.2. Existing in-scope tasks may continue only if host policy explicitly allows graceful completion during renewal; no fallback to model judgement is permitted. The legacy interactive `/code` path remains separate.
 
 ### 4.5 Operator identity caveat
 
@@ -314,3 +320,7 @@ The provider implementation tests must additionally include process termination 
 - No production grant activation or unattended execution until the project mandate, trusted key provider, consent broker, isolated worktree and durable anti-rollback anchor are implemented and verified. This is an implementation gate, not a requirement for per-operation human prompts.
 - No claim that a file hash chain is rollback-resistant.
 - No claim that an operator consent schema is proof of a human action until the trusted broker and OS principal binding exist.
+
+## Controlled amendment — 18 December 2026
+
+The owner accepted the bounded DEN-01b wording alignment on 18 December 2026. Sections §4.2 and §4.4 now distinguish an explicit authenticated user `deny` action (`USER_DENIAL`) from a failed/incomplete ceremony (`NON_APPROVAL`) and from a verifier/access-control rejection (`AUTHORIZATION_REJECTED`). This amendment incorporates only that classification boundary. It does not adopt this ADR as a whole, settle denial/approval receipt formats or transaction lifecycle, or activate any implementation/provider. ADR status remains **Proposed — non-normative**; active PA-04 v0.1 schemas/resolvers and Runtime remain unchanged; PA-04 v0.2 remains **NOT ADOPTED**.
