@@ -160,7 +160,7 @@ test("does not promote a length-truncated completion to success", async () => {
           choices: [{ finish_reason: "length", message: { role: "assistant", content: "{\"partial\":" } }]
         })
   });
-  const result = await provider.generate(request());
+  const result = await provider.generate(request({ outputContract: { format: "text" } }));
   assert.equal(result.finishReason, "length");
 });
 
