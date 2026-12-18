@@ -38,6 +38,7 @@ jobs:
 
       - name: Verify pinned SDK
         shell: pwsh
+        working-directory: tests/qualification/pa04-csharp-peer-image
         run: |
           $sdk = (dotnet --version).Trim()
           Write-Output "Resolved .NET SDK: $sdk"
