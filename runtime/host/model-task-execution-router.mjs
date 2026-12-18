@@ -357,8 +357,18 @@ export function createHostModelTaskExecutionRouter({
         return { state: "blocked", reasonCode: "MODEL_SELECTION_REJECTED", evidenceRefs: [] };
       }
 
-      const selected = eligibleBindings.find(item => item.bindingRef === selection.bindingRef);
       const selectedBinding = hostBindings.find(item => item.bindingRef === selection.bindingRef);
+      const confirmationTime = hostTime(clock);
+      const confirmedBinding = await observeBinding(selectedBinding, confirmationTime);
+      if (!confirmedBinding.eligible) {
+        return {
+          state: "blocked",
+          reasonCode: "MODEL_PROVIDER_NOT_READY_AFTER_SELECTION",
+          evidenceRefs: []
+        };
+      }
+      const selected = confirmedBinding;
+      const selectedAt = confirmationTime.toISOString();
       const evidenceRecord = Object.freeze({
         schemaVersion: "0.1.0",
         recordType: "cormia.host.model-selection-decision",
@@ -370,7 +380,7 @@ export function createHostModelTaskExecutionRouter({
         attempt: context.attempt,
         manifestDigest: context.task.manifestDigest,
         evaluatedAt: evaluatedAt.toISOString(),
-        selectedAt: hostTime(clock).toISOString(),
+        selectedAt,
         selectedBindingRef: selected.bindingRef,
         selectedProvider: structuredClone(selected.descriptor),
         selectedGenerationProfileRef: selected.generationProfileRef,
