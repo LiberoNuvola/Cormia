@@ -16,10 +16,22 @@ internal static class Program
     {
         try
         {
-            if (args.Length != 6)
+            if (args.Length != 6 && args.Length != 8)
             {
                 throw new ArgumentException(
-                    "Expected approved, unsigned and tampered paths, signer SHA-256, product name and minimum version.");
+                    "Expected approved, unsigned and tampered paths, signer SHA-256, product name and minimum version; " +
+                    "optionally --powershell-client and a pipe-client script path.");
+            }
+
+            string? pipeClientScriptPath = null;
+            if (args.Length == 8)
+            {
+                if (args[6] != "--powershell-client" || !File.Exists(args[7]))
+                {
+                    throw new ArgumentException("The optional PowerShell pipe-client mode or script path is invalid.");
+                }
+
+                pipeClientScriptPath = Path.GetFullPath(args[7]);
             }
 
             string approvedPath = args[0];
@@ -108,10 +120,11 @@ internal static class Program
                 approvedPath,
                 pinnedSignerSha256,
                 expectedProduct,
-                minimumVersion);
+                minimumVersion,
+                pipeClientScriptPath);
             Console.WriteLine("Named Pipe process-image/file-handle binding: PASS");
             Console.WriteLine("PA-04 broker package-verification native qualification: file assertions + handle-rooted open + FILE_ID_INFO + reparse/PID/path negatives + ProcessImageFileMapping exact-image, hard-link and distinct-copy tests PASS");
-            Console.WriteLine("ProductionEligible=false; PowerShell 7 runner executable is only an OS-signed process fixture; no Cormia broker or Host Authority wiring.");
+            Console.WriteLine("ProductionEligible=false; the process image is a qualification fixture, not a Cormia broker; no Host Authority wiring.");
             Console.WriteLine("Scope: pipe-derived PID, retained process handle, kernel process-image file mapping comparison, stable open image handle and handle-bound WinVerifyTrust; no revocation/time/rotation qualification or production update policy.");
             return 0;
         }
@@ -276,7 +289,8 @@ internal static class Program
         string signedClientPath,
         string pinnedSignerSha256,
         string expectedProduct,
-        Version minimumVersion)
+        Version minimumVersion,
+        string? pipeClientScriptPath)
     {
         if (!OperatingSystem.IsWindows())
         {
@@ -302,8 +316,20 @@ internal static class Program
             WorkingDirectory = Path.GetDirectoryName(normalizedClientPath)
                 ?? throw new InvalidOperationException("The signed fixture directory could not be resolved.")
         };
-        startInfo.ArgumentList.Add("--pipe-client");
-        startInfo.ArgumentList.Add(pipeName);
+        if (pipeClientScriptPath is null)
+        {
+            startInfo.ArgumentList.Add("--pipe-client");
+            startInfo.ArgumentList.Add(pipeName);
+        }
+        else
+        {
+            startInfo.ArgumentList.Add("-NoLogo");
+            startInfo.ArgumentList.Add("-NoProfile");
+            startInfo.ArgumentList.Add("-NonInteractive");
+            startInfo.ArgumentList.Add("-File");
+            startInfo.ArgumentList.Add(pipeClientScriptPath);
+            startInfo.ArgumentList.Add(pipeName);
+        }
 
         using Process child = Process.Start(startInfo)
             ?? throw new InvalidOperationException("Could not start the signed Named Pipe process fixture.");
@@ -453,8 +479,23 @@ internal static class Program
                 "The pipe-derived PID did not match the process before the hard-link alias test.");
         }
 
+        string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        string sameVolumeTempRoot = string.IsNullOrWhiteSpace(localAppData)
+            ? Path.GetTempPath()
+            : Path.Combine(localAppData, "Temp");
+        Directory.CreateDirectory(sameVolumeTempRoot);
+        string processImageVolume = Path.GetPathRoot(Path.GetFullPath(processImagePath))
+            ?? throw new InvalidOperationException("The process image volume root could not be resolved.");
+        string aliasVolume = Path.GetPathRoot(Path.GetFullPath(sameVolumeTempRoot))
+            ?? throw new InvalidOperationException("The hard-link fixture volume root could not be resolved.");
+        if (!string.Equals(processImageVolume, aliasVolume, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException(
+                "The per-user temporary directory is not on the process image volume; hard-link qualification cannot continue.");
+        }
+
         string aliasRoot = Path.Combine(
-            Path.GetTempPath(),
+            sameVolumeTempRoot,
             "cormia-pa04-hardlink-alias-" + Guid.NewGuid().ToString("N"));
         string aliasPath = Path.Combine(aliasRoot, Path.GetFileName(processImagePath));
 
