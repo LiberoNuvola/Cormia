@@ -740,3 +740,13 @@ La cancellazione automatica della sola ancora Root è rimasta bloccata sia via `
 Per impedire una nuova race, il helper è stato aggiornato nel commit `96b681c04edb5208e32e02cc6a1d3429ef3f8416`: timeout massimo/default 3600 secondi e validità del signer effimero quattro ore. Il nuovo fixture junction è già corretto e compilato (commit `b7d9a7af41dba4ff5dd33c1125068178b8fb255f`); la probe della junction con il medesimo `ArgumentList` è PASS. Nessun ulteriore import o test integrato è stato avviato. L'ultima prova firmata aveva Authenticode, signer pin, product/version, controlli negativi, rooted open e WinVerifyTrust PASS; il gate reparse era fallito a causa del quoting del launcher, poi corretto e verificato separatamente. Named Pipe non ancora eseguito.
 
 Invarianti non cambiate: `ProductionEligible=false`; Host Authority preflight BLOCKED; `host.operator.identity` e `host.operator.consent` unavailable; PA-04 v0.2 NOT ADOPTED; schema/resolver v0.1 invariati.
+
+## 18 dicembre 2026 — PA-04: rimozione GUI verificata e nuovo helper esteso
+
+L'utente ha eliminato dalla GUI `certmgr.msc` il certificato `Cormia PA-04 Ephemeral Broker Fixture` identificato dal thumbprint `A5FB480518A4C7ABF1918514CA5C2AD069D87730`. Read-back PowerShell sui cinque store `CurrentUser\\Root`, `CA`, `TrustedPeople`, `TrustedPublisher`, `My`: zero match. La rimozione è quindi effettivamente verificata; nessun altro certificato è stato modificato.
+
+Il helper è stato aggiornato nel commit `ca4736f17ec14e3cce7898faa28849232f668c76`: il cleanup per thumbprint copre tutti i cinque store utente e la sintassi del path `CurrentUser\\CA` è normalizzata. La cerimonia usa `-TimeoutSeconds 3600`; parser Windows PowerShell 5.1 sul PC: `UPDATED_HELPER_PARSE=PASS`.
+
+Nuovo signer effimero già creato e finestra Windows aperta: thumbprint `F3C940774EDEC7967811011D318CA74F98C7D791`, DER SHA-256 `00FE34102BCDC084E69B2DC024056367E6A3C22680E494D8A9B1945DBCA47DD1`, scadenza `2026-12-18T10:19:28+01:00`. La chiave privata rimane in `CurrentUser\\My`; helper attende l'import esatto in `CurrentUser\\Root`. Non eseguire il test integrato prima del read-back Root e private key PASS.
+
+Invarianti non cambiate: `ProductionEligible=false`; Host Authority preflight BLOCKED; operator identity/consent unavailable; PA-04 v0.2 NOT ADOPTED; schema/resolver v0.1 invariati.
