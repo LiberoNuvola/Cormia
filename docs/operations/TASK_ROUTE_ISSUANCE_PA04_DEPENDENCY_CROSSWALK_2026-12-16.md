@@ -354,3 +354,13 @@ La prima installazione interattiva del certificato temporaneo sul PC target è f
 Correzioni qualification-only sul branch `work/reconcile-exp-generalization-20261212`: il test rimuove ora il thumbprint esatto anche da `CurrentUser\CA` e ne verifica l'assenza (commit `a6bd4868ecb60a1ca304448abf5760ec0534a286`); il helper interattivo elimina la stessa copia CA se scade (commit `1e5775b0a2b043c9588716174557d246cb208761`). Il parser PowerShell 5.1 del helper aggiornato passa. Secondo tentativo avviato con certificato distinto `7102FC4C783C6290E8DA69219A8D837FC8EC394D`, chiave privata in `CurrentUser\My`, UI aperta; in attesa del matching DER in `CurrentUser\Root`. Il gate integrato resta non eseguito in assenza del read-back Root positivo.
 
 Invarianti non cambiate: `ProductionEligible=false`; Host Authority preflight BLOCKED; `host.operator.identity` e `host.operator.consent` unavailable; PA-04 v0.2 NOT ADOPTED; schema/resolver v0.1 invariati.
+
+## 18 dicembre 2026 — PA-04: race di timeout risolta con finestra interattiva più lunga
+
+Il terzo tentativo di importazione GUI è riuscito dopo il timeout di 300 secondi del helper. Il certificato pubblico esatto `C68010D0883CA89D686F23F1ED130A617C6CAF5B` (SHA-256 DER `A5EEBC2D6B5D48E48412C163F8A520F4C9A9F4AD6475DB65A5C89EBB1B045DF7`) è stato read-back in `CurrentUser\\Root`, ma il helper aveva già eliminato la chiave privata da `CurrentUser\\My`: la firma non era più eseguibile. L'ancora residua è stata rimossa con `certutil` e verificata assente; zero match del thumbprint in Root, CA, TrustedPeople, TrustedPublisher e My. Nessun LocalMachine.
+
+È stato avviato un quarto tentativo con timeout di 600 secondi e certificato nuovo `F6CB56EFD26387882E5F7F4AD91519D53AA4CA91` (DER SHA-256 `B03221A0F773A1F9B1E937674B92B0F347A8A86C9F2355CD8997900C105FD1F6`). Il verifier aggiornato ha parser PowerShell PASS e build C# PASS, zero warning/errori. La correzione del test reparse-point riconosce soltanto la specifica condizione `alias`/`0xC0000034` dopo avere confermato il reparse attribute e la risoluzione del target; altri errori restano fail.
+
+L'ultima esecuzione integrata è stata parziale: Authenticode `Valid`, signer pin, product/version e controlli negativi PASS; reparse test fallito prima del Named Pipe con `0xC0000034`. La rimozione Root da parte dello script è andata in timeout a 15s, ma il retry con timeout esteso ha rimosso l'ancora e letto `NTE_NOT_FOUND`. Il successivo script porta il Root cleanup a 60s.
+
+Stato invariato: `ProductionEligible=false`; Host Authority preflight BLOCKED; operator identity/consent unavailable; PA-04 v0.2 NOT ADOPTED; schema/resolver v0.1 invariati.
