@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - work/exp-generalization-crosswalk
+      - work/reconcile-exp-generalization-20261212
     paths:
       - "runtime/host/**"
       - "runtime/core/model-provider-contract.mjs"
@@ -17,6 +18,7 @@ on:
   pull_request:
     branches:
       - main
+      - work/exp-generalization-crosswalk
     paths:
       - "runtime/host/**"
       - "runtime/core/model-provider-contract.mjs"
@@ -50,6 +52,7 @@ jobs:
           node --check runtime/host/model-provider-gateway.mjs
           node --check runtime/host/llama-cpp-model-task-composition.mjs
           node --check runtime/host/local-project-application-composition.mjs
+          node --check runtime/host/model-task-execution-router.mjs
 
       - name: Run host composition and related contract tests
         run: |
@@ -57,6 +60,7 @@ jobs:
             runtime/host/model-provider-gateway.test.mjs \
             runtime/host/llama-cpp-model-task-composition.test.mjs \
             runtime/host/local-project-application-composition.test.mjs \
+            runtime/host/model-task-execution-router.test.mjs \
             runtime/core/model-provider-contract.test.mjs \
             runtime/core/local-resource-provider.test.mjs \
             runtime/reference-worker/immortal-resource-manager-adapter.test.mjs \
