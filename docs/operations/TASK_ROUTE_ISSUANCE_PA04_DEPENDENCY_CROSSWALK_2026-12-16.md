@@ -291,3 +291,14 @@ Next gate: select a dedicated Windows qualification environment where an explici
 This run still fails at standard WinVerifyTrust with `0x800B0109 CERT_E_UNTRUSTEDROOT`; the C# client process/pipe stage is not reached. The change closes only the test-certificate cleanup evidence, not the broker trust gate or process-to-image gate. No LocalMachine store or persistent host state is touched.
 
 No adoption: ProductionEligible=false; Host Authority preflight BLOCKED; operator identity/consent unavailable; PA-04 v0.2 NOT ADOPTED; active v0.1 schema/resolver unchanged.
+
+
+## 23. C# Named Pipe peer/image — transport-only qualification closed on hosted Windows (18 December 2026)
+
+Dedicated [workflow run #50219460699](https://github.com/LiberoNuvola/Cormia/actions/runs/50219460699) passed on Windows Server 2022 (build 20348) and Windows Server 2025 (build 26100). Both unsigned C# client and standalone harness compiled with zero warnings/errors. Both jobs passed: live Named Pipe connection; pipe-handle-derived PID; mismatch rejection; retained process handle; image path from the retained process; ProcessImageFileMapping information class 44 exact-image acceptance; same-file hard-link alias acceptance; byte-identical/different-file-object rejection; ACK and retained-handle exit observation.
+
+This closes only the **C# transport/process-image/file-object identity** fixture. It explicitly does not run Authenticode, WinVerifyTrust, publisher pin, package identity or version policy. The client is unsigned; the emitted result is **CSHARP_PEER_IMAGE_TRANSPORT_ONLY_PASS**, not a trusted broker or package-trust PASS. The workflow is intentionally separate from .github/workflows/pa04-broker-package-verification.yml.
+
+The integrated signed-C# gate remains blocked independently: run [#50140396591](https://github.com/LiberoNuvola/Cormia/actions/runs/50140396591) still fails closed at standard same-handle WinVerifyTrust with **0x800B0109 CERT_E_UNTRUSTEDROOT** before the C# pipe client starts. No Root trust bypass, custom trust action, LocalMachine import or policy weakening was used. The next valid integrated route remains a Windows qualification environment that permits explicit per-user trust-anchor ceremony and exact cleanup, or an already approved test signer chain rooted in that environment.
+
+Target Windows 11 build 22631 local class-44 compatibility remains pending. No production/provider promotion: ProductionEligible=false; Host Authority preflight BLOCKED; host.operator.identity / host.operator.consent unavailable; PA-04 v0.2 NOT ADOPTED; active v0.1 schema/resolver unchanged. No service, DACL, key, pin, enrollment, mandate or consent receipt was activated.
