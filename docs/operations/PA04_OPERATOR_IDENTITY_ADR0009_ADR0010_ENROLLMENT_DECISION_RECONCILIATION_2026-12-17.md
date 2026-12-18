@@ -105,6 +105,8 @@ The following are genuinely unresolved. The options are presented for review; no
 
 ### OI-01 — First-operator bootstrap and recovery
 
+**Decision packet (18 Dec 2026):** [PA-04 OI-01 — First operator bootstrap and recovery decision packet](PA04_OI01_FIRST_OPERATOR_BOOTSTRAP_AND_RECOVERY_DECISION_PACKET_2026-12-18.md). Status remains OPEN; analysis only; no option is adopted and no enrollment writer/provider may be implemented yet.
+
 **Decision needed:** what independent event authorizes the first operator enrollment for a Cormia installation, and how can the installation recover if that operator is lost or compromised?
 
 | Option | Benefits | Risks / unresolved work |
