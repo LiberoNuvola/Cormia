@@ -722,3 +722,11 @@ La probe separata ha verificato una junction NTFS creata con `cmd.exe /c mklink 
 Cleanup certificato del run precedente: `Root`, `CA`, `TrustedPeople`, `TrustedPublisher`, `My` tutti read-back ABSENT; directory temporanea della qualification rimossa. Nuovo certificato effimero creato per il rerun: `FC5579396ADB8AFFDF776B63A413FF9D0F252E33`, SHA-256 DER `DB7005BD2841E6E5FB841910EBC90EDAB221247838C39FF091F003882CC54940`; helper in attesa dell'installazione interattiva in CurrentUser Root con timeout 600 secondi. Nessun test integrato ancora eseguito con il nuovo fixture.
 
 Invarianti non cambiate: `ProductionEligible=false`; Host Authority preflight BLOCKED; `host.operator.identity` e `host.operator.consent` unavailable; PA-04 v0.2 NOT ADOPTED; schema/resolver v0.1 invariati.
+
+## 18 dicembre 2026 — PA-04: corretta invocazione cmd.exe per il fixture junction
+
+La prima implementazione del fixture junction usava `ProcessStartInfo.ArgumentList` con virgolette incorporate nel testo `/c`. Poiché `cmd.exe` non interpreta backslash-escaped quote come il runtime C, `mklink /J` falliva con sintassi non valida. La correzione rimuove le virgolette interne, richiede percorsi temporanei senza whitespace per questa fixture isolata e lascia a `ArgumentList` l'escaping del singolo argomento. Una probe eseguita con lo stesso runtime PowerShell 7.7.1/.NET e lo stesso `ArgumentList` ha verificato exit 0, junction esistente, target leggibile e attributi `Directory, ReparsePoint`: `JUNCTION_LAUNCHER_PROBE=PASS`.
+
+Il verifier è aggiornato nel commit `b7d9a7af41dba4ff5dd33c1125068178b8fb255f` e ricompilato sul PC con .NET SDK 10.0.405, zero warning ed errori. Il signer del run precedente `FC5579396ADB8AFFDF776B63A413FF9D0F252E33` è stato rimosso per thumbprint da Root, CA, TrustedPeople, TrustedPublisher e My, con read-back ABSENT; directory temporanea di qualifica rimossa. Serve un nuovo signer effimero per rilanciare il test integrato; nessun rerun firmato è ancora avvenuto con l'ultima correzione.
+
+Invarianti non cambiate: `ProductionEligible=false`; Host Authority preflight BLOCKED; operator identity/consent unavailable; PA-04 v0.2 NOT ADOPTED; schema/resolver v0.1 invariati.
