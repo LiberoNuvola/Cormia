@@ -55,8 +55,11 @@ The router must not assume that one model is best for every task. A configured p
 
 - The generic ModelProvider contract and provider-independence architecture exist as design/code slices.
 - The Model Gateway v0 implementation is a fixed-binding decorator. One provider/model/profile is pinned per composition instance; it is not yet a multi-provider router.
-- The Host Composition Root design currently selects one binding before Planner construction. Routing among multiple bindings and per-task dynamic selection are explicitly outside Gateway v0.
+- The Host Model Gateway v0 remains fixed-binding and must not switch identities inside a Planner. The candidate task-executor Router now selects one preconstructed fixed composition per attempt, outside Gateway v0.
 - PR #3 (OPEN/DRAFT) now includes both the low-level Colibrì client and a candidate Core ModelProvider adapter in `runtime/core/colibri-model-provider.mjs`. The common ModelProvider contract, low-level client tests and Core adapter tests passed 46/46 in GitHub Actions run #50238345585; the workflow and pull-request path filters also passed in runs #50238352783 and #50238461056. All HTTP tests are mocked: this does not prove live Colibrì inference, artifact attestation or Runtime wiring. The PR remains unmerged and the adapter is not active in the live Cormia Runtime.
+- The candidate Router is implemented in `runtime/host/model-task-execution-router.mjs`; it validates host-approved fixed compositions, descriptor/health freshness, trusted selection output, selected-provider recheck, write/read-back evidence receipt and a Supervisor checkpoint before execution. It does not expose task goal text to the selection policy and does not fall back after binding.
+- `createLocalProjectApplicationComposition()` now accepts the Router as an injected task-executor port without requiring or constructing the llama.cpp composition. The legacy fixed-llama path remains available.
+- Host Gateway CI run [#50240149476](https://github.com/LiberoNuvola/Cormia/actions/runs/50240149476) passed 85/85 tests. Router policy and evidence-writer implementations in this run are synthetic ports; no production provider catalog, durable evidence writer, live Colibrì/Granite multi-provider Runtime or Windows inference qualification is established.
 - Granite has a previously recorded local inference smoke; that does not make Granite a permanent default or sole dependency.
 - Additional provider adapters and live Windows integration remain to be verified individually.
 
@@ -78,6 +81,6 @@ Before declaring multi-provider routing complete:
 
 This requirement does not make cloud inference mandatory. Cormia Core must remain useful in local-only mode and must not silently transmit project data to remote services.
 
-The existing single-binding Gateway v0 remains a valid integration slice. The next multi-provider work should be a separately reviewed Provider Catalog + host-owned Router design, followed by adapter wiring and live qualification. It should not be implemented by weakening v0 identity pinning or adding fallback behavior.
+The existing single-binding Gateway v0 remains a valid integration slice. A candidate host task-executor Router and optional Application Composition Root injection now exist, but the Provider Catalog, trusted production policy resolver, durable evidence writer and live two-provider qualification remain open. Continue without weakening v0 identity pinning or adding fallback behavior.
 
 No runtime, Gateway contract, schema, provider configuration, model server or installation was changed by recording this requirement.
