@@ -56,7 +56,7 @@ The router must not assume that one model is best for every task. A configured p
 - The generic ModelProvider contract and provider-independence architecture exist as design/code slices.
 - The Model Gateway v0 implementation is a fixed-binding decorator. One provider/model/profile is pinned per composition instance; it is not yet a multi-provider router.
 - The Host Composition Root design currently selects one binding before Planner construction. Routing among multiple bindings and per-task dynamic selection are explicitly outside Gateway v0.
-- The Colibrì adapter proposal is PR #3, still OPEN/DRAFT. Its recorded 10/10 tests use a mocked API; the PR states that it is not wired into the live Agent/Runtime and does not prove a live Colibrì inference run. A local Colibrì installation, by itself, does not prove this integration.
+- PR #3 (OPEN/DRAFT) now includes both the low-level Colibrì client and a candidate Core ModelProvider adapter in `runtime/core/colibri-model-provider.mjs`. The common ModelProvider contract, low-level client tests and Core adapter tests passed 46/46 in GitHub Actions run #50238345585; the workflow and pull-request path filters also passed in runs #50238352783 and #50238461056. All HTTP tests are mocked: this does not prove live Colibrì inference, artifact attestation or Runtime wiring. The PR remains unmerged and the adapter is not active in the live Cormia Runtime.
 - Granite has a previously recorded local inference smoke; that does not make Granite a permanent default or sole dependency.
 - Additional provider adapters and live Windows integration remain to be verified individually.
 
