@@ -197,10 +197,10 @@ export function createHostModelTaskExecutionRouter({
     const item = readRecord(entry, "bindings[" + index + "]", [
       "bindingRef", "enabled", "expectedDescriptor", "generationProfileRef",
       "privacyProfileRef", "dataEgressProfileRef", "resourceOfferId", "qualificationRefs",
-      "modelProvider", "taskExecutor"
+      "composition"
     ], ["bindingRef", "enabled", "expectedDescriptor", "generationProfileRef",
       "privacyProfileRef", "dataEgressProfileRef", "resourceOfferId", "qualificationRefs",
-      "modelProvider", "taskExecutor"]);
+      "composition"]);
     requireText(item.bindingRef, "bindings[" + index + "].bindingRef", 256);
     if (seenBindingRefs.has(item.bindingRef)) throw new TypeError("bindingRef values must be unique.");
     seenBindingRefs.add(item.bindingRef);
@@ -215,10 +215,15 @@ export function createHostModelTaskExecutionRouter({
         new Set(item.qualificationRefs).size !== item.qualificationRefs.length) {
       throw new TypeError("binding.qualificationRefs must be bounded unique references.");
     }
-    assertModelProviderPort(item.modelProvider);
+    if (!isPlainRecord(item.composition) ||
+        !item.composition.modelProvider ||
+        !item.composition.taskExecutor) {
+      throw new TypeError("Each binding requires one preconstructed task composition.");
+    }
+    assertModelProviderPort(item.composition.modelProvider);
     const expectedDescriptor = validateModelProviderDescriptor(item.expectedDescriptor);
-    if (!item.taskExecutor || typeof item.taskExecutor.executeTask !== "function") {
-      throw new TypeError("Each binding requires a fixed taskExecutor.executeTask port.");
+    if (typeof item.composition.taskExecutor.executeTask !== "function") {
+      throw new TypeError("Each binding composition requires taskExecutor.executeTask.");
     }
     return Object.freeze({
       bindingRef: item.bindingRef,
@@ -229,8 +234,7 @@ export function createHostModelTaskExecutionRouter({
       dataEgressProfileRef: item.dataEgressProfileRef,
       resourceOfferId: item.resourceOfferId,
       qualificationRefs: Object.freeze([...item.qualificationRefs]),
-      modelProvider: item.modelProvider,
-      taskExecutor: item.taskExecutor
+      composition: item.composition
     });
   });
 
@@ -254,7 +258,7 @@ export function createHostModelTaskExecutionRouter({
 
     let actualDescriptor;
     try {
-      actualDescriptor = validateModelProviderDescriptor(await binding.modelProvider.describe());
+      actualDescriptor = validateModelProviderDescriptor(await binding.composition.modelProvider.describe());
     } catch {
       return Object.freeze({
         ...bindingMetadata,
@@ -277,7 +281,7 @@ export function createHostModelTaskExecutionRouter({
     let health;
     try {
       health = validateModelProviderHealth(
-        await binding.modelProvider.health(),
+        await binding.composition.modelProvider.health(),
         { expectedProviderInstanceRef: actualDescriptor.providerInstanceRef }
       );
     } catch {
@@ -401,7 +405,7 @@ export function createHostModelTaskExecutionRouter({
 
       // Once selected and checkpointed, this attempt is pinned. An executor
       // failure propagates to Supervisor recovery; there is no provider fallback.
-      const outcome = await selectedBinding.taskExecutor.executeTask(context);
+      const outcome = await selectedBinding.composition.taskExecutor.executeTask(context);
       return normalizeOutcome(outcome, evidenceReceipt.evidenceRef);
     }
   });
