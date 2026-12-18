@@ -374,3 +374,9 @@ La creazione di una junction NTFS tramite `mklink /J` è stata verificata sul PC
 Il certificato del run è stato rimosso da Root, CA, TrustedPeople, TrustedPublisher e My con read-back assente. Nuovo certificato effimero per il rerun: `FC5579396ADB8AFFDF776B63A413FF9D0F252E33` (SHA-256 DER `DB7005BD2841E6E5FB841910EBC90EDAB221247838C39FF091F003882CC54940`), helper con timeout 600s in attesa dell'import GUI in CurrentUser Root.
 
 Invarianti invariati: `ProductionEligible=false`; Host Authority preflight BLOCKED; identity/consent unavailable; PA-04 v0.2 NOT ADOPTED; schema/resolver v0.1 invariati.
+
+## 18 dicembre 2026 — PA-04: mklink junction launcher corretto e compilato
+
+Il test run precedente ha fallito la creazione della junction per un quoting errato dell'argomento `/c` di `cmd.exe`. Correzione sul branch di lavoro: niente virgolette incorporate nel comando passato tramite `ProcessStartInfo.ArgumentList`; la fixture richiede percorsi senza spazi per il suo comando `mklink /J`. Probe con il runtime .NET/PowerShell 7.7.1: exit 0, directory alias esistente, target raggiungibile, attributi `Directory, ReparsePoint`, `JUNCTION_LAUNCHER_PROBE=PASS`. Commit `b7d9a7af41dba4ff5dd33c1125068178b8fb255f`; build C# PASS con zero warning/errori.
+
+Il certificato del run precedente è stato rimosso e verificato assente in tutti gli store utente gestiti. Il prossimo rerun richiede nuovo signer effimero. Nessuna promozione o variazione degli invarianti PA-04.
