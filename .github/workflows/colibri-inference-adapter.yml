@@ -7,6 +7,8 @@ on:
       - "runtime/reference-worker/colibri-inference-adapter.mjs"
       - "runtime/reference-worker/colibri-inference-adapter.test.mjs"
       - "runtime/reference-worker/LOCAL_COLIBRI_INFERENCE_ADAPTER.md"
+      - "runtime/core/colibri-model-provider.mjs"
+      - "runtime/core/colibri-model-provider.test.mjs"
       - ".github/workflows/colibri-inference-adapter.yml"
   pull_request:
     branches: [main, work/exp-generalization-crosswalk]
@@ -35,7 +37,9 @@ jobs:
           node-version: "22"
 
       - name: Check adapter syntax
-        run: node --check runtime/reference-worker/colibri-inference-adapter.mjs
+        run: |
+          node --check runtime/reference-worker/colibri-inference-adapter.mjs
+          node --check runtime/core/colibri-model-provider.mjs
 
       - name: Run adapter contract tests
-        run: node --test runtime/reference-worker/colibri-inference-adapter.test.mjs
+        run: node --test runtime/core/model-provider-contract.test.mjs runtime/reference-worker/colibri-inference-adapter.test.mjs runtime/core/colibri-model-provider.test.mjs
