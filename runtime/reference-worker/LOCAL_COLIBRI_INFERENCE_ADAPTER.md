@@ -72,3 +72,11 @@ The connected Windows workstation was inspected without starting or changing the
 The CI fixtures use `glm-5.2-colibri` as a synthetic model ID. That is **not** evidence that GLM-5.2 is installed on this workstation. The adapter does not hardcode that ID: the host must set `modelId` to the exact identifier returned by the running local service's `GET /v1/models`. Do not infer the server model ID from the directory or filename. The Colibrì API documentation describes a text-only OpenAI-compatible `/v1/models` and `/v1/chat/completions` surface; live endpoint compatibility remains pending.
 
 The upstream API documentation describes one generation at a time per server process, with concurrent requests queued. A live Resource Offer should therefore advertise a single inference slot unless a measured server configuration proves otherwise. This is a capacity planning input, not a new semaphore or resource authority in Cormia.
+
+## Host Model Task Router integration — 2026-12-18
+
+The host application can now receive a preconstructed `modelTaskExecutionRouter` as its task-executor port. In this mode, the Application Composition Root does not construct a llama.cpp composition or require a single injected ModelProvider; the Router selects one host-approved fixed composition per attempt and pins it until that attempt terminates.
+
+The Router checks exact provider descriptor and fresh health, revalidates the selected provider immediately before inference, requires a durable write/read-back selection receipt and records that receipt in the Supervisor Task Store before the selected executor runs. It cannot change provider identity mid-attempt and does not silently fall back.
+
+PR #5 CI push [run #50240866937](https://github.com/LiberoNuvola/Cormia/actions/runs/50240866937) and PR [run #50240875357](https://github.com/LiberoNuvola/Cormia/actions/runs/50240875357) passed **108/108 tests**. The Router policy and selection evidence writer remain host-injected synthetic ports; this is not live Colibrì inference or production routing.
