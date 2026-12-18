@@ -183,3 +183,28 @@ Recommended order:
 Not in this increment: provider marketplace, automatic downloads/updates, model training/fine-tuning, cloud-first operation, silent failover, model self-selection, model-based authority, multi-model consensus, parallel speculation, or changes to IMMORTAL/PA-04 authority semantics.
 
 No runtime, provider server, model installation, service, schema, credential or production policy was changed by this candidate document.
+
+## 11. Implementation slice — candidate code (18 December 2026)
+
+A first host-side task-executor Router implementation now exists in:
+
+- `runtime/host/model-task-execution-router.mjs`
+- `runtime/host/model-task-execution-router.test.mjs`
+
+It implements the candidate boundary described above. Each binding contains one preconstructed composition (its fixed ModelProvider/Gateway/Planner/Executor), expected descriptor, generation profile, privacy/data-egress profile, resource offer and qualification references. The Router:
+
+1. observes the exact provider descriptor and health;
+2. offers only enabled, descriptor-matching and fresh/ready bindings to the trusted host selection resolver;
+3. validates that the selection names one of those exact eligible binding references;
+4. rechecks the selected provider identity and health immediately before inference;
+5. asks the host evidence writer for a durable write/read-back receipt;
+6. checkpoints that receipt in the Supervisor Task Store before calling the selected composition's executor;
+7. appends the selection evidence reference to the task result and never switches provider after binding.
+
+The Router does not inspect or pass task goal text to the selection resolver. It passes only project/task/attempt identity, manifest digest, host-evaluated candidate descriptors and health. Provider/model identity and profiles are preserved in the selection record. The selected executor receives the unchanged Supervisor task context.
+
+The existing `createLocalProjectApplicationComposition()` now also accepts an optional `modelTaskExecutionRouter` port. When supplied, it does not require or construct the llama.cpp path; it passes that Router directly to the existing Supervisor `taskExecutor.executeTask()` port. The previous single-llama.cpp composition remains available unchanged as the compatibility path.
+
+**Verification:** Host Model Provider Gateway workflow [run #50240149476](https://github.com/LiberoNuvola/Cormia/actions/runs/50240149476) passed **85 tests, 0 failures, 0 cancellations** on the working branch.
+
+**Qualification limit:** this is a candidate composition seam tested with synthetic provider descriptors, selection resolver and evidence writer. The production catalog, trusted policy resolver, durable read-back evidence writer, live multi-provider Runtime wiring and Windows live inference remain unimplemented/unqualified. Colibrì's adapter remains in PR #3 (OPEN/DRAFT) and is not included in this branch's live runtime. No automatic fallback, process start, model download or remote provider activation is performed.
