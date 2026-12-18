@@ -16,6 +16,8 @@ on:
       - "runtime/reference-worker/colibri-inference-adapter.mjs"
       - "runtime/reference-worker/colibri-inference-adapter.test.mjs"
       - "runtime/reference-worker/LOCAL_COLIBRI_INFERENCE_ADAPTER.md"
+      - "runtime/core/colibri-model-provider.mjs"
+      - "runtime/core/colibri-model-provider.test.mjs"
       - ".github/workflows/colibri-inference-adapter.yml"
   workflow_dispatch:
 
