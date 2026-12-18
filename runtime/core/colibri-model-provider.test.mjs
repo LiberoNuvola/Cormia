@@ -210,7 +210,11 @@ test("rejects an expired request deadline before network access", async () => {
 
 test("enforces the Core request deadline through the Colibrì abort signal", async () => {
   const provider = createProvider(async (_url, options) => new Promise((_resolve, reject) => {
-    options.signal.addEventListener("abort", () => reject(options.signal.reason), { once: true });
+    const keepAlive = setTimeout(() => reject(new Error("deadline signal was not delivered")), 500);
+    options.signal.addEventListener("abort", () => {
+      clearTimeout(keepAlive);
+      reject(options.signal.reason);
+    }, { once: true });
   }), { requestTimeoutMs: 30_000 });
 
   await assert.rejects(
