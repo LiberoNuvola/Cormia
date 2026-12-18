@@ -396,3 +396,13 @@ L'utente ha rimosso da `certmgr.msc` l'ancora pubblica residua `A5FB480518A4C7AB
 Helper aggiornato nel commit `ca4736f17ec14e3cce7898faa28849232f668c76` per rimuovere il thumbprint esatto da tutti e cinque gli store in caso di timeout, con timeout di attesa invocato a 3600 secondi. PowerShell 5.1 parse PASS. Nuovo signer pronto e UI aperta: `F3C940774EDEC7967811011D318CA74F98C7D791`, DER SHA-256 `00FE34102BCDC084E69B2DC024056367E6A3C22680E494D8A9B1945DBCA47DD1`, scadenza 10:19:28 +01:00 del 18 dicembre 2026. Chiave privata in CurrentUser\\My; attendere Root read-back prima del test firmato.
 
 Invarianti invariati: `ProductionEligible=false`; Host Authority preflight BLOCKED; operator identity/consent unavailable; PA-04 v0.2 NOT ADOPTED; schema/resolver v0.1 invariati.
+
+## 18 dicembre 2026 — PA-04: correzione collisione apphost e Named Pipe isolato PASS
+
+Nel run con signer F3C9 sono PASS Authenticode, signer pin, metadata product/version, controlli negativi, handle-rooted open, FILE_ID_INFO, WinVerifyTrust sul medesimo handle e reparse rejection con junction. Timeout nel test Named Pipe. La root cause era la condivisione di `obj` tra i due progetti C# co-locati: l'apphost fixture era identico a quello del verifier e cercava `Cormia.BrokerPackageTrust.Qualification.dll`, non presente nella cartella client.
+
+Aggiunto `Directory.Build.props` con `BaseIntermediateOutputPath=obj/$(MSBuildProjectName)/`, commit `66708217ce29dbee6abb6cfd061f3fdc6149ba0b`. Rebuild clean: `obj/BrokerPackageTrust` e `obj/BrokerFixture.Approved` separati; fixture PE ProductName `Cormia Broker Trust Fixture`, FileVersion `1.2.0.0`, apphost differente dal verifier; 0 warning/errori. Probe pipe indipendente: connessione, byte request `0x5A`, ACK `0xA5`, exit code 0, `PIPE_ROUNDTRIP=PASS`.
+
+Signer F3C9 rimosso e verificato assente in tutti gli store utente gestiti. Nuovo signer pronto per prova integrata `1818F3663BCD69732C2069D722998A76C9FFF662` (DER SHA-256 `126F53E4124BA6B8B77B12E37BCC801B0C48712151A54BE299E0D98537D3C179`), helper con attesa di 3600s aperta. Non ancora eseguito il rerun integrato con Directory.Build.props.
+
+Invarianti invariati: ProductionEligible=false; Host Authority preflight BLOCKED; operator identity/consent unavailable; PA-04 v0.2 NOT ADOPTED; schema/resolver v0.1 invariati.
