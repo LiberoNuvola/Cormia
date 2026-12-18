@@ -37,6 +37,11 @@ function binding(bindingRef, modelDescriptor, {
       bindingRef,
       enabled,
       expectedDescriptor: modelDescriptor,
+      generationProfileRef: "profile:" + modelDescriptor.observedModelId,
+      privacyProfileRef: "privacy:local-project-context",
+      dataEgressProfileRef: "data-egress:loopback-only",
+      resourceOfferId: "offer:" + modelDescriptor.observedModelId,
+      qualificationRefs: ["qualification:" + modelDescriptor.providerInstanceRef],
       modelProvider: {
         async describe() {
           calls.describe += 1;
@@ -204,6 +209,10 @@ test("selects one ready fixed composition, persists selection before checkpoint 
   assert.equal(harness.calls.resolverInput.projectRef, PROJECT_REF);
   assert.equal(harness.calls.resolverInput.taskRef, TASK_REF);
   assert.equal(harness.calls.resolverInput.manifestDigest, MANIFEST_DIGEST);
+  assert.equal(harness.calls.resolverInput.candidates[0].generationProfileRef, "profile:colibri-test");
+  assert.equal(harness.calls.resolverInput.candidates[0].privacyProfileRef, "privacy:local-project-context");
+  assert.equal(harness.getSavedRecord().selectedResourceOfferId, "offer:colibri-test");
+  assert.deepEqual(harness.getSavedRecord().selectedQualificationRefs, ["qualification:provider:local:colibri"]);
   assert.equal(Object.hasOwn(harness.calls.resolverInput, "goal"), false);
   assert.equal(JSON.stringify(harness.calls.resolverInput).includes("private task goal"), false);
 });
