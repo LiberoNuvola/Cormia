@@ -1,21 +1,24 @@
 /**
  * Host-owned application composition for one local Cormia Supervisor.
  *
- * It joins the already-constructed per-project Runtimes and durable Task
- * Stores with the existing Runtime Registry and Supervisor, then supplies
- * the fixed local Model Task Executor from the host model composition.
+ * It joins host-supplied project Runtimes and durable Task Stores with the
+ * existing Runtime Registry and Supervisor. Exactly one host-selected
+ * ModelProvider source is composed through the common Gateway/Planner path:
+ * the legacy llama.cpp config or an already-built ModelProvider port.
  *
- * Project identity, mandate/consent/revocation providers, task routing,
- * operation adapters, Task Stores and concrete ResourceManager execution
- * remain host-supplied. This module does not start a process or Supervisor.
+ * The host owns provider selection and lifecycle. This module never switches
+ * models, starts a provider process, or silently falls back to another backend.
  */
+import { assertModelProviderPort } from "../core/model-provider-contract.mjs";
 import { createProjectRuntimeRegistry } from "../core/project-runtime-registry.mjs";
 import { createProjectSupervisor } from "../core/project-supervisor.mjs";
+import { createHostModelTaskComposition } from "./model-task-composition.mjs";
 import { createLlamaCppHostModelTaskComposition } from "./llama-cpp-model-task-composition.mjs";
 
 const APPLICATION_OPTIONS = Object.freeze([
   "projectRuntimes", "projectStores", "taskRoutingProvider", "supervisorLockPath",
-  "llamaCpp", "localResourceProvider", "resourceProvider", "inferenceBinding", "taskContextProvider",
+  "llamaCpp", "modelProvider", "generationProfileRef",
+  "localResourceProvider", "resourceProvider", "inferenceBinding", "taskContextProvider",
   "resultVerifier", "plannerOptions", "supervisorOptions", "clock"
 ]);
 const SUPERVISOR_OPTIONS = Object.freeze([
@@ -85,15 +88,6 @@ function assertSameProjectRegistrations(projectRuntimes, projectStores) {
   }
 }
 
-/**
- * Compose the existing multi-project Runtime Registry and Supervisor with
- * one fixed local llama.cpp → Resource Provider → Gateway → Planner → Executor
- * path. Trusted project/runtime registrations and stores are never created
- * or inferred here; the host supplies them explicitly.
- *
- * Construction is inert. The caller retains explicit lifecycle ownership
- * through supervisor.start(), runCycle() and stop().
- */
 export function createLocalProjectApplicationComposition(options = {}) {
   const config = readOptions(
     options,
@@ -101,16 +95,28 @@ export function createLocalProjectApplicationComposition(options = {}) {
     APPLICATION_OPTIONS,
     [
       "projectRuntimes", "projectStores", "taskRoutingProvider", "supervisorLockPath",
-      "llamaCpp", "inferenceBinding", "taskContextProvider", "resultVerifier"
+      "inferenceBinding", "taskContextProvider", "resultVerifier"
     ]
   );
   const {
     projectRuntimes, projectStores, taskRoutingProvider, supervisorLockPath,
-    llamaCpp, localResourceProvider, resourceProvider, inferenceBinding, taskContextProvider,
+    llamaCpp, modelProvider, generationProfileRef,
+    localResourceProvider, resourceProvider, inferenceBinding, taskContextProvider,
     resultVerifier, plannerOptions = {}, supervisorOptions = {}, clock = () => new Date()
   } = config;
 
   assertSameProjectRegistrations(projectRuntimes, projectStores);
+  const usesLlamaCpp = llamaCpp !== undefined;
+  const usesInjectedProvider = modelProvider !== undefined;
+  if (usesLlamaCpp === usesInjectedProvider) {
+    throw new TypeError("Provide exactly one of llamaCpp configuration or a host-injected modelProvider.");
+  }
+  if (usesInjectedProvider) {
+    assertModelProviderPort(modelProvider);
+    requireText(generationProfileRef, "generationProfileRef", 256);
+  } else if (generationProfileRef !== undefined) {
+    throw new TypeError("generationProfileRef is supplied by the llamaCpp configuration.");
+  }
   if ((localResourceProvider === undefined) === (resourceProvider === undefined)) {
     throw new TypeError(
       "Provide exactly one of localResourceProvider options or a precomposed resourceProvider port."
@@ -127,12 +133,23 @@ export function createLocalProjectApplicationComposition(options = {}) {
   );
   if (typeof clock !== "function") throw new TypeError("clock must be a trusted host function.");
 
-  // Registry and Supervisor deliberately share the same host routing port.
   const runtimeRegistry = createProjectRuntimeRegistry({ projectRuntimes, taskRoutingProvider });
-  const modelTaskComposition = createLlamaCppHostModelTaskComposition({
-    llamaCpp, localResourceProvider, resourceProvider, inferenceBinding, taskContextProvider,
-    resultVerifier, plannerOptions, clock
-  });
+  const sharedCompositionOptions = {
+    localResourceProvider,
+    resourceProvider,
+    inferenceBinding,
+    taskContextProvider,
+    resultVerifier,
+    plannerOptions,
+    clock
+  };
+  const modelTaskComposition = usesLlamaCpp
+    ? createLlamaCppHostModelTaskComposition({ ...sharedCompositionOptions, llamaCpp })
+    : createHostModelTaskComposition({
+        ...sharedCompositionOptions,
+        modelProvider,
+        generationProfileRef
+      });
   const supervisor = createProjectSupervisor({
     projectStores,
     runtimeRegistry,
