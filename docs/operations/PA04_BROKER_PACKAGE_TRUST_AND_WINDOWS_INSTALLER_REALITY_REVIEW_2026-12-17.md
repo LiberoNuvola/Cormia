@@ -750,3 +750,13 @@ Il helper è stato aggiornato nel commit `ca4736f17ec14e3cce7898faa28849232f668c
 Nuovo signer effimero già creato e finestra Windows aperta: thumbprint `F3C940774EDEC7967811011D318CA74F98C7D791`, DER SHA-256 `00FE34102BCDC084E69B2DC024056367E6A3C22680E494D8A9B1945DBCA47DD1`, scadenza `2026-12-18T10:19:28+01:00`. La chiave privata rimane in `CurrentUser\\My`; helper attende l'import esatto in `CurrentUser\\Root`. Non eseguire il test integrato prima del read-back Root e private key PASS.
 
 Invarianti non cambiate: `ProductionEligible=false`; Host Authority preflight BLOCKED; operator identity/consent unavailable; PA-04 v0.2 NOT ADOPTED; schema/resolver v0.1 invariati.
+
+## 18 dicembre 2026 — PA-04: root cause del timeout Named Pipe e isolamento obj per progetto
+
+Il run con signer `F3C940774EDEC7967811011D318CA74F98C7D791` ha superato Authenticode `Valid`, signer pin, product/version, controlli negativi, rooted open, FILE_ID_INFO, WinVerifyTrust sul medesimo handle e il test reparse con junction NTFS: fixture validata e rifiuto `BROKER_ROOTED_PATH_REPARSE_REJECTED` in entrambe le verifiche. Si è poi fermato all'ingresso del Named Pipe con `TimeoutException` prima dell'output hard-link.
+
+La root cause è stata individuata nella collisione degli intermedi: `BrokerPackageTrust.csproj` e `BrokerFixture.Approved.csproj`, collocati nella stessa directory, condividevano `obj`/stato NuGet e l'apphost risultante del fixture era byte-identico al verifier. Il client apphost cercava quindi `Cormia.BrokerPackageTrust.Qualification.dll`, inesistente nella directory del fixture; il child terminava con `0x80008096` e il server aspettava una connessione che non sarebbe arrivata. La correzione aggiunge `Directory.Build.props` con `BaseIntermediateOutputPath=obj/$(MSBuildProjectName)/`, commit `66708217ce29dbee6abb6cfd061f3fdc6149ba0b`. Build clean: directory `obj/BrokerPackageTrust` e `obj/BrokerFixture.Approved` distinte, 0 warning/errori; apphost fixture hash distinto da verifier; `FileVersionInfo.ProductName=Cormia Broker Trust Fixture`, versione `1.2.0.0`. Probe separata del Named Pipe ha completato connect, request byte `0x5A`, ACK `0xA5`, client exit 0: `PIPE_ROUNDTRIP=PASS`.
+
+Il signer F3C9 è stato rimosso e read-back assente da Root, CA, TrustedPeople, TrustedPublisher e My. Nuovo signer interattivo per rerun: `1818F3663BCD69732C2069D722998A76C9FFF662`, DER SHA-256 `126F53E4124BA6B8B77B12E37BCC801B0C48712151A54BE299E0D98537D3C179`, scadenza `2026-12-18T10:24:12+01:00`; helper con timeout di 3600 secondi in attesa dell'import esatto in CurrentUser Root.
+
+Invarianti non cambiate: `ProductionEligible=false`; Host Authority preflight BLOCKED; operator identity/consent unavailable; PA-04 v0.2 NOT ADOPTED; schema/resolver v0.1 invariati.
