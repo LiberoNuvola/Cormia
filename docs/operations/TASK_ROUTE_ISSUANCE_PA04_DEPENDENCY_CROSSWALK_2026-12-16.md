@@ -440,3 +440,9 @@ Invarianti: `ProductionEligible=false`; Host Authority preflight BLOCKED; identi
 Il Core Architecture Baseline Notion documenta un packet owner del 15 dicembre per DEN-01a–c e KEY-01a–e, ma i due file repo citati e gli artefatti fake-only DEN-01b puntati non sono stati trovati nelle refs GitHub verificate (`work/reconcile-exp-generalization-20261212`, `work/exp-generalization-crosswalk`, `main`). La nota `PA04_DENIAL_AND_KEY_HISTORY_SOURCE_RECONCILIATION_2026-12-18.md` registra esattamente il gap, il contenuto attestato da Notion e la distinzione tra ruling proprietario parziale e alternative research-only; non è una ricostruzione verbatim del packet mancante.
 
 Il solo ruling owner confermato è DEN-01b partial: denial solo con azione esplicita, autenticata e legata a intent/interaction/challenge esatti. Gli altri fallimenti restano typed nonapproval. DEN-01a, DEN-01c, KEY-01a–e e dettagli di journal/replay/sequence/recovery/retention restano OPEN. Nessuna modifica ad ADR, schema, resolver, runtime o policy.
+
+## 18 dicembre 2026 — Gate A: ADR-0009 §4.2 alignment proposal
+
+Proposta non-normativa creata: `docs/operations/PA04_DEN01B_ADR0009_ALIGNMENT_PROPOSAL_2026-12-18.md` (commit `e6affb328c65fd63a4cad4927806383b18781f9e`). Obiettivo circoscritto: allineare la semantica di `USER_DENIAL` alla parziale decisione DEN-01b, distinguendola da `NON_APPROVAL` e da `AUTHORIZATION_REJECTED`. Non modifica l'ADR e non decide journal/replay/sequence/terminalization, TTL, PREPARED recovery o key-history.
+
+Next dependency: owner review della proposta e delle OI-01…OI-07. Fino a decisione esplicita, ADR-0009/0010 restano Proposed; nessun semantic validator, writer persistente o receipt provider va costruito assumendo che la proposta sia adottata. Active v0.1 invariato; PA-04 v0.2 NOT ADOPTED; Host Authority preflight BLOCKED; ProductionEligible=false.
