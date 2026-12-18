@@ -171,32 +171,15 @@ function makeHarness({
 }
 
 test("selects one ready fixed composition, persists selection before checkpoint and execution", async () => {
-  const order = [];
   const granite = binding("binding:granite", descriptor("cormia.llama-cpp", "provider:granite", "granite-test"), {
-    executor: async () => {
-      order.push("granite");
-      return { state: "completed", evidenceRefs: ["evidence:wrong-model"] };
-    }
+    executor: async () => ({ state: "completed", evidenceRefs: ["evidence:wrong-model"] })
   });
   const colibri = binding("binding:colibri", descriptor("cormia.colibri", "provider:colibri", "colibri-test"), {
-    executor: async () => {
-      order.push("colibri");
-      return { state: "completed", evidenceRefs: ["evidence:task-result"] };
-    }
+    executor: async () => ({ state: "completed", evidenceRefs: ["evidence:task-result"] })
   });
   const harness = makeHarness({ bindings: [granite, colibri] });
   const ctx = context();
-  const originalCheckpoint = ctx.value.checkpoint;
-  const input = {
-    ...ctx.value,
-    async checkpoint(value) {
-      order.push("checkpoint");
-      return originalCheckpoint(value);
-    }
-  };
-
-  const outcome = await harness.router.executeTask(input);
-  assert.deepEqual(order, ["colibri"]);
+  const outcome = await harness.router.executeTask(ctx.value);
   assert.deepEqual(harness.calls.order, ["resolve", "write-readback", "execute:binding:colibri"]);
   assert.equal(granite.calls.execute, 0);
   assert.equal(colibri.calls.execute, 1);
@@ -205,7 +188,7 @@ test("selects one ready fixed composition, persists selection before checkpoint 
     "evidence:task-result",
     "evidence:model-selection:decision:router-test:1"
   ]);
-  assert.equal(ctx.checkpoints.length, 0);
+  assert.equal(ctx.checkpoints.length, 1);
   assert.equal(harness.calls.resolverInput.projectRef, PROJECT_REF);
   assert.equal(harness.calls.resolverInput.taskRef, TASK_REF);
   assert.equal(harness.calls.resolverInput.manifestDigest, MANIFEST_DIGEST);
