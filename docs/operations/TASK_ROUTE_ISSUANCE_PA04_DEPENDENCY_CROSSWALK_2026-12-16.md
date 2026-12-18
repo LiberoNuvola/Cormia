@@ -346,3 +346,11 @@ The exact thumbprint `5F11DA8A90D0BD343F594D84BF78AC80A6AD13EA` was removed/read
 The default hosted workflow [run #50222443537](https://github.com/LiberoNuvola/Cormia/actions/runs/50222443537) confirms the opt-in flag remains disabled: trust verification still returns `0x800B0109 CERT_E_UNTRUSTEDROOT`, while cleanup read-back passes. The next route requires an interactive CurrentUser trust ceremony or a separately approved signer chain already anchored for that user. No bypass or machine-wide trust change is admissible.
 
 No adoption: `ProductionEligible=false`; Host Authority preflight BLOCKED; operator identity/consent unavailable; PA-04 v0.2 NOT ADOPTED; active v0.1 schema/resolver unchanged.
+
+## 18 dicembre 2026 — PA-04 trust-store ceremony e cleanup CA
+
+La prima installazione interattiva del certificato temporaneo sul PC target è finita in `CurrentUser\CA` invece che `CurrentUser\Root`; il controllo esatto del thumbprint ha impedito di procedere. Helper scaduto, rimozione di `My` e file `.cer` verificata; la copia in `CA` è stata rimossa con `certutil -user -delstore CA`, con read-back `NTE_NOT_FOUND`. Nessun accesso a `LocalMachine` e nessun trust bypass.
+
+Correzioni qualification-only sul branch `work/reconcile-exp-generalization-20261212`: il test rimuove ora il thumbprint esatto anche da `CurrentUser\CA` e ne verifica l'assenza (commit `a6bd4868ecb60a1ca304448abf5760ec0534a286`); il helper interattivo elimina la stessa copia CA se scade (commit `1e5775b0a2b043c9588716174557d246cb208761`). Il parser PowerShell 5.1 del helper aggiornato passa. Secondo tentativo avviato con certificato distinto `7102FC4C783C6290E8DA69219A8D837FC8EC394D`, chiave privata in `CurrentUser\My`, UI aperta; in attesa del matching DER in `CurrentUser\Root`. Il gate integrato resta non eseguito in assenza del read-back Root positivo.
+
+Invarianti non cambiate: `ProductionEligible=false`; Host Authority preflight BLOCKED; `host.operator.identity` e `host.operator.consent` unavailable; PA-04 v0.2 NOT ADOPTED; schema/resolver v0.1 invariati.
