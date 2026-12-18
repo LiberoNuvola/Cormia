@@ -87,7 +87,7 @@ finally {
     if (-not $completed -and -not [string]::IsNullOrWhiteSpace($thumbprint)) {
         $rootPath = "Cert:\CurrentUser\Root\$thumbprint"
         $myPath = "Cert:\CurrentUser\My\$thumbprint"
-        foreach ($storePath in @($rootPath, $myPath)) {
+        foreach ($storePath in @($rootPath, ("Cert:\\CurrentUser\\CA\\$thumbprint"), $myPath)) {
             try {
                 if (Test-Path -LiteralPath $storePath) {
                     Remove-Item -LiteralPath $storePath -Force -ErrorAction Stop
