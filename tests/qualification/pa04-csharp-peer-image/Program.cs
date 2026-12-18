@@ -235,11 +235,29 @@ internal static class Program
 
     private static FileStream OpenImage(string path)
     {
-        return new FileStream(
+        const uint FileReadData = 0x0001;
+        const uint FileReadAttributes = 0x0080;
+        const uint FileExecute = 0x0020;
+        const uint Synchronize = 0x00100000;
+        const uint ShareRead = 0x0001;
+        const uint OpenExisting = 3;
+        const uint FileFlagOpenReparsePoint = 0x00200000;
+
+        SafeFileHandle handle = Native.CreateFile(
             path,
-            FileMode.Open,
-            FileAccess.Read,
-            FileShare.Read);
+            FileReadData | FileReadAttributes | FileExecute | Synchronize,
+            ShareRead,
+            IntPtr.Zero,
+            OpenExisting,
+            FileFlagOpenReparsePoint,
+            IntPtr.Zero);
+        if (handle.IsInvalid)
+        {
+            handle.Dispose();
+            throw Native.LastError("CreateFileW could not open the image with read, execute and synchronize access.");
+        }
+
+        return new FileStream(handle, FileAccess.Read);
     }
 
     private static bool NativeIsAlive(SafeProcessHandle processHandle)
@@ -256,6 +274,20 @@ internal static class Program
             IntPtr processInformation,
             uint processInformationLength,
             out uint returnLength);
+
+        [DllImport(
+            "kernel32.dll",
+            CharSet = CharSet.Unicode,
+            EntryPoint = "CreateFileW",
+            SetLastError = true)]
+        internal static extern SafeFileHandle CreateFile(
+            string fileName,
+            uint desiredAccess,
+            uint shareMode,
+            IntPtr securityAttributes,
+            uint creationDisposition,
+            uint flagsAndAttributes,
+            IntPtr templateFile);
 
         [DllImport("kernel32.dll", SetLastError = true)]
         [return: MarshalAs(UnmanagedType.Bool)]
