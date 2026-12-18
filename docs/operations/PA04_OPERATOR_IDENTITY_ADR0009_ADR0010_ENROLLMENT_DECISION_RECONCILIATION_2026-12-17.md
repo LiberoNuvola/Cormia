@@ -372,3 +372,9 @@ Per evitare di trattare una descrizione Notion come se fosse un file GitHub recu
 La sola decisione proprietaria esplicitamente registrata nel Baseline è la parziale accettazione DEN-01b: solo un `deny` esplicito, autenticato dal confine broker/operator e legato all'esatto mandate intent, interaction e challenge è user denial. Timeout, close, cancel pre-decisione, lost session, identity/broker failure, challenge mismatch, key/provider/time failure e stale-before-PREPARED restano typed fail-closed nonapproval. Journal/disposizione, replay/sequence, terminalization/recovery e retention rimangono aperti. DEN-01a, DEN-01c e KEY-01a–e restano Pending.
 
 Nessuna nuova decisione è stata inferita dai modelli fake-only. ADR-0009/0010 restano proposed/non-normative; active v0.1 invariato; PA-04 v0.2 NOT ADOPTED; ProductionEligible=false.
+
+## 18 dicembre 2026 — Proposta di allineamento ADR-0009 §4.2 (non adottata)
+
+Creata una proposta non-normativa per riallineare il testo proposto di ADR-0009 §4.2 al ruling DEN-01b parzialmente accettato: `docs/operations/PA04_DEN01B_ADR0009_ALIGNMENT_PROPOSAL_2026-12-18.md` (commit `e6affb328c65fd63a4cad4927806383b18781f9e`). L'attuale frase §4.2 classifica timeout, window close, identity unavailable, challenge mismatch e broker unavailable come denial; il ruling owner riserva invece `USER_DENIAL` al solo `deny` esplicito, autenticato e legato all'esatto mandate intent, interaction e challenge. La proposta separa `USER_DENIAL`, `NON_APPROVAL` e `AUTHORIZATION_REJECTED` e lascia aperte le semantiche di journal, replay/sequence, terminalization, TTL, PREPARED recovery e key history.
+
+La proposta non modifica ADR-0009/0010, schema/resolver, runtime o provider. Richiede owner review prima di qualsiasi modifica normativa. OI-01…OI-07 e DEN-01a/c, KEY-01a–e restano aperte; PA-04 v0.2 NOT ADOPTED; v0.1 invariato; ProductionEligible=false.
