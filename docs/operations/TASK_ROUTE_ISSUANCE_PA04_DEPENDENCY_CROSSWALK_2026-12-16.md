@@ -418,3 +418,7 @@ Correzione della causa del timeout pipe: progetti co-locati condividevano obj, g
 Cleanup: thumbprint read-back assente da CurrentUser Root, CA, TrustedPeople, TrustedPublisher e My. Bundle temporaneo toolchain (SDK .NET 10.0.405, PowerShell 7.7.1), CER, helper scripts e scratch directory rimossi: PA04_TEMPORARY_ARTIFACT_CLEANUP=PASS.
 
 Confine essenziale: il risultato è una qualifica nativa locale su fixture e non equivale a CI hosted verde o ad adozione PA-04 v0.2. Nessun test di revocation/time/rotation, produzione update policy o wiring broker/Host Authority. Invarianti: ProductionEligible=false; Host Authority preflight BLOCKED; operator identity/consent unavailable; PA-04 v0.2 NOT ADOPTED; schema/resolver v0.1 invariati; nessun servizio, DACL, enrollment, mandate o consent receipt attivato.
+
+## 18 dicembre 2026 — CI hosted: stato di attestazione
+
+Verifica GitHub Actions sul commit documentale finale 303b05f3beaa825c0564d28a450f0faae9d63554: nessuna run associata all'evento push o pull_request; combined commit status senza check. Pertanto la qualifica nativa locale Windows è PASS, ma la CI hosted non ha una nuova attestazione per questo commit. Non dichiarare CI hosted verde; il workflow non è stato modificato né aggirato.
