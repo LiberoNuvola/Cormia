@@ -297,7 +297,8 @@ finally {
         }
         foreach ($storeName in $storesToRemove) {
             try {
-                Invoke-CurrentUserCryptoApiStoreOperation -CertificatePath $certificatePath -StoreName $storeName -Operation "Remove" -TimeoutSeconds 15
+                $removeTimeout = if ($storeName -eq "Root") { 60 } else { 15 }
+                Invoke-CurrentUserCryptoApiStoreOperation -CertificatePath $certificatePath -StoreName $storeName -Operation "Remove" -TimeoutSeconds $removeTimeout
             }
             catch {
                 $message = "Temporary certificate cleanup failed for CurrentUser\" + $storeName + ": " + $_.Exception.Message
