@@ -1,0 +1,81 @@
+# Cormia Multi-Provider Routing Requirements
+
+**Date:** 2026-12-18  
+**Status:** owner direction recorded; architecture requirements / candidate only; implementation not complete  
+**Branch:** `work/reconcile-exp-generalization-20261212`
+
+## 1. Owner direction
+
+Cormia must not depend exclusively on Granite, Colibrì, llama.cpp, one inference server, one vendor or one model family. Model-provider interchangeability and extensibility are core architectural requirements, not optional future polish.
+
+Granite and Colibrì are current members/candidates of the provider ecosystem, not a closed list. Cormia must be able to integrate additional compatible local and, only when explicitly permitted by host policy, remote providers through independent adapters.
+
+## 2. Required architecture
+
+The intended path is:
+
+`Project Task → host-owned model policy → provider/model selection → provider-neutral Model Gateway → selected adapter → structured untrusted response → Core validation → Broker / execution / independent verification`
+
+The responsibilities remain separate:
+
+- **ModelProvider adapter:** translates the provider's API, reports observed provider/model identity and normalizes responses/errors.
+- **Provider catalog / registry:** records available provider instances, model revisions, capability descriptors, locality/network class, operational health and host approval status.
+- **Model Router:** host-owned policy component that selects an eligible provider/model/profile for a task or attempt.
+- **Model Gateway:** stable provider-neutral contract used by Planner/Executor; binds the selected provider identity/profile and applies resource admission and response validation.
+- **Cormia Core:** owns task state, mandate, privacy policy, authorization, execution, evidence and recovery. No provider gains authority by being selected.
+
+This requirements document does not freeze a TypeScript API, registry schema, scoring algorithm or routing policy.
+
+## 3. Routing requirements
+
+The host-owned router should be able to evaluate, when available and approved:
+
+- task type and required capabilities (coding, reasoning, long context, multimodal, embeddings, structured output, review);
+- model capability and validated quality profile for that task class;
+- context/token limits and generation constraints;
+- actual CPU, RAM, GPU/VRAM, concurrency and resource lease availability;
+- latency, throughput and operational health;
+- locality, privacy, permitted data egress, endpoint trust and cost policy;
+- operator/project preference and explicit provider allowlists/denylists.
+
+The router must not assume that one model is best for every task. A configured policy may use different providers for planning, code generation, review or specialized modalities. Optional multi-model review may provide additional evidence, but model agreement is not an independent correctness proof.
+
+## 4. Identity, stability and fallback
+
+1. Provider selection is made by trusted host policy, never by model output, prompt text or task-supplied provider names.
+2. Every task attempt records the exact provider adapter, provider instance, model ID/revision, generation profile and relevant configuration/evidence.
+3. The selected binding is pinned for the attempt. A model/provider is not silently swapped in the middle of a task or conversation.
+4. Any retry on another provider must be governed by an explicit host policy, preserve the task's privacy/data-egress constraints, and create a new auditable provider binding/attempt or generation segment.
+5. No silent cloud fallback, remote redirection or hidden retry is permitted. If no eligible provider is available, the task queues or stops with a typed unavailable/blocked result.
+6. Model responses, including tool-call-shaped output, remain untrusted proposals. They cannot grant capabilities, invoke tools, change mandates or certify their own work.
+
+## 5. Current implementation boundary — do not overstate
+
+- The generic ModelProvider contract and provider-independence architecture exist as design/code slices.
+- The Model Gateway v0 implementation is a fixed-binding decorator. One provider/model/profile is pinned per composition instance; it is not yet a multi-provider router.
+- The Host Composition Root design currently selects one binding before Planner construction. Routing among multiple bindings and per-task dynamic selection are explicitly outside Gateway v0.
+- The Colibrì adapter proposal is PR #3, still OPEN/DRAFT. Its recorded 10/10 tests use a mocked API; the PR states that it is not wired into the live Agent/Runtime and does not prove a live Colibrì inference run. A local Colibrì installation, by itself, does not prove this integration.
+- Granite has a previously recorded local inference smoke; that does not make Granite a permanent default or sole dependency.
+- Additional provider adapters and live Windows integration remain to be verified individually.
+
+## 6. Acceptance gates for multi-provider support
+
+Before declaring multi-provider routing complete:
+
+- At least two distinct provider adapters are discoverable and health-checked through host-owned configuration.
+- The same Planner/Executor contract can run a bounded task on either provider without provider-specific logic leaking into Core.
+- Host policy can select a provider by task profile while enforcing model capability, locality, privacy, resource and project constraints.
+- Exact provider/model identity and configuration are retained in task/attempt evidence.
+- An unavailable provider fails closed; no alternate provider is invoked unless an explicit failover policy authorizes it.
+- A permitted failover is auditable and cannot widen data egress, trust or task authority.
+- Provider-specific incomplete output, timeout, cancellation, context overflow and malformed response are normalized without converting failures into success.
+- A live local-host integration demonstrates at least two providers, with measurements for actual model/runtime/resource requirements.
+- Tests verify that model output cannot select a provider, switch its own binding, bypass the Broker or certify its result.
+
+## 7. Non-goals and sequencing
+
+This requirement does not make cloud inference mandatory. Cormia Core must remain useful in local-only mode and must not silently transmit project data to remote services.
+
+The existing single-binding Gateway v0 remains a valid integration slice. The next multi-provider work should be a separately reviewed Provider Catalog + host-owned Router design, followed by adapter wiring and live qualification. It should not be implemented by weakening v0 identity pinning or adding fallback behavior.
+
+No runtime, Gateway contract, schema, provider configuration, model server or installation was changed by recording this requirement.
