@@ -129,7 +129,7 @@ The first version does not support provider switching mid-attempt, hidden retrie
 
 ## 7. Colibrì integration boundary
 
-The existing Colibrì client is reusable transport code. PR #3 (OPEN/DRAFT) now adds a candidate Core adapter at `runtime/core/colibri-model-provider.mjs`, which implements the shared ModelProvider port and passed the mocked conformance suite. It is not live-qualified or wired into the Runtime. Its required behavior is:
+The current Colibrì integration baseline is PR #5 (OPEN/DRAFT), branch `work/colibri-model-provider-integration-20261218`, based on `work/exp-generalization-crosswalk`. It contains the Core adapter at `runtime/core/colibri-model-provider.mjs`, the provider-neutral `createHostModelTaskComposition()` factory, and an Application Composition Root that can receive a host-selected `modelProvider` or the legacy llama.cpp configuration. PR #5 CI push/PR runs #30/#31 passed 89/89 on tested head `505c110c`; the updated PR head `59c336d9` also passed CI runs #32/#33 and broader EXP run #825. These are synthetic HTTP/host integration tests, not live Colibrì inference, model artifact attestation or production authority. PR #3 remains an older draft; PR #5 is the current integration branch. The Router candidate in this document's companion branch is separate and has not yet been incorporated into PR #5. Its required adapter behavior is:
 
 - `describe()`: report the configured Colibrì adapter instance, runtime and model identity/revision without claiming independent artifact attestation it does not possess;
 - `health()`: verify the exact configured loopback server and expected model availability;
