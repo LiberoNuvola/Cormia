@@ -1,9 +1,21 @@
 param(
-    [switch]$InstallEphemeralCurrentUserRootTrust
+    [switch]$InstallEphemeralCurrentUserRootTrust,
+    [switch]$UsePreinstalledCurrentUserRootTrust,
+    [string]$ExistingCertificatePath
 )
 
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version Latest
+
+if ($InstallEphemeralCurrentUserRootTrust -and $UsePreinstalledCurrentUserRootTrust) {
+    throw "Choose either automated CurrentUser Root import or preinstalled interactive Root trust, not both."
+}
+if ($UsePreinstalledCurrentUserRootTrust -and [string]::IsNullOrWhiteSpace($ExistingCertificatePath)) {
+    throw "UsePreinstalledCurrentUserRootTrust requires ExistingCertificatePath."
+}
+if (-not $UsePreinstalledCurrentUserRootTrust -and -not [string]::IsNullOrWhiteSpace($ExistingCertificatePath)) {
+    throw "ExistingCertificatePath is accepted only with UsePreinstalledCurrentUserRootTrust."
+}
 
 function Invoke-BoundedProcess {
     param(
@@ -182,12 +194,22 @@ $approvedExe = Join-Path $unsignedDirectory "CormiaBrokerFixtureApproved.exe"
 $verifierExe = (Resolve-Path ".\bin\Release\net10.0\Cormia.BrokerPackageTrust.Qualification.exe").Path
 $testCertificate = $null
 $testCertificateThumbprint = $null
+$certificatePath = $null
 
 try {
     New-Item -ItemType Directory -Path $root -Force | Out-Null
-    $certificatePath = Join-Path $root "ephemeral-publisher.cer"
-    Write-Output "Creating one ephemeral Code Signing certificate for this isolated Windows qualification run."
-    Invoke-BoundedCertificateProvisioning -OutputPath $certificatePath -TimeoutSeconds 30
+    if ($UsePreinstalledCurrentUserRootTrust) {
+        $certificatePath = [System.IO.Path]::GetFullPath($ExistingCertificatePath)
+        if (-not (Test-Path -LiteralPath $certificatePath -PathType Leaf)) {
+            throw "The preinstalled interactive trust certificate file was not found."
+        }
+        Write-Output "AUTHENTICODE_ROOT_TRUST_OPT_IN: using the certificate explicitly installed through the CurrentUser UI."
+    }
+    else {
+        $certificatePath = Join-Path $root "ephemeral-publisher.cer"
+        Write-Output "Creating one ephemeral Code Signing certificate for this isolated Windows qualification run."
+        Invoke-BoundedCertificateProvisioning -OutputPath $certificatePath -TimeoutSeconds 30
+    }
 
     Write-Output "CERTIFICATE_OBJECT: loading public DER certificate."
     $testCertificate = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new([System.IO.File]::ReadAllBytes($certificatePath))
@@ -195,9 +217,11 @@ try {
     Write-Output ("CERTIFICATE_OBJECT: loaded; thumbprint=" + $testCertificateThumbprint)
 
     $certificateStorePath = "Cert:\CurrentUser\My\$testCertificateThumbprint"
-    Write-Output "CERTIFICATE_STORE_CHECK: checking CurrentUser\My."
-    if (-not (Test-Path -LiteralPath $certificateStorePath)) { throw "Provisioning child did not install its certificate in CurrentUser\My." }
-    Write-Output "CERTIFICATE_STORE_CHECK: CurrentUser\My verified."
+    Write-Output "CERTIFICATE_STORE_CHECK: checking CurrentUser\My for the matching private key."
+    if (-not (Test-Path -LiteralPath $certificateStorePath)) { throw "The matching certificate is absent from CurrentUser\My." }
+    $myCertificate = Get-Item -LiteralPath $certificateStorePath
+    if (-not $myCertificate.HasPrivateKey) { throw "The CurrentUser\My certificate does not have its signing private key." }
+    Write-Output "CERTIFICATE_STORE_CHECK: CurrentUser\My with private key verified."
 
     Import-TemporaryTrustCertificate -CertificatePath $certificatePath -StoreName "TrustedPeople"
     Import-TemporaryTrustCertificate -CertificatePath $certificatePath -StoreName "TrustedPublisher"
@@ -206,6 +230,17 @@ try {
         Write-Output "AUTHENTICODE_ROOT_TRUST_OPT_IN: explicitly adding this run's self-signed test signer to CurrentUser\Root only."
         Import-TemporaryTrustCertificate -CertificatePath $certificatePath -StoreName "Root"
         Write-Output "AUTHENTICODE_ROOT_TRUST_OPT_IN: CurrentUser\Root exact-thumbprint read-back PASS."
+    }
+    elseif ($UsePreinstalledCurrentUserRootTrust) {
+        $rootStorePath = "Cert:\CurrentUser\Root\$testCertificateThumbprint"
+        if (-not (Test-Path -LiteralPath $rootStorePath)) {
+            throw "The exact signer thumbprint is not installed in CurrentUser\Root."
+        }
+        $rootCertificate = Get-Item -LiteralPath $rootStorePath
+        if ([Convert]::ToBase64String($rootCertificate.RawData) -ne [Convert]::ToBase64String($testCertificate.RawData)) {
+            throw "The CurrentUser\Root certificate DER does not exactly match the temporary signer."
+        }
+        Write-Output "AUTHENTICODE_ROOT_TRUST_OPT_IN: CurrentUser\Root exact DER/thumbprint read-back PASS; no automated Root-store add performed."
     }
     else {
         Write-Output "AUTHENTICODE_ROOT_TRUST_OPT_IN: disabled; no Root-store write requested."
@@ -257,7 +292,7 @@ finally {
     $cleanupFailures = [System.Collections.Generic.List[string]]::new()
     if (-not [string]::IsNullOrWhiteSpace($testCertificateThumbprint)) {
         $storesToRemove = @("TrustedPeople", "TrustedPublisher")
-        if ($InstallEphemeralCurrentUserRootTrust) {
+        if ($InstallEphemeralCurrentUserRootTrust -or $UsePreinstalledCurrentUserRootTrust) {
             $storesToRemove = @("Root") + $storesToRemove
         }
         foreach ($storeName in $storesToRemove) {
