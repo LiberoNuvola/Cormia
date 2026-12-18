@@ -356,3 +356,9 @@ A small GUI probe has been added under tests/qualification/pa04-process-image-ho
 **The target Windows 11 build 22631 is not yet tested.** The local ZIP is prepared; until the user runs it and returns its report, the unpackaged Win32 class-44 dependency is not qualified for the target host. Even a local PASS will remain compatibility evidence only, not production broker trust.
 
 The broker review contains the package link, checksum and remaining gates. No production role/provider is promoted; operator identity/consent unavailable; preflight BLOCKED; PA-04 v0.2 NOT ADOPTED; active v0.1 unchanged.
+
+## 18 dicembre 2026 — Evidence update: hosted package verifier PASS, owner decisions still open
+
+GitHub Actions [run #50233104365](https://github.com/LiberoNuvola/Cormia/actions/runs/50233104365) completed SUCCESS for the native C# package-verification harness and live process-image/Named Pipe assertions. The hosted peer was the runner's OS-trusted PowerShell 7 executable (Authenticode Valid), not a Cormia broker or signed C# client. The workflow made no certificate-store writes and retained standard WinVerifyTrust. The separate target Windows 11 local run already passed the integrated signed C# client using a temporary CurrentUser Root trust ceremony, followed by exact-thumbprint cleanup.
+
+This closes the native verifier/hosted test-harness CI gate. It does not choose the Cormia broker packaging family or publisher, create an operator enrollment registry, define the setup/recovery authority, decide console/RDP policy, freeze enrollment lifecycle or authorize consent receipts. OI-01 through OI-07 remain owner decisions; the DEN-01b partial classification remains the only bounded owner ruling. ADR-0009/0010 remain proposed/non-normative; active PA-04 v0.1 and resolver remain unchanged; PA-04 v0.2 NOT ADOPTED; `ProductionEligible=false`.
