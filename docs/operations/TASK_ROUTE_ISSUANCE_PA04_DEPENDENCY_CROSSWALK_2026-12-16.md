@@ -364,3 +364,13 @@ Il terzo tentativo di importazione GUI è riuscito dopo il timeout di 300 second
 L'ultima esecuzione integrata è stata parziale: Authenticode `Valid`, signer pin, product/version e controlli negativi PASS; reparse test fallito prima del Named Pipe con `0xC0000034`. La rimozione Root da parte dello script è andata in timeout a 15s, ma il retry con timeout esteso ha rimosso l'ancora e letto `NTE_NOT_FOUND`. Il successivo script porta il Root cleanup a 60s.
 
 Stato invariato: `ProductionEligible=false`; Host Authority preflight BLOCKED; operator identity/consent unavailable; PA-04 v0.2 NOT ADOPTED; schema/resolver v0.1 invariati.
+
+## 18 dicembre 2026 — PA-04: symlink fixture non valido; sostituito con junction verificata
+
+Il run firmato sul PC ha superato Authenticode `Valid`, signer pin, product/version, controlli negativi, rooted open, FILE_ID_INFO e WinVerifyTrust same-handle. Il reparse gate è fallito prima del Named Pipe perché `CreateSymbolicLinkW` non aveva prodotto un alias risolvibile: `File.GetAttributes(alias)` restituiva `FileNotFoundException`, e una probe ha confermato assenza di directory e file target attraverso l'alias. Non classificare questo risultato come PASS del verifier.
+
+La creazione di una junction NTFS tramite `mklink /J` è stata verificata sul PC: attributo `Directory, ReparsePoint`, directory alias esistente e file nel target raggiungibile. Il fixture usa ora la junction e accetta solo `BROKER_ROOTED_PATH_REPARSE_REJECTED`, non un generico errore di apertura. Commit `2f73b30912d562a339d2dd32dfb75deb0c8f29ba`; build C# PASS, 0 warning/errori.
+
+Il certificato del run è stato rimosso da Root, CA, TrustedPeople, TrustedPublisher e My con read-back assente. Nuovo certificato effimero per il rerun: `FC5579396ADB8AFFDF776B63A413FF9D0F252E33` (SHA-256 DER `DB7005BD2841E6E5FB841910EBC90EDAB221247838C39FF091F003882CC54940`), helper con timeout 600s in attesa dell'import GUI in CurrentUser Root.
+
+Invarianti invariati: `ProductionEligible=false`; Host Authority preflight BLOCKED; identity/consent unavailable; PA-04 v0.2 NOT ADOPTED; schema/resolver v0.1 invariati.
