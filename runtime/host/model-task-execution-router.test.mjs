@@ -192,8 +192,9 @@ test("selects one ready fixed composition, persists selection before checkpoint 
   assert.equal(harness.calls.resolverInput.projectRef, PROJECT_REF);
   assert.equal(harness.calls.resolverInput.taskRef, TASK_REF);
   assert.equal(harness.calls.resolverInput.manifestDigest, MANIFEST_DIGEST);
-  assert.equal(harness.calls.resolverInput.candidates[0].generationProfileRef, "profile:colibri-test");
-  assert.equal(harness.calls.resolverInput.candidates[0].privacyProfileRef, "privacy:local-project-context");
+  const selectedCandidate = harness.calls.resolverInput.candidates.find(item => item.bindingRef === "binding:colibri");
+  assert.equal(selectedCandidate.generationProfileRef, "profile:colibri-test");
+  assert.equal(selectedCandidate.privacyProfileRef, "privacy:local-project-context");
   assert.equal(harness.getSavedRecord().selectedResourceOfferId, "offer:colibri-test");
   assert.deepEqual(harness.getSavedRecord().selectedQualificationRefs, ["qualification:provider:local:colibri"]);
   assert.equal(Object.hasOwn(harness.calls.resolverInput, "goal"), false);
