@@ -760,3 +760,23 @@ La root cause è stata individuata nella collisione degli intermedi: `BrokerPack
 Il signer F3C9 è stato rimosso e read-back assente da Root, CA, TrustedPeople, TrustedPublisher e My. Nuovo signer interattivo per rerun: `1818F3663BCD69732C2069D722998A76C9FFF662`, DER SHA-256 `126F53E4124BA6B8B77B12E37BCC801B0C48712151A54BE299E0D98537D3C179`, scadenza `2026-12-18T10:24:12+01:00`; helper con timeout di 3600 secondi in attesa dell'import esatto in CurrentUser Root.
 
 Invarianti non cambiate: `ProductionEligible=false`; Host Authority preflight BLOCKED; operator identity/consent unavailable; PA-04 v0.2 NOT ADOPTED; schema/resolver v0.1 invariati.
+
+## 18 dicembre 2026 — PA-04: qualifica integrata locale PASS e cleanup completo
+
+Il rerun integrato sul PC Windows 11 target è terminato con exit code 0 usando il signer temporaneo 1818F3663BCD69732C2069D722998A76C9FFF662 (DER SHA-256 126F53E4124BA6B8B77B12E37BCC801B0C48712151A54BE299E0D98537D3C179). Read-back prima della prova: DER identico tra CER, CurrentUser Root e CurrentUser My; chiave privata presente in My. SignTool ha firmato il fixture; Get-AuthenticodeSignature = Valid; prodotto Cormia Broker Trust Fixture, versione 1.2.0.0.
+
+Controlli nativi tutti PASS:
+- firma valida, signer SHA-256 pin, ProductName/FileVersion letti dallo stesso PE stream;
+- rifiuto di signer pin errato, binario unsigned, alterazione post-firma, version floor non soddisfatto e product identity errata;
+- NtCreateFile relativo a directory handle, FILE_ID_INFO identico all'apertura ordinaria e WinVerifyTrust sul medesimo handle;
+- fixture junction NTFS verificato come Directory, ReparsePoint, target raggiungibile; entrambi i percorsi verifier e rooted-open rifiutano con BROKER_ROOTED_PATH_REPARSE_REJECTED;
+- Named Pipe reale: PID ricavato dal pipe e confrontato, processo mantenuto tramite handle, path immagine e firma dello stesso file handle verificati; PID e image path errati rifiutati;
+- hard link accettato come stesso FILE_ID/SectionObjectPointer; copia byte-identica con file object diverso rifiutata; child riceve ACK e termina; retained process handle osserva l'exit.
+Risultato finale: PA04_SIGNED_PACKAGE_AND_NAMED_PIPE_TEST_EXIT=0.
+
+Root cause e correzione del precedente timeout Named Pipe: i due progetti C# nella stessa cartella condividevano obj e quindi l'apphost del fixture era quello del verifier. Directory.Build.props ora isola obj/$(MSBuildProjectName)/ (commit 66708217ce29dbee6abb6cfd061f3fdc6149ba0b); rebuild pulito ha prodotto apphost distinti. La probe Named Pipe isolata aveva già superato request 0x5A, ACK 0xA5 ed exit 0.
+
+Cleanup verificato due volte: il test ha riportato CERTUTIL_STORE_READBACK=ABSENT per Root, CA, TrustedPeople e TrustedPublisher e CERTIFICATE_STORE_REMOVE=PASS per My. Read-back indipendente finale: zero match del thumbprint in tutti e cinque gli store CurrentUser. Rimosse la cartella di qualifica, CER e cartella helper, script helper, script probe junction e bundle temporaneo completo contenente SDK .NET 10.0.405 e PowerShell 7.7.1 portatili: PA04_TEMPORARY_ARTIFACT_CLEANUP=PASS; nessun certificato o toolchain di prova lasciato dagli script.
+
+Limiti e stato: è una qualifica nativa locale su Windows, con certificato Code Signing effimero autorizzato manualmente dall'utente in CurrentUser Root. Non è un PASS della CI hosted (workflow invariato e senza import interattivo), né dimostra revocation, time/rotation, policy di aggiornamento produzione o wiring del broker/Host Authority. Il log stesso riporta ProductionEligible=false.
+Invarianti non cambiate: ProductionEligible=false; Host Authority preflight BLOCKED; host.operator.identity e host.operator.consent unavailable; PA-04 v0.2 NOT ADOPTED; schema/resolver v0.1 invariati; nessun servizio, DACL, enrollment, mandate o consent receipt attivato.
