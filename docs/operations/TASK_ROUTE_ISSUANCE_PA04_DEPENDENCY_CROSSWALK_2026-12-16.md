@@ -380,3 +380,11 @@ Invarianti invariati: `ProductionEligible=false`; Host Authority preflight BLOCK
 Il test run precedente ha fallito la creazione della junction per un quoting errato dell'argomento `/c` di `cmd.exe`. Correzione sul branch di lavoro: niente virgolette incorporate nel comando passato tramite `ProcessStartInfo.ArgumentList`; la fixture richiede percorsi senza spazi per il suo comando `mklink /J`. Probe con il runtime .NET/PowerShell 7.7.1: exit 0, directory alias esistente, target raggiungibile, attributi `Directory, ReparsePoint`, `JUNCTION_LAUNCHER_PROBE=PASS`. Commit `b7d9a7af41dba4ff5dd33c1125068178b8fb255f`; build C# PASS con zero warning/errori.
 
 Il certificato del run precedente è stato rimosso e verificato assente in tutti gli store utente gestiti. Il prossimo rerun richiede nuovo signer effimero. Nessuna promozione o variazione degli invarianti PA-04.
+
+## 18 dicembre 2026 — PA-04: residuo Root da import tardiva; helper esteso a un'ora
+
+Il signer `A5FB480518A4C7ABF1918514CA5C2AD069D87730` (DER SHA-256 `67FB96F48DC18C9D30C55F95F93E365696C52FB50B28DC5641E50893A332B3A1`) è stato importato effettivamente in `CurrentUser\\Root` dopo il timeout di 600s del helper. La chiave privata in `CurrentUser\\My` era già stata eliminata; il test firmato non è stato eseguito. La rimozione dell'ancora è ora bloccata sia da certutil sia dal provider/API X509Store: il read-back continua a vedere una voce Root. Classificazione `ROOT_STORE_CLEANUP_BLOCKED`, non pulizia completata. Occorre eliminare dalla GUI `certmgr.msc` soltanto il certificato con quel thumbprint nel Current User/Trusted Root store; niente LocalMachine.
+
+Helper aggiornato nel commit `96b681c04edb5208e32e02cc6a1d3429ef3f8416`: attesa max/default 3600s e certificato valido quattro ore, per evitare una nuova importazione successiva alla cleanup. La junction fixture è stata corretta e validata con probe separata e build PASS; commit `b7d9a7af41dba4ff5dd33c1125068178b8fb255f`. Non è stato avviato un altro certificato o test finché la voce Root residua non sarà rimossa.
+
+Invarianti: `ProductionEligible=false`; Host Authority preflight BLOCKED; operator identity/consent unavailable; PA-04 v0.2 NOT ADOPTED; schema/resolver v0.1 invariati.
