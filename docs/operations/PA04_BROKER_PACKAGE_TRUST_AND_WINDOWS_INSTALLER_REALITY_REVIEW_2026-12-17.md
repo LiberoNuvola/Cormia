@@ -616,3 +616,29 @@ The integrated signed-C# workflow remains a separate fail-closed gate: [run #501
 Target Windows 11 build 22631 compatibility remains pending; hosted Server results do not replace the target-host GUI probe. Signer revocation/time/timestamp/rotation/recovery, signed release/update provenance, package identity and anti-downgrade policy, install root/DACL, actual Host Authority service, enrollment and consent remain open.
 
 **Status unchanged:** ProductionEligible=false; host.operator.identity and host.operator.consent unavailable; Host Authority preflight BLOCKED; PA-04 v0.2 NOT ADOPTED; active schema/resolver v0.1 unchanged. No broker, service, DACL, key, pin, enrollment, mandate or consent receipt was activated.
+
+
+## 25. Target Windows 11 build 22631 — local ProcessImageFileMapping compatibility PASS (18 December 2026)
+
+The target-PC GUI/source-only host probe was downloaded from the original hosted qualification artifact produced by [workflow run #49996008440](https://github.com/LiberoNuvola/Cormia/actions/runs/49996008440). Before execution, the ZIP SHA-256 was verified against the artifact digest:
+
+`4909eb8bb7137ace9371e29f0fa2d06739b79eba78195068aed7235d92c36a8c`.
+
+The probe ran directly on the connected target PC, **DESKTOP-SK3NLLD**, and reported:
+
+- OS: Microsoft Windows 11 Home;
+- version: 10.0.22631.0; build: **22631**;
+- process architecture: 64-bit;
+- `NtQueryInformationProcess` export: available;
+- information class 44: `ProcessImageFileMapping`;
+- positive check for the current `powershell.exe` process and its own open executable handle: **`0x00000000`**;
+- byte-identical copied executable: distinct `FILE_ID_INFO`, rejected by class 44 with **`0xC0000001` (`STATUS_UNSUCCESSFUL`)**;
+- final probe result: **PASS**.
+
+The remote execution used the probe's non-interactive mode, not the GUI, but exercised the same compiled native C# probe logic. The temporary artifact ZIP, extracted probe folder and per-user scratch directory were checked after completion: all absent; zero `Cormia-PA04-HostProbe-*` directories remained.
+
+This closes the previously pending target Windows 11 build 22631 OS-compatibility check for class 44. It demonstrates only that the NT export and positive/negative file-object mapping behavior work on this host. It does **not** close Authenticode trust, signer/publisher identity, the integrated signed C# client, broker package verification, service identity, DACL, enrollment or consent.
+
+The separate hosted C# transport-only matrix remains [run #50219460699](https://github.com/LiberoNuvola/Cormia/actions/runs/50219460699), PASS on Server 2022 and 2025. The integrated trust workflow remains independently blocked at `0x800B0109 CERT_E_UNTRUSTEDROOT`; do not combine the OS-compatibility PASS with an Authenticode PASS.
+
+**Status unchanged:** `ProductionEligible=false`; `host.operator.identity` and `host.operator.consent` unavailable; Host Authority preflight BLOCKED; PA-04 v0.2 NOT ADOPTED; active schema/resolver v0.1 unchanged. No service, DACL, certificate, key, pin, enrollment, mandate or consent receipt was activated.
