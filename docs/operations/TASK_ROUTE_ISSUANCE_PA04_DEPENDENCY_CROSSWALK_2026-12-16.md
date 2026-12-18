@@ -311,3 +311,16 @@ The documentation update itself triggered a fresh run of the unchanged signed pa
 This is a confirming replay of the already classified hosted-runner trust blocker, not a new code defect or a change to the transport-only result. The separate [run #50219460699](https://github.com/LiberoNuvola/Cormia/actions/runs/50219460699) remains SUCCESS for C# transport/process-image qualification on Server 2022 and 2025 only.
 
 No trust policy, Root-store behavior, production eligibility or authority state changed. ProductionEligible=false; Host Authority preflight BLOCKED; host.operator.identity and host.operator.consent unavailable; PA-04 v0.2 NOT ADOPTED; active v0.1 schema/resolver unchanged.
+
+
+## 25. Target Windows 11 build 22631 class-44 host compatibility — local PASS (18 December 2026)
+
+The local host probe from the original artifact of [run #49996008440](https://github.com/LiberoNuvola/Cormia/actions/runs/49996008440) was executed on the connected target PC **DESKTOP-SK3NLLD**. The artifact digest was verified before execution: SHA-256 `4909eb8bb7137ace9371e29f0fa2d06739b79eba78195068aed7235d92c36a8c`.
+
+Observed local result: Windows 11 Home version 10.0.22631.0, build 22631, 64-bit process; NtQueryInformationProcess export available; ProcessImageFileMapping information class 44 returned `0x00000000` for the current PowerShell executable's own file handle and `0xC0000001 STATUS_UNSUCCESSFUL` for a byte-identical copy with distinct FILE_ID_INFO. Final result: **PASS**.
+
+The test ran using the source probe's `-NonInteractive` mode, which invokes the same native C# qualification logic without opening the GUI. Post-run checks confirmed the ZIP, extracted probe folder and all `Cormia-PA04-HostProbe-*` per-user scratch directories were absent.
+
+This closes the Windows 11 22631 **OS compatibility dependency only**. Together with [run #50219460699](https://github.com/LiberoNuvola/Cormia/actions/runs/50219460699), C# process/pipe transport and class-44 mapping are now observed on hosted Server 2022/2025 and the actual target Windows 11 host. This does not imply Authenticode or package-trust success: [run #50219616995](https://github.com/LiberoNuvola/Cormia/actions/runs/50219616995) still fails closed at `0x800B0109 CERT_E_UNTRUSTEDROOT` before the signed C# process starts.
+
+No production/provider promotion: `ProductionEligible=false`; Host Authority preflight BLOCKED; `host.operator.identity` / `host.operator.consent` unavailable; PA-04 v0.2 NOT ADOPTED; active v0.1 schema/resolver unchanged. No service, DACL, certificate, key, pin, enrollment, mandate or consent receipt was activated.
