@@ -42,28 +42,31 @@ function binding(bindingRef, modelDescriptor, {
       dataEgressProfileRef: "data-egress:loopback-only",
       resourceOfferId: "offer:" + modelDescriptor.observedModelId,
       qualificationRefs: ["qualification:" + modelDescriptor.providerInstanceRef],
-      modelProvider: {
-        async describe() {
-          calls.describe += 1;
-          return actualDescriptor;
+      composition: {
+        contractVersion: "cormia.test.fixed-model-task-composition/0.1",
+        modelProvider: {
+          async describe() {
+            calls.describe += 1;
+            return actualDescriptor;
+          },
+          async health() {
+            calls.health += 1;
+            return {
+              providerInstanceRef: modelDescriptor.providerInstanceRef,
+              observedAt,
+              status: healthStatus,
+              ...(healthStatus === "ready" ? {} : { reasonCode: "provider_not_ready" })
+            };
+          },
+          async generate() {
+            throw new Error("The router test must not invoke generation directly.");
+          }
         },
-        async health() {
-          calls.health += 1;
-          return {
-            providerInstanceRef: modelDescriptor.providerInstanceRef,
-            observedAt,
-            status: healthStatus,
-            ...(healthStatus === "ready" ? {} : { reasonCode: "provider_not_ready" })
-          };
-        },
-        async generate() {
-          throw new Error("The router test must not invoke generation directly.");
-        }
-      },
-      taskExecutor: {
-        async executeTask(context) {
-          calls.execute += 1;
-          return executor(context);
+        taskExecutor: {
+          async executeTask(context) {
+            calls.execute += 1;
+            return executor(context);
+          }
         }
       }
     }
@@ -153,10 +156,13 @@ function makeHarness({
       const wrapped = item.config;
       return {
         ...wrapped,
-        taskExecutor: {
-          async executeTask(input) {
-            calls.order.push("execute:" + wrapped.bindingRef);
-            return wrapped.taskExecutor.executeTask(input);
+        composition: {
+          ...wrapped.composition,
+          taskExecutor: {
+            async executeTask(input) {
+              calls.order.push("execute:" + wrapped.bindingRef);
+              return wrapped.composition.taskExecutor.executeTask(input);
+            }
           }
         }
       };
