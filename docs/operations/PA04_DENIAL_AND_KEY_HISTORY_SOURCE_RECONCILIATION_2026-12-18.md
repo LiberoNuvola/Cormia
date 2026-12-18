@@ -49,3 +49,7 @@ No additional owner decision is inferred from candidate recommendations or test 
 ## 4. Reconciliation action
 
 Use this note as the GitHub-side pointer to the extant Notion record. If the original 15 December packet or its raw model/evidence files are later recovered from a historical worktree or backup, compare hashes and restore those exact artifacts separately; do not silently replace this reconciliation note with an inferred reconstruction.
+
+## Controlled owner ruling update — 18 December 2026
+
+The owner has since approved the bounded DEN-01b classification wording. ADR-0009 §4.2/§4.4 now reflects that partial ruling in commit `5be419d14a4d7b7f0945f14740d8a5e771f070f1`; this does not recover the missing 15 December packet or its raw model/evidence files. The semantic labels are not new v0.1 schema/resolver enums. The remaining DEN-01a/c, DEN-01b journal/replay/sequence/recovery/retention, KEY-01a–e and OI-01–OI-07 decisions remain open; PA-04 v0.2 remains NOT ADOPTED.
