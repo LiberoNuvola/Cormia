@@ -16,7 +16,7 @@ import { createLlamaCppHostModelTaskComposition } from "./llama-cpp-model-task-c
 const APPLICATION_OPTIONS = Object.freeze([
   "projectRuntimes", "projectStores", "taskRoutingProvider", "supervisorLockPath",
   "llamaCpp", "localResourceProvider", "resourceProvider", "inferenceBinding", "taskContextProvider",
-  "resultVerifier", "plannerOptions", "supervisorOptions", "clock"
+  "resultVerifier", "plannerOptions", "supervisorOptions", "modelTaskExecutionRouter", "clock"
 ]);
 const SUPERVISOR_OPTIONS = Object.freeze([
   "actorRef", "workerRefFactory", "eventIdFactory", "maxGlobalConcurrency", "casRetries"
@@ -100,21 +100,50 @@ export function createLocalProjectApplicationComposition(options = {}) {
     "applicationComposition",
     APPLICATION_OPTIONS,
     [
-      "projectRuntimes", "projectStores", "taskRoutingProvider", "supervisorLockPath",
-      "llamaCpp", "inferenceBinding", "taskContextProvider", "resultVerifier"
+      "projectRuntimes", "projectStores", "taskRoutingProvider", "supervisorLockPath"
     ]
   );
   const {
     projectRuntimes, projectStores, taskRoutingProvider, supervisorLockPath,
     llamaCpp, localResourceProvider, resourceProvider, inferenceBinding, taskContextProvider,
-    resultVerifier, plannerOptions = {}, supervisorOptions = {}, clock = () => new Date()
+    resultVerifier, plannerOptions = {}, supervisorOptions = {},
+    modelTaskExecutionRouter, clock = () => new Date()
   } = config;
 
   assertSameProjectRegistrations(projectRuntimes, projectStores);
-  if ((localResourceProvider === undefined) === (resourceProvider === undefined)) {
-    throw new TypeError(
-      "Provide exactly one of localResourceProvider options or a precomposed resourceProvider port."
-    );
+  const usesRouter = modelTaskExecutionRouter !== undefined;
+  let modelTaskComposition = null;
+  let selectedTaskExecutor;
+  if (usesRouter) {
+    if (!modelTaskExecutionRouter || typeof modelTaskExecutionRouter.executeTask !== "function") {
+      throw new TypeError("modelTaskExecutionRouter.executeTask is required.");
+    }
+    const modelSpecificOptions = [
+      "llamaCpp", "localResourceProvider", "resourceProvider", "inferenceBinding",
+      "taskContextProvider", "resultVerifier", "plannerOptions"
+    ];
+    if (modelSpecificOptions.some(key => Object.hasOwn(config, key))) {
+      throw new TypeError(
+        "A modelTaskExecutionRouter cannot be combined with the fixed llamaCpp composition options."
+      );
+    }
+    selectedTaskExecutor = modelTaskExecutionRouter;
+  } else {
+    if (!llamaCpp || !inferenceBinding || !taskContextProvider || !resultVerifier) {
+      throw new TypeError(
+        "The fixed llama.cpp composition requires llamaCpp, inferenceBinding, taskContextProvider and resultVerifier."
+      );
+    }
+    if ((localResourceProvider === undefined) === (resourceProvider === undefined)) {
+      throw new TypeError(
+        "Provide exactly one of localResourceProvider options or a precomposed resourceProvider port."
+      );
+    }
+    modelTaskComposition = createLlamaCppHostModelTaskComposition({
+      llamaCpp, localResourceProvider, resourceProvider, inferenceBinding, taskContextProvider,
+      resultVerifier, plannerOptions, clock
+    });
+    selectedTaskExecutor = modelTaskComposition.taskExecutor;
   }
   if (!taskRoutingProvider ||
       typeof taskRoutingProvider.resolveVerifiedTaskRoute !== "function") {
@@ -129,15 +158,11 @@ export function createLocalProjectApplicationComposition(options = {}) {
 
   // Registry and Supervisor deliberately share the same host routing port.
   const runtimeRegistry = createProjectRuntimeRegistry({ projectRuntimes, taskRoutingProvider });
-  const modelTaskComposition = createLlamaCppHostModelTaskComposition({
-    llamaCpp, localResourceProvider, resourceProvider, inferenceBinding, taskContextProvider,
-    resultVerifier, plannerOptions, clock
-  });
   const supervisor = createProjectSupervisor({
     projectStores,
     runtimeRegistry,
     taskRoutingProvider,
-    taskExecutor: modelTaskComposition.taskExecutor,
+    taskExecutor: selectedTaskExecutor,
     supervisorLockPath,
     ...hostSupervisorOptions,
     clock
@@ -146,6 +171,7 @@ export function createLocalProjectApplicationComposition(options = {}) {
   return Object.freeze({
     contractVersion: "cormia.local-project-application-composition/0.1",
     modelTaskComposition,
+    modelTaskExecutionRouter: usesRouter ? modelTaskExecutionRouter : null,
     runtimeRegistry,
     supervisor
   });
