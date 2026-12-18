@@ -5,7 +5,7 @@ import { MODEL_PROVIDER_CONTRACT_VERSION } from "../core/model-provider-contract
 import { PLAN_PROPOSAL_CONTRACT_VERSION } from "../core/plan-execute-capability-broker.mjs";
 import { createLlamaCppHostModelTaskComposition } from "./llama-cpp-model-task-composition.mjs";
 
-const NOW = new Date("2026-12-07T04:00:00.000Z");
+const NOW = new Date();
 const MODEL_ID = "granite-4.2-8b-Q4_K_M";
 const GENERATION_PROFILE = "profile:granite-local-safe-v0.1";
 const OFFER_ID = "offer:granite-model-inference";
@@ -40,8 +40,8 @@ function offer() {
     capabilityProfileRef: CAPABILITY_PROFILE,
     capacity: { quantity: 1, unit: "inference-slot" },
     availability: {
-      notBefore: "2026-12-07T03:00:00.000Z",
-      expiresAt: "2027-01-01T00:00:00.000Z"
+      notBefore: new Date(NOW.getTime() - 60_000).toISOString(),
+      expiresAt: new Date(NOW.getTime() + 60 * 60_000).toISOString()
     },
     privacyProfileRef: "privacy:loopback-inference-only",
     offerState: "available",
@@ -49,8 +49,8 @@ function offer() {
     ownerAcceptanceRef: "acceptance:granite-inference",
     validated: true,
     validationEvidenceRefs: ["evidence:granite-resource-offer"],
-    createdAt: "2026-12-07T03:00:00.000Z",
-    updatedAt: "2026-12-07T03:00:00.000Z",
+    createdAt: NOW.toISOString(),
+    updatedAt: NOW.toISOString(),
     operation: "agent-inference"
   };
 }
