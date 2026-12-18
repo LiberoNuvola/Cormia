@@ -406,3 +406,15 @@ Aggiunto `Directory.Build.props` con `BaseIntermediateOutputPath=obj/$(MSBuildPr
 Signer F3C9 rimosso e verificato assente in tutti gli store utente gestiti. Nuovo signer pronto per prova integrata `1818F3663BCD69732C2069D722998A76C9FFF662` (DER SHA-256 `126F53E4124BA6B8B77B12E37BCC801B0C48712151A54BE299E0D98537D3C179`), helper con attesa di 3600s aperta. Non ancora eseguito il rerun integrato con Directory.Build.props.
 
 Invarianti invariati: ProductionEligible=false; Host Authority preflight BLOCKED; operator identity/consent unavailable; PA-04 v0.2 NOT ADOPTED; schema/resolver v0.1 invariati.
+
+## 18 dicembre 2026 — PA-04: qualifica integrata locale PASS; gate di adozione invariati
+
+La qualifica nativa locale Windows del package trust + Named Pipe process-image binding è terminata con exit code 0. Signer temporaneo 1818F3663BCD69732C2069D722998A76C9FFF662, DER SHA-256 126F53E4124BA6B8B77B12E37BCC801B0C48712151A54BE299E0D98537D3C179; chiave privata presente solo per la durata della prova in CurrentUser My, certificato pubblico verificato in CurrentUser Root. SignTool firma fixture Cormia Broker Trust Fixture v1.2.0.0; Authenticode Valid.
+
+PASS: pin signer/prodotto/versione; rifiuto signer errato, unsigned, tampered, versione sotto floor, product errato; root-relative NtCreateFile + FILE_ID_INFO + WinVerifyTrust stesso handle; junction ReparsePoint rifiutata con codice specifico; Named Pipe PID/path verification; process handle retained; WinVerifyTrust sullo stesso image handle; hardlink/SectionObjectPointer accettato come stesso file; byte-copy con file object distinto rifiutata; mismatch PID e path rifiutati; ACK e uscita processo osservati.
+
+Correzione della causa del timeout pipe: progetti co-locati condividevano obj, generando apphost client errato. Aggiunto Directory.Build.props con obj/$(MSBuildProjectName)/, commit 66708217ce29dbee6abb6cfd061f3fdc6149ba0b. Build clean: zero warning/errori, apphost fixture distinto; probe pipe isolata PASS. Il test integrato definitivo è PA04_SIGNED_PACKAGE_AND_NAMED_PIPE_TEST_EXIT=0.
+
+Cleanup: thumbprint read-back assente da CurrentUser Root, CA, TrustedPeople, TrustedPublisher e My. Bundle temporaneo toolchain (SDK .NET 10.0.405, PowerShell 7.7.1), CER, helper scripts e scratch directory rimossi: PA04_TEMPORARY_ARTIFACT_CLEANUP=PASS.
+
+Confine essenziale: il risultato è una qualifica nativa locale su fixture e non equivale a CI hosted verde o ad adozione PA-04 v0.2. Nessun test di revocation/time/rotation, produzione update policy o wiring broker/Host Authority. Invarianti: ProductionEligible=false; Host Authority preflight BLOCKED; operator identity/consent unavailable; PA-04 v0.2 NOT ADOPTED; schema/resolver v0.1 invariati; nessun servizio, DACL, enrollment, mandate o consent receipt attivato.
