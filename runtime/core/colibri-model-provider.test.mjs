@@ -225,11 +225,7 @@ test("maps connection failures to bounded errors without exposing credentials or
     fetchImpl: async () => { throw new Error("transport failed " + secret); }
   });
   await assert.rejects(
-    () => provider.health(),
-    error => error === undefined
-  ).catch(() => {});
-  // Health converts failures to an unavailable status instead of throwing.
-  const health = await provider.health();
-  assert.equal(health.status, "unavailable");
-  assert.equal(JSON.stringify(health).includes(secret), false);
+    () => provider.generate(request()),
+    error => error.code === "provider_unavailable" && !error.message.includes(secret)
+  );
 });
