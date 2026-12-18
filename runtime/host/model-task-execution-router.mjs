@@ -235,9 +235,17 @@ export function createHostModelTaskExecutionRouter({
   });
 
   async function observeBinding(binding, evaluatedAt) {
+    const bindingMetadata = {
+      bindingRef: binding.bindingRef,
+      generationProfileRef: binding.generationProfileRef,
+      privacyProfileRef: binding.privacyProfileRef,
+      dataEgressProfileRef: binding.dataEgressProfileRef,
+      resourceOfferId: binding.resourceOfferId,
+      qualificationRefs: [...binding.qualificationRefs]
+    };
     if (!binding.enabled) {
       return Object.freeze({
-        bindingRef: binding.bindingRef,
+        ...bindingMetadata,
         descriptor: binding.expectedDescriptor,
         eligible: false,
         reasonCode: "binding_disabled"
@@ -249,7 +257,7 @@ export function createHostModelTaskExecutionRouter({
       actualDescriptor = validateModelProviderDescriptor(await binding.modelProvider.describe());
     } catch {
       return Object.freeze({
-        bindingRef: binding.bindingRef,
+        ...bindingMetadata,
         descriptor: binding.expectedDescriptor,
         eligible: false,
         reasonCode: "provider_descriptor_unavailable"
@@ -258,7 +266,7 @@ export function createHostModelTaskExecutionRouter({
 
     if (!sameDescriptor(actualDescriptor, binding.expectedDescriptor)) {
       return Object.freeze({
-        bindingRef: binding.bindingRef,
+        ...bindingMetadata,
         descriptor: binding.expectedDescriptor,
         actualDescriptor,
         eligible: false,
@@ -274,7 +282,7 @@ export function createHostModelTaskExecutionRouter({
       );
     } catch {
       return Object.freeze({
-        bindingRef: binding.bindingRef,
+        ...bindingMetadata,
         descriptor: actualDescriptor,
         eligible: false,
         reasonCode: "provider_health_invalid"
@@ -286,7 +294,7 @@ export function createHostModelTaskExecutionRouter({
     const fresh = Number.isFinite(ageMs) && ageMs >= 0 && ageMs <= maxHealthAgeMs;
     const eligible = fresh && health.status === "ready";
     return Object.freeze({
-      bindingRef: binding.bindingRef,
+      ...bindingMetadata,
       descriptor: actualDescriptor,
       health,
       eligible,
