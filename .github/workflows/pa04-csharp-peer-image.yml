@@ -1,0 +1,76 @@
+name: PA-04 C# Peer Image Transport-Only Qualification
+
+on:
+  push:
+    paths:
+      - ".github/workflows/pa04-csharp-peer-image.yml"
+      - "tests/qualification/pa04-csharp-peer-image/**"
+      - "tests/qualification/pa04-broker-package-verification/BrokerFixture.Program.cs"
+      - "tests/qualification/pa04-broker-package-verification/BrokerFixture.Approved.csproj"
+  pull_request:
+    paths:
+      - ".github/workflows/pa04-csharp-peer-image.yml"
+      - "tests/qualification/pa04-csharp-peer-image/**"
+      - "tests/qualification/pa04-broker-package-verification/BrokerFixture.Program.cs"
+      - "tests/qualification/pa04-broker-package-verification/BrokerFixture.Approved.csproj"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  csharp-peer-image:
+    name: C# peer/image on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 8
+    steps:
+      - name: Checkout Cormia
+        uses: actions/checkout@v4
+
+      - name: Set up .NET SDK 10.0.405
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.405
+
+      - name: Verify pinned SDK
+        shell: pwsh
+        run: |
+          $sdk = (dotnet --version).Trim()
+          Write-Output "Resolved .NET SDK: $sdk"
+          if ($LASTEXITCODE -ne 0 -or $sdk -ne "10.0.405") {
+            throw "Expected pinned .NET SDK 10.0.405."
+          }
+
+      - name: Build native C# pipe-client fixture (unsigned)
+        shell: pwsh
+        working-directory: tests/qualification/pa04-csharp-peer-image
+        run: |
+          $clientOutput = Join-Path $env:RUNNER_TEMP "cormia-pa04-csharp-peer-client"
+          dotnet build ..\pa04-broker-package-verification\BrokerFixture.Approved.csproj --configuration Release --output $clientOutput --nologo
+          if ($LASTEXITCODE -ne 0) { throw "C# pipe-client fixture build failed." }
+          $clientExe = Join-Path $clientOutput "CormiaBrokerFixtureApproved.exe"
+          if (-not (Test-Path -LiteralPath $clientExe -PathType Leaf)) {
+            throw "The unsigned C# pipe-client executable was not produced."
+          }
+          Write-Output "CSHARP_PIPE_CLIENT_BUILD=PASS;SIGNED=false"
+
+      - name: Build transport-only peer/image harness
+        shell: pwsh
+        working-directory: tests/qualification/pa04-csharp-peer-image
+        run: |
+          dotnet build CSharpPeerImageProbe.csproj --configuration Release --nologo
+          if ($LASTEXITCODE -ne 0) { throw "C# peer-image harness build failed." }
+
+      - name: Run C# Named Pipe / process-image assertions (no Authenticode)
+        shell: pwsh
+        timeout-minutes: 3
+        working-directory: tests/qualification/pa04-csharp-peer-image
+        run: |
+          $clientExe = Join-Path $env:RUNNER_TEMP "cormia-pa04-csharp-peer-client\CormiaBrokerFixtureApproved.exe"
+          $probeExe = Resolve-Path ".\bin\Release\net10.0\Cormia.PA04.CSharpPeerImage.Qualification.exe"
+          & $probeExe.Path $clientExe
+          if ($LASTEXITCODE -ne 0) { throw "C# peer-image transport-only qualification failed." }
