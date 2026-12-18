@@ -11,7 +11,7 @@ The broker candidate now uses the Windows NT process information class ProcessIm
 A GitHub Actions artifact named **Cormia-PA04-Windows-Host-Probe-windows-2025** is uploaded by each successful host-probe workflow run. Download that artifact from the latest run and extract it once to a normal user folder. The ZIP contains the three files directly; there is no second nested ZIP.
 
 1. Open the extracted folder in File Explorer.
-2. Double-click **Run-PA04-ProcessImageMappingHostProbe.cmd**.
+2. Double-click **Run-PA04ProcessImageMappingHostProbe.cmd**.
 3. Click **Esegui verifica** in the window.
 4. Use **Copia rapporto** to copy the OS build and test results for the project record.
 
