@@ -388,3 +388,11 @@ Il signer `A5FB480518A4C7ABF1918514CA5C2AD069D87730` (DER SHA-256 `67FB96F48DC18
 Helper aggiornato nel commit `96b681c04edb5208e32e02cc6a1d3429ef3f8416`: attesa max/default 3600s e certificato valido quattro ore, per evitare una nuova importazione successiva alla cleanup. La junction fixture è stata corretta e validata con probe separata e build PASS; commit `b7d9a7af41dba4ff5dd33c1125068178b8fb255f`. Non è stato avviato un altro certificato o test finché la voce Root residua non sarà rimossa.
 
 Invarianti: `ProductionEligible=false`; Host Authority preflight BLOCKED; operator identity/consent unavailable; PA-04 v0.2 NOT ADOPTED; schema/resolver v0.1 invariati.
+
+## 18 dicembre 2026 — PA-04: cleanup GUI Root verificato e nuova cerimonia
+
+L'utente ha rimosso da `certmgr.msc` l'ancora pubblica residua `A5FB480518A4C7ABF1918514CA5C2AD069D87730`. Verifica sul PC: zero match nei cinque store CurrentUser (Root, CA, TrustedPeople, TrustedPublisher, My); `ROOT_STORE_CLEANUP_BLOCKED` chiuso per questo thumbprint.
+
+Helper aggiornato nel commit `ca4736f17ec14e3cce7898faa28849232f668c76` per rimuovere il thumbprint esatto da tutti e cinque gli store in caso di timeout, con timeout di attesa invocato a 3600 secondi. PowerShell 5.1 parse PASS. Nuovo signer pronto e UI aperta: `F3C940774EDEC7967811011D318CA74F98C7D791`, DER SHA-256 `00FE34102BCDC084E69B2DC024056367E6A3C22680E494D8A9B1945DBCA47DD1`, scadenza 10:19:28 +01:00 del 18 dicembre 2026. Chiave privata in CurrentUser\\My; attendere Root read-back prima del test firmato.
+
+Invarianti invariati: `ProductionEligible=false`; Host Authority preflight BLOCKED; operator identity/consent unavailable; PA-04 v0.2 NOT ADOPTED; schema/resolver v0.1 invariati.
