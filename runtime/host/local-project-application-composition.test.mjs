@@ -61,7 +61,11 @@ function offer() {
   };
 }
 
-async function makeHarness({ invalidRoute = false, storeProjectRef = PROJECT_REF } = {}) {
+async function makeHarness({
+  invalidRoute = false,
+  storeProjectRef = PROJECT_REF,
+  modelTaskExecutionRouter
+} = {}) {
   const directory = await mkdtemp(path.join(os.tmpdir(), "cormia-host-root-"));
   const calls = {
     health: 0, generate: 0, leases: 0, releases: 0, resourceSnapshots: 0,
@@ -204,37 +208,11 @@ async function makeHarness({ invalidRoute = false, storeProjectRef = PROJECT_REF
     }
   };
 
-  const composition = createLocalProjectApplicationComposition({
+  const applicationOptions = {
     projectRuntimes: [{ projectRef: PROJECT_REF, runtime: projectRuntime }],
     projectStores: [{ projectRef: storeProjectRef, taskStore, maxConcurrency: 1 }],
     taskRoutingProvider,
     supervisorLockPath: path.join(directory, "supervisor.lock"),
-    llamaCpp: {
-      baseUrl: "http://127.0.0.1:18080/v1",
-      modelId: MODEL_ID,
-      generationProfileRef: GENERATION_PROFILE,
-      descriptor: descriptor(),
-      maxOutputTokens: 256,
-      temperature: 0.1,
-      enableThinking: false,
-      fetchImpl
-    },
-    resourceProvider: hostResourceProvider,
-    inferenceBinding: {
-      resourceOfferId: OFFER_ID,
-      capabilityProfileRef: CAPABILITY_PROFILE,
-      requestedCapacity: { quantity: 1, unit: "inference-slot" }
-    },
-    taskContextProvider: {
-      async resolveVerifiedPlanningContext({ taskRef, projectRef }) {
-        return {
-          taskRef, projectRef, manifestDigest: MANIFEST_DIGEST,
-          requestedOperations: ["workspace.read"]
-        };
-      }
-    },
-    resultVerifier,
-    plannerOptions: { deadlineMs: 10_000 },
     supervisorOptions: {
       actorRef: "actor:host-root-test",
       maxGlobalConcurrency: 1,
@@ -245,7 +223,42 @@ async function makeHarness({ invalidRoute = false, storeProjectRef = PROJECT_REF
       })()
     },
     clock: () => new Date(NOW)
-  });
+  };
+
+  if (modelTaskExecutionRouter !== undefined) {
+    applicationOptions.modelTaskExecutionRouter = modelTaskExecutionRouter;
+  } else {
+    Object.assign(applicationOptions, {
+      llamaCpp: {
+        baseUrl: "http://127.0.0.1:18080/v1",
+        modelId: MODEL_ID,
+        generationProfileRef: GENERATION_PROFILE,
+        descriptor: descriptor(),
+        maxOutputTokens: 256,
+        temperature: 0.1,
+        enableThinking: false,
+        fetchImpl
+      },
+      resourceProvider: hostResourceProvider,
+      inferenceBinding: {
+        resourceOfferId: OFFER_ID,
+        capabilityProfileRef: CAPABILITY_PROFILE,
+        requestedCapacity: { quantity: 1, unit: "inference-slot" }
+      },
+      taskContextProvider: {
+        async resolveVerifiedPlanningContext({ taskRef, projectRef }) {
+          return {
+            taskRef, projectRef, manifestDigest: MANIFEST_DIGEST,
+            requestedOperations: ["workspace.read"]
+          };
+        }
+      },
+      resultVerifier,
+      plannerOptions: { deadlineMs: 10_000 }
+    });
+  }
+
+  const composition = createLocalProjectApplicationComposition(applicationOptions);
 
   return {
     directory, taskStore, composition, calls,
@@ -301,6 +314,59 @@ test("outer host composition wires durable Task Store → Supervisor → Runtime
     assert.equal(harness.calls.prepared, 1);
     assert.equal(harness.calls.executed, 1);
     assert.equal(harness.calls.verified, 1);
+    await harness.composition.supervisor.stop();
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+test("outer host composition accepts a model-neutral Router without requiring llama.cpp", async () => {
+  const routed = [];
+  const router = {
+    contractVersion: "cormia.host-model-task-execution-router/0.1",
+    async executeTask(context) {
+      routed.push({
+        projectRef: context.projectRef,
+        taskRef: context.task.taskRef,
+        attempt: context.attempt
+      });
+      await context.checkpoint({
+        checkpointRef: "checkpoint:model-selection:host-root",
+        effectBoundary: "no_external_effects",
+        evidenceRefs: ["evidence:model-selection:host-root"],
+        reasonCode: "model_provider_selected_before_inference"
+      });
+      return {
+        state: "completed",
+        evidenceRefs: ["evidence:router-result:host-root"]
+      };
+    }
+  };
+  const harness = await makeHarness({ modelTaskExecutionRouter: router });
+  try {
+    assert.equal(harness.composition.modelTaskComposition, null);
+    assert.equal(harness.composition.modelTaskExecutionRouter, router);
+    await enqueue(harness);
+    await harness.composition.supervisor.start();
+    const cycle = await harness.composition.supervisor.runCycle();
+    assert.equal(cycle.results[0].state, "completed");
+    assert.deepEqual(routed, [{
+      projectRef: PROJECT_REF,
+      taskRef: TASK_REF,
+      attempt: 1
+    }]);
+    const snapshot = await harness.taskStore.read();
+    assert.equal(snapshot.tasks[0].state, "completed");
+    assert.deepEqual(snapshot.tasks[0].evidenceRefs, [
+      "evidence:model-selection:host-root",
+      "evidence:router-result:host-root"
+    ]);
+    assert.equal(harness.calls.health, 0);
+    assert.equal(harness.calls.generate, 0);
+    assert.equal(harness.calls.leases, 0);
+    assert.equal(harness.calls.prepared, 0);
+    assert.equal(harness.calls.executed, 0);
+    assert.equal(harness.calls.verified, 0);
     await harness.composition.supervisor.stop();
   } finally {
     await harness.cleanup();
