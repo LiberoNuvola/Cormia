@@ -195,12 +195,26 @@ export function createHostModelTaskExecutionRouter({
   const seenBindingRefs = new Set();
   const hostBindings = bindings.map((entry, index) => {
     const item = readRecord(entry, "bindings[" + index + "]", [
-      "bindingRef", "enabled", "expectedDescriptor", "modelProvider", "taskExecutor"
-    ], ["bindingRef", "enabled", "expectedDescriptor", "modelProvider", "taskExecutor"]);
+      "bindingRef", "enabled", "expectedDescriptor", "generationProfileRef",
+      "privacyProfileRef", "dataEgressProfileRef", "resourceOfferId", "qualificationRefs",
+      "modelProvider", "taskExecutor"
+    ], ["bindingRef", "enabled", "expectedDescriptor", "generationProfileRef",
+      "privacyProfileRef", "dataEgressProfileRef", "resourceOfferId", "qualificationRefs",
+      "modelProvider", "taskExecutor"]);
     requireText(item.bindingRef, "bindings[" + index + "].bindingRef", 256);
     if (seenBindingRefs.has(item.bindingRef)) throw new TypeError("bindingRef values must be unique.");
     seenBindingRefs.add(item.bindingRef);
     if (typeof item.enabled !== "boolean") throw new TypeError("binding.enabled must be a boolean.");
+    requireText(item.generationProfileRef, "binding.generationProfileRef", 256);
+    requireText(item.privacyProfileRef, "binding.privacyProfileRef", 256);
+    requireText(item.dataEgressProfileRef, "binding.dataEgressProfileRef", 256);
+    requireText(item.resourceOfferId, "binding.resourceOfferId", 256);
+    if (!Array.isArray(item.qualificationRefs) || item.qualificationRefs.length > 64 ||
+        item.qualificationRefs.some(ref => typeof ref !== "string" ||
+          ref.length === 0 || ref.trim() !== ref || ref.length > 512) ||
+        new Set(item.qualificationRefs).size !== item.qualificationRefs.length) {
+      throw new TypeError("binding.qualificationRefs must be bounded unique references.");
+    }
     assertModelProviderPort(item.modelProvider);
     const expectedDescriptor = validateModelProviderDescriptor(item.expectedDescriptor);
     if (!item.taskExecutor || typeof item.taskExecutor.executeTask !== "function") {
@@ -210,6 +224,11 @@ export function createHostModelTaskExecutionRouter({
       bindingRef: item.bindingRef,
       enabled: item.enabled,
       expectedDescriptor: Object.freeze(expectedDescriptor),
+      generationProfileRef: item.generationProfileRef,
+      privacyProfileRef: item.privacyProfileRef,
+      dataEgressProfileRef: item.dataEgressProfileRef,
+      resourceOfferId: item.resourceOfferId,
+      qualificationRefs: Object.freeze([...item.qualificationRefs]),
       modelProvider: item.modelProvider,
       taskExecutor: item.taskExecutor
     });
@@ -306,6 +325,11 @@ export function createHostModelTaskExecutionRouter({
           candidates: eligibleBindings.map(item => ({
             bindingRef: item.bindingRef,
             descriptor: structuredClone(item.descriptor),
+            generationProfileRef: item.generationProfileRef,
+            privacyProfileRef: item.privacyProfileRef,
+            dataEgressProfileRef: item.dataEgressProfileRef,
+            resourceOfferId: item.resourceOfferId,
+            qualificationRefs: [...item.qualificationRefs],
             health: structuredClone(item.health)
           })),
           evaluatedAt: evaluatedAt.toISOString()
@@ -337,11 +361,20 @@ export function createHostModelTaskExecutionRouter({
         selectedAt: hostTime(clock).toISOString(),
         selectedBindingRef: selected.bindingRef,
         selectedProvider: structuredClone(selected.descriptor),
+        selectedGenerationProfileRef: selected.generationProfileRef,
+        selectedPrivacyProfileRef: selected.privacyProfileRef,
+        selectedDataEgressProfileRef: selected.dataEgressProfileRef,
+        selectedResourceOfferId: selected.resourceOfferId,
+        selectedQualificationRefs: [...selected.qualificationRefs],
         selectedHealth: structuredClone(selected.health),
         eligibleCandidates: eligibleBindings.map(item => ({
           bindingRef: item.bindingRef,
-          providerInstanceRef: item.descriptor.providerInstanceRef,
-          observedModelId: item.descriptor.observedModelId
+          descriptor: structuredClone(item.descriptor),
+          generationProfileRef: item.generationProfileRef,
+          privacyProfileRef: item.privacyProfileRef,
+          dataEgressProfileRef: item.dataEgressProfileRef,
+          resourceOfferId: item.resourceOfferId,
+          qualificationRefs: [...item.qualificationRefs]
         }))
       });
 
