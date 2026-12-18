@@ -540,7 +540,16 @@ internal static class Program
     private static void CreateDirectoryJunction(string junctionPath, string targetDirectory)
     {
         string commandProcessor = Environment.GetEnvironmentVariable("ComSpec") ?? "cmd.exe";
-        string command = "mklink /J \"" + junctionPath + "\" \"" + targetDirectory + "\"";
+        if (junctionPath.Any(char.IsWhiteSpace) || targetDirectory.Any(char.IsWhiteSpace))
+        {
+            throw new InvalidOperationException(
+                "The isolated reparse fixture requires temporary paths without whitespace for cmd.exe mklink.");
+        }
+
+        // ProcessStartInfo.ArgumentList quotes an argument as needed for CreateProcess.
+        // Do not embed extra quotes inside the /c command string: cmd.exe does not
+        // treat backslash-escaped quotes like the C runtime does.
+        string command = "mklink /J " + junctionPath + " " + targetDirectory;
         var startInfo = new ProcessStartInfo(commandProcessor)
         {
             UseShellExecute = false,
