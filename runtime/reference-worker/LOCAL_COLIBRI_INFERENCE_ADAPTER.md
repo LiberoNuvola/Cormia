@@ -1,6 +1,6 @@
 # Colibrì local inference adapter
 
-**Status:** experimental compatibility slice; not wired into the Agent or a live Cormia Runtime.  
+**Status:** experimental compatibility slice with a Core ModelProvider adapter and contract tests; not wired into the Agent or a live Cormia Runtime.  
 **Decision:** ADAPT the upstream HTTP interface; do not copy, fork, vendor or modify the Colibrì engine.
 
 ## Upstream reviewed
@@ -28,6 +28,18 @@ Returned tool calls are **model proposals only**. This adapter never executes th
 
 The adapter marks `finish_reason: "length"` as incomplete and returns only bounded token usage fields. Upstream error bodies are not copied into thrown error messages, to avoid echoing prompt or tool payloads into ordinary diagnostics.
 
+## Cormia Core ModelProvider adapter
+
+The low-level transport client is adapted to the common Core contract by `runtime/core/colibri-model-provider.mjs`, which exports `createColibriModelProvider()`.
+
+The Core adapter exposes `describe()`, `health()` and `generate()` using the existing `cormia.model-provider/0.1` contract. Its health probe calls `GET /v1/models` and requires the exact host-configured model ID to be listed. Generation pins a host-configured `generationProfileRef`, maps instruction/text inputs to non-streaming chat messages, rejects artifact references (it never reads files), maps usage/errors/finish reasons and checks response identity. The optional API key is passed only to the low-level transport client.
+
+The Core adapter does not expose a cancellation method because the current Colibrì endpoint/client does not provide a portable provider-request cancellation handle. Returned tool calls remain inert JSON with a warning; the ModelProvider adapter never dispatches them.
+
+**Identity limitation:** the descriptor is host-configured. The client rejects a non-empty server-returned model ID that differs from configuration, but if the response omits the model field the transport client uses the configured ID. The `/models` check verifies that the local endpoint advertises the expected ID; it does not attest the loaded weights, binary, publisher or model artifact. Those remain separate deployment qualifications.
+
+This Core adapter remains one fixed provider instance. Multi-provider selection belongs to the separate host-owned catalog/router design and must not be implemented by switching identity inside one Gateway or Planner.
+
 ## Resource and lifecycle composition
 
 The adapter is deliberately separate from the existing Resource Manager adapter. A future trusted Runtime composes the two:
@@ -50,6 +62,17 @@ This module does not schedule requests, enforce OS quotas, implement peer infere
 - The reference GLM-5.2 package is about 429 GB. A successful adapter test does not mean the local machine has the disk/RAM/throughput to run it.
 
 ## Verification
+
+Run the low-level client and the Core contract adapter together:
+
+```powershell
+node --check .\runtime\reference-worker\colibri-inference-adapter.mjs
+node --check .\runtime\core\colibri-model-provider.mjs
+node --test .\runtime\core\model-provider-contract.test.mjs .\runtime\reference-worker\colibri-inference-adapter.test.mjs .\runtime\core\colibri-model-provider.test.mjs
+```
+
+The current workflow [run #50238345585](https://github.com/LiberoNuvola/Cormia/actions/runs/50238345585) passed **46 tests, 0 failures, 0 cancellations**. The suite uses mocked HTTP responses. It does not install or run the Colibrì server, load model weights, measure local hardware, qualify the binary/model artifacts or prove live inference.
+
 
 Run from the repository root:
 
