@@ -40,14 +40,14 @@ try {
     }
 
     $publicFileHash = (Get-FileHash -LiteralPath $certificatePath -Algorithm SHA256).Hash
-    Write-Output "PA-04 INTERACTIVE ROOT TRUST — REVIEW BEFORE INSTALLING"
+    Write-Output 'PA-04 INTERACTIVE ROOT TRUST - REVIEW BEFORE INSTALLING'
     Write-Output ("Subject: " + $certificate.Subject)
     Write-Output ("Thumbprint: " + $thumbprint)
     Write-Output ("Public CER SHA-256: " + $publicFileHash)
-    Write-Output ("NotAfter: " + $certificate.NotAfter.ToString("o"))
+    Write-Output ("NotAfter: " + $certificate.NotAfter.ToString('o'))
     Write-Output "Private key: remains in CurrentUser\My; it is NOT exported."
-    Write-Output "Scope: install this exact public certificate into Current User -> Trusted Root Certification Authorities only."
-    Write-Output "Do NOT choose Local Machine. Do NOT install any other certificate."
+    Write-Output 'Scope: install this exact public certificate into Current User: Trusted Root Certification Authorities only.'
+    Write-Output 'Do NOT choose Local Machine. Do NOT install any other certificate.'
     Write-Output ("Opening Windows certificate viewer: " + $certificatePath)
 
     Start-Process -FilePath $certificatePath | Out-Null
@@ -57,7 +57,7 @@ try {
     Write-Output "1. Select Install Certificate."
     Write-Output "2. Choose Current User (not Local Machine)."
     Write-Output "3. Choose Place all certificates in the following store."
-    Write-Output "4. Browse -> Trusted Root Certification Authorities -> OK."
+    Write-Output '4. Browse to Trusted Root Certification Authorities and select OK.'
     Write-Output "5. Review the subject and thumbprint above, then finish the import."
     Write-Output "The script waits for this exact certificate to appear in CurrentUser\Root."
 
