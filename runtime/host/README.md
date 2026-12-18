@@ -1,6 +1,6 @@
 # Host Model Provider Gateway v0
 
-**Status:** fixed-binding Gateway, Model Task Composition Factory and synthetic Local Project Application Composition Root implemented; live host integration and production trust providers remain pending.
+**Status:** provider-neutral host Model Task Composition Factory and host-injected local ModelProvider support implemented; Colibrì traverses the common Supervisor path in synthetic integration tests. Live host inference, Windows qualification and production trust providers remain pending.
 
 ## Purpose
 
@@ -33,7 +33,7 @@ The lease is callback-scoped. It cannot preempt or forcibly cancel an inference 
 
 The Gateway caches the provider descriptor, checks health against the same provider instance and validates every response against the original request and descriptor. It preserves the underlying provider/model identity.
 
-The identity is still **host-configured**, not independently server-attested: the existing llama.cpp adapter rejects a mismatching non-empty server `model` field, but does not require the field to be present in every response.
+The identity is still **host-configured**, not independently server-attested. The llama.cpp adapter rejects a mismatching non-empty server `model` field but does not require it in every response. The Colibrì adapter checks `/v1/models` for the pinned ID and rejects a different non-empty response ID; neither path attests the loaded weights or binary.
 
 No dynamic backend switching, remote provider, silent fallback, tool dispatch, task authorization, filesystem operation or new evidence store is implemented here. Trusted task context remains the Planner's responsibility.
 
@@ -48,45 +48,45 @@ node --test runtime/host/model-provider-gateway.test.mjs runtime/core/model-prov
 
 Tests use synthetic ModelProvider and host execution-port doubles plus the actual Core Local Resource Provider module. They do not invoke a live model or the user's Windows ResourceManager.
 
-## Next integration slice
+## Next qualification slice
 
-Build the host Composition Root that validates one host Model Binding, creates the concrete adapter and Resource Provider, then injects the Gateway into the existing Model Task Planner and Executor. Keep the application lifecycle/process launch decision separate. Do not duplicate Task Store, Supervisor, Broker, ModelProvider contract or Resource Provider.
+The shared composition path is implemented. Remaining work is to qualify the configured local model process and artifacts, the Windows host authority/resource boundaries, and a live task with independent evidence. Do not duplicate Task Store, Supervisor, Broker, ModelProvider contract or Resource Provider.
 
 
 ## Host Model Task Composition Factory
 
-`llama-cpp-model-task-composition.mjs` exports `createLlamaCppHostModelTaskComposition()`. It constructs:
-1. the fixed local llama.cpp ModelProvider from explicit host configuration;
-2. Core's generic `createLocalResourceProvider()` from host-owned offers and `executeWithLocalLease()`;
-3. the fixed-binding Host Model Provider Gateway;
-4. the existing Model Task Planner with a trusted Task Context Provider;
-5. the existing verifier-gated Model-backed Task Executor.
+`model-task-composition.mjs` exports `createHostModelTaskComposition()`. It accepts one host-built ModelProvider and one pinned `generationProfileRef`, then composes:
+1. Core's generic `createLocalResourceProvider()` or one host-composed `resourceProvider.withLease()` port;
+2. the fixed-binding Host Model Provider Gateway;
+3. the existing Model Task Planner with a trusted Task Context Provider;
+4. the existing verifier-gated Model-backed Task Executor.
 
-The returned `taskExecutor.executeTask()` port can be supplied to the existing Project Supervisor. The factory does not instantiate Project Runtimes, Runtime Registry, Task Stores or Supervisor; the outer host composes those components and supplies trusted task routing, trust providers and operation adapters.
+`llama-cpp-model-task-composition.mjs` retains `createLlamaCppHostModelTaskComposition()` as a compatibility wrapper. `runtime/core/colibri-model-provider.mjs` adapts the existing loopback Colibrì transport client to the same ModelProvider v0.1 port. Neither provider gets a separate Planner, Gateway or Supervisor.
 
-The factory shares one host clock across the model adapter, Resource Provider and Planner, pins the generation profile and inference offer at construction, rejects unknown configuration keys and requires trusted task-context and independent result-verifier ports. The concrete ResourceManager remains supplied by the host through `executeWithLocalLease()`.
+The generic factory shares one host clock, pins the generation profile and inference offer at construction, and requires trusted task-context and independent result-verifier ports. The concrete ResourceManager remains supplied by the host through the generic Resource Provider; the Gateway does not import provider-specific ResourceManager code.
 
 ### Verification
 
 ```sh
+node --check runtime/host/model-task-composition.mjs
 node --check runtime/host/llama-cpp-model-task-composition.mjs
-node --test runtime/host/model-provider-gateway.test.mjs runtime/host/llama-cpp-model-task-composition.test.mjs runtime/core/model-provider-contract.test.mjs runtime/core/local-resource-provider.test.mjs
+node --test runtime/host/model-provider-gateway.test.mjs runtime/host/llama-cpp-model-task-composition.test.mjs runtime/core/model-provider-contract.test.mjs runtime/core/local-resource-provider.test.mjs runtime/core/colibri-model-provider.test.mjs runtime/host/colibri-model-provider-application-integration.test.mjs
 ```
 
-Tests use a synthetic HTTP-compatible llama.cpp endpoint and synthetic ResourceManager execution port. They prove code composition and fail-closed admission, not live inference or Windows ResourceManager integration. The outer application Composition Root, actual host service lifecycle, durable trusted configuration and production trust/evidence providers remain pending.
+The Colibrì application integration test uses real Cormia Task Store, Registry, Supervisor, Gateway, Planner and provider adapter modules, with a mocked Colibrì HTTP endpoint, synthetic Project Runtime, synthetic ResourceManager and verifier. It proves composition and fail-closed lease/evidence routing, not live inference, Windows enforcement, model quality or production trust.
 
 
 ## Local Project Application Composition Root
 
 `local-project-application-composition.mjs` exports `createLocalProjectApplicationComposition()`. It joins host-supplied per-project Runtime registrations and durable Task Stores with one shared host-verified Task Routing Provider, the existing Runtime Registry, the fixed local Model Task Composition Factory and the existing Project Supervisor.
 
-The root checks that Runtime and Task Store registrations have the exact same unique project set. It does not create Project Runtimes, Task Stores, mandate/consent/revocation authorities, task-routing/task-context/verifier providers, operation adapters or a concrete ResourceManager. Those remain host-owned inputs. It does not add another Broker, authority system, queue, journal or provider contract.
+The root checks that Runtime and Task Store registrations have the exact same unique project set. It accepts exactly one host-selected provider source: the legacy `llamaCpp` configuration or an injected ModelProvider plus a host-pinned generation profile. Both use the same Gateway, Planner, Resource Provider and verifier-gated executor. Project Runtimes, Task Stores, mandate/consent/revocation authorities, task-routing/task-context/verifier providers, operation adapters and concrete ResourceManager remain host-owned inputs. No second Broker, authority system, queue, journal or provider contract is introduced.
 
-Construction is inert. It does not call `supervisor.start()`, run a cycle, start llama.cpp, launch a Windows service or perform inference. The returned `supervisor` retains explicit host lifecycle control.
+Construction is inert. It does not call `supervisor.start()`, run a cycle, start llama.cpp or Colibrì, launch a Windows service or perform inference. The returned `supervisor` retains explicit host lifecycle control.
 
 ### Verification boundary
 
-The application-composition contract test uses the real Project Task Store, Project Runtime Registry, Project Supervisor, local Resource Provider, Gateway, Planner and Model-backed Executor with a synthetic Project Runtime, synthetic loopback-compatible llama.cpp endpoint and synthetic ResourceManager lease port. It proves wiring, task routing, durable completion and evidence handoff. It does not prove production mandate verification, Windows native resource enforcement, a live model process, production evidence storage or a full host installation.
+The application-composition tests use the real Project Task Store, Project Runtime Registry, Project Supervisor, Resource Provider bridge, Gateway, Planner and Model-backed Executor with synthetic Project Runtimes, local HTTP-compatible llama.cpp/Colibrì endpoints and a synthetic ResourceManager lease port. They prove wiring, task routing, durable completion and evidence handoff for both provider paths. They do not prove production mandate verification, Windows native resource enforcement, a live model process, production evidence storage or a full host installation.
 
 The host CI also preserves the ModelProvider cancellation method's string argument contract and validates that its receipt is bound to the exact provider request reference.
 
