@@ -222,17 +222,7 @@ internal static class Program
             Directory.CreateDirectory(targetDirectory);
             File.Copy(approvedExecutablePath, targetExecutable, overwrite: false);
 
-            const int SymbolicLinkFlagDirectory = 0x1;
-            const int SymbolicLinkFlagAllowUnprivilegedCreate = 0x2;
-            if (!BrokerTestNativeMethods.CreateSymbolicLink(
-                    reparseDirectory,
-                    targetDirectory,
-                    SymbolicLinkFlagDirectory | SymbolicLinkFlagAllowUnprivilegedCreate))
-            {
-                throw new InvalidOperationException(
-                    "Could not create the directory reparse fixture; Win32=" +
-                    Marshal.GetLastWin32Error().ToString(System.Globalization.CultureInfo.InvariantCulture));
-            }
+            CreateDirectoryJunction(reparseDirectory, targetDirectory);
 
             FileAttributes reparseAttributes = File.GetAttributes(reparseDirectory);
             if ((reparseAttributes & FileAttributes.ReparsePoint) == 0)
@@ -535,19 +525,60 @@ internal static class Program
             action();
         }
         catch (BrokerPackageVerificationException exception)
-            when (exception.Code == "BROKER_ROOTED_PATH_REPARSE_REJECTED" ||
-                  (exception.Code == "BROKER_ROOTED_RELATIVE_OPEN_FAILED" &&
-                   exception.Message.Contains("component 'alias'", StringComparison.OrdinalIgnoreCase) &&
-                   exception.Message.Contains("NTSTATUS 0xC0000034", StringComparison.OrdinalIgnoreCase)))
+            when (exception.Code == "BROKER_ROOTED_PATH_REPARSE_REJECTED")
         {
             Console.WriteLine(
-                "Reparse ancestor rejected at " + stage + " by fail-closed handle open: " +
-                exception.Code + "; " + exception.Message);
+                "Reparse ancestor rejected at " + stage + " with " + exception.Code + ": PASS");
             return;
         }
 
         throw new InvalidOperationException(
-            "Expected the confirmed reparse ancestor to be rejected at " + stage + ".");
+            "Expected the confirmed reparse ancestor to be rejected with BROKER_ROOTED_PATH_REPARSE_REJECTED at " +
+            stage + ".");
+    }
+
+    private static void CreateDirectoryJunction(string junctionPath, string targetDirectory)
+    {
+        string commandProcessor = Environment.GetEnvironmentVariable("ComSpec") ?? "cmd.exe";
+        string command = "mklink /J \"" + junctionPath + "\" \"" + targetDirectory + "\"";
+        var startInfo = new ProcessStartInfo(commandProcessor)
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true
+        };
+        startInfo.ArgumentList.Add("/d");
+        startInfo.ArgumentList.Add("/c");
+        startInfo.ArgumentList.Add(command);
+
+        using Process process = Process.Start(startInfo)
+            ?? throw new InvalidOperationException("Could not start cmd.exe to create the directory junction.");
+        Task<string> stdoutTask = process.StandardOutput.ReadToEndAsync();
+        Task<string> stderrTask = process.StandardError.ReadToEndAsync();
+        if (!process.WaitForExit(10000))
+        {
+            try
+            {
+                process.Kill(entireProcessTree: true);
+                process.WaitForExit();
+            }
+            catch
+            {
+                // The fixture cleanup still removes the unique temporary tree.
+            }
+
+            throw new InvalidOperationException("Creating the directory junction timed out.");
+        }
+
+        string stdout = stdoutTask.GetAwaiter().GetResult();
+        string stderr = stderrTask.GetAwaiter().GetResult();
+        if (process.ExitCode != 0 || !Directory.Exists(junctionPath))
+        {
+            throw new InvalidOperationException(
+                "Could not create the directory junction; exit=" + process.ExitCode +
+                "; stdout=" + stdout.Trim() + "; stderr=" + stderr.Trim());
+        }
     }
 
     private static string NormalizeFingerprint(string fingerprint)
@@ -1165,17 +1196,6 @@ internal sealed class BrokerProcessImageLease : IDisposable
 
 internal static class BrokerTestNativeMethods
 {
-    [DllImport(
-        "kernel32.dll",
-        CharSet = CharSet.Unicode,
-        EntryPoint = "CreateSymbolicLinkW",
-        SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    public static extern bool CreateSymbolicLink(
-        string symbolicLinkPath,
-        string targetPath,
-        int flags);
-
     [DllImport(
         "kernel32.dll",
         CharSet = CharSet.Unicode,
