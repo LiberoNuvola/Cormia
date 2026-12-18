@@ -40,8 +40,8 @@ jobs:
         shell: pwsh
         working-directory: tests/qualification/pa04-broker-package-verification
         run: dotnet build BrokerPackageTrust.csproj --configuration Release
-      - name: Verify trusted, untrusted, unsigned, tampered and downgraded artifacts
+      - name: Verify native package policy and process-image binding with OS-trusted runner fixture
         shell: pwsh
         timeout-minutes: 3
         working-directory: tests/qualification/pa04-broker-package-verification
-        run: .\Test-CormiaBrokerPackageTrust.ps1
+        run: .\Test-CormiaBrokerPackageTrust-Hosted.ps1
