@@ -12,6 +12,8 @@ Granite and Colibrì are current members/candidates of the provider ecosystem, n
 
 ## 2. Required architecture
 
+Detailed candidate design: [Cormia Host Model Provider Catalog & Router v0.1](CORMIA_HOST_MODEL_PROVIDER_CATALOG_AND_ROUTER_v0.1_CANDIDATE_2026-12-18.md). It fixes the proposed routing boundary at the task-executor level: one host-selected provider/model binding per task attempt, backed by a dedicated fixed Gateway/Planner/Executor composition. This preserves the current Gateway v0 identity pinning and avoids a synthetic multi-provider identity.
+
 The intended path is:
 
 `Project Task → host-owned model policy → provider/model selection → provider-neutral Model Gateway → selected adapter → structured untrusted response → Core validation → Broker / execution / independent verification`
