@@ -302,3 +302,12 @@ This closes only the **C# transport/process-image/file-object identity** fixture
 The integrated signed-C# gate remains blocked independently: run [#50140396591](https://github.com/LiberoNuvola/Cormia/actions/runs/50140396591) still fails closed at standard same-handle WinVerifyTrust with **0x800B0109 CERT_E_UNTRUSTEDROOT** before the C# pipe client starts. No Root trust bypass, custom trust action, LocalMachine import or policy weakening was used. The next valid integrated route remains a Windows qualification environment that permits explicit per-user trust-anchor ceremony and exact cleanup, or an already approved test signer chain rooted in that environment.
 
 Target Windows 11 build 22631 local class-44 compatibility remains pending. No production/provider promotion: ProductionEligible=false; Host Authority preflight BLOCKED; host.operator.identity / host.operator.consent unavailable; PA-04 v0.2 NOT ADOPTED; active v0.1 schema/resolver unchanged. No service, DACL, key, pin, enrollment, mandate or consent receipt was activated.
+
+
+## 24. Post-documentation integrated trust replay — same fail-closed root result (18 December 2026)
+
+The documentation update itself triggered a fresh run of the unchanged signed package workflow: [run #50219616995](https://github.com/LiberoNuvola/Cormia/actions/runs/50219616995). Checkout, pinned .NET SDK 10.0.405, verifier build and C# PE fixture build all passed. SignTool embedded signing passed. The OS summary remained UnknownError because the ephemeral signer chain terminates at an untrusted root; native same-handle WinVerifyTrust then returned exactly 0x800B0109 (CERT_E_UNTRUSTEDROOT). Cleanup read-back passed for CurrentUser TrustedPeople, TrustedPublisher and My. The C# child/pipe stage was not reached, as required by the fail-closed trust gate.
+
+This is a confirming replay of the already classified hosted-runner trust blocker, not a new code defect or a change to the transport-only result. The separate [run #50219460699](https://github.com/LiberoNuvola/Cormia/actions/runs/50219460699) remains SUCCESS for C# transport/process-image qualification on Server 2022 and 2025 only.
+
+No trust policy, Root-store behavior, production eligibility or authority state changed. ProductionEligible=false; Host Authority preflight BLOCKED; host.operator.identity and host.operator.consent unavailable; PA-04 v0.2 NOT ADOPTED; active v0.1 schema/resolver unchanged.
