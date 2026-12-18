@@ -51,11 +51,14 @@ function binding(bindingRef, modelDescriptor, {
           },
           async health() {
             calls.health += 1;
+            const status = Array.isArray(healthStatus)
+              ? healthStatus[Math.min(calls.health - 1, healthStatus.length - 1)]
+              : healthStatus;
             return {
               providerInstanceRef: modelDescriptor.providerInstanceRef,
               observedAt,
-              status: healthStatus,
-              ...(healthStatus === "ready" ? {} : { reasonCode: "provider_not_ready" })
+              status,
+              ...(status === "ready" ? {} : { reasonCode: "provider_not_ready" })
             };
           },
           async generate() {
@@ -290,6 +293,27 @@ test("rejects stale provider health observations", async () => {
   const outcome = await harness.router.executeTask(context().value);
   assert.equal(outcome.reasonCode, "NO_MODEL_PROVIDER_AVAILABLE");
   assert.equal(harness.calls.resolver, 0);
+});
+
+test("rechecks the selected provider after policy selection and blocks if it is no longer ready", async () => {
+  const colibri = binding(
+    "binding:colibri",
+    descriptor("cormia.colibri", "provider:colibri", "colibri-test"),
+    { healthStatus: ["ready", "unavailable"] }
+  );
+  const harness = makeHarness({ bindings: [colibri] });
+  const ctx = context();
+  const outcome = await harness.router.executeTask(ctx.value);
+  assert.deepEqual(outcome, {
+    state: "blocked",
+    reasonCode: "MODEL_PROVIDER_NOT_READY_AFTER_SELECTION",
+    evidenceRefs: []
+  });
+  assert.equal(colibri.calls.health, 2);
+  assert.equal(harness.calls.resolver, 1);
+  assert.equal(harness.calls.writer, 0);
+  assert.equal(colibri.calls.execute, 0);
+  assert.equal(ctx.checkpoints.length, 0);
 });
 
 test("blocks if the trusted selection resolver fails", async () => {
