@@ -446,3 +446,11 @@ Il solo ruling owner confermato è DEN-01b partial: denial solo con azione espli
 Proposta non-normativa creata: `docs/operations/PA04_DEN01B_ADR0009_ALIGNMENT_PROPOSAL_2026-12-18.md` (commit `e6affb328c65fd63a4cad4927806383b18781f9e`). Obiettivo circoscritto: allineare la semantica di `USER_DENIAL` alla parziale decisione DEN-01b, distinguendola da `NON_APPROVAL` e da `AUTHORIZATION_REJECTED`. Non modifica l'ADR e non decide journal/replay/sequence/terminalization, TTL, PREPARED recovery o key-history.
 
 Next dependency: owner review della proposta e delle OI-01…OI-07. Fino a decisione esplicita, ADR-0009/0010 restano Proposed; nessun semantic validator, writer persistente o receipt provider va costruito assumendo che la proposta sia adottata. Active v0.1 invariato; PA-04 v0.2 NOT ADOPTED; Host Authority preflight BLOCKED; ProductionEligible=false.
+
+## 18 dicembre 2026 — Gate A: classificazione DEN-01b approvata e incorporata in ADR-0009
+
+Il proprietario ha approvato il solo allineamento terminologico/classificatorio. ADR-0009 §4.2/§4.4 aggiornati da commit `5be419d14a4d7b7f0945f14740d8a5e771f070f1`; decision record `PA04_DEN01B_ADR0009_ALIGNMENT_PROPOSAL_2026-12-18.md`, commit `d1fb6d3ba0a59e497680c4fe1584ef8e56850aff`.
+
+Classificazione ora allineata: `USER_DENIAL` soltanto per azione esplicita/authenticated `deny` legata al pending intent/interaction/challenge esatto; `NON_APPROVAL` per timeout, close, cancel pre-decisione, lost session, identity/broker/key/time/challenge failure e altri esiti fail-closed; `AUTHORIZATION_REJECTED` per il risultato access-control del verifier. Le label non diventano enum o campi nei contratti attivi v0.1.
+
+Non è adozione dell'intero ADR o PA-04 v0.2. Restano aperti DEN-01a/c, journal/replay/sequence/terminalization/recovery/retention, KEY-01a–e, OI-01–OI-07, challenge/TTL/trusted-time, package/signer/update trust, setup writer/DACL, session policy e anti-rollback. Schema/resolver v0.1 e runtime invariati; Host Authority preflight BLOCKED; `ProductionEligible=false`.
