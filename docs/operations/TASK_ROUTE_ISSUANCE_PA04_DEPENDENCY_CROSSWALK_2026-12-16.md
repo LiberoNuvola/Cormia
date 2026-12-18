@@ -333,3 +333,16 @@ The target-PC probe README named a launcher with an extra hyphen that did not ma
 The corrected source automatically reran [workflow #50221172223](https://github.com/LiberoNuvola/Cormia/actions/runs/50221172223), SUCCESS on Server 2022 and Server 2025 for the native positive/negative class-44 checks and for package/upload. The refreshed artifacts are IDs 17193247062 (Server 2022) and 17193625237 (Server 2025); both ZIPs contain the correct README, launcher and PowerShell probe and share SHA-256 2d72995008dd93fcbd963f1607b8ed03daa534237f9cba44829a3a36029bbe94, expiring 25 December 2026.
 
 This is a documentation/package usability correction. The actual target Windows 11 build 22631 probe already passed in section 25. It does not change the separate signed-C# trust blocker or any adoption/authority state.
+
+
+## 27. Target Windows 11 CurrentUser Root import — bounded operation timed out; cleanup PASS (18 December 2026)
+
+The opt-in switch `-InstallEphemeralCurrentUserRootTrust` was added to `Test-CormiaBrokerPackageTrust.ps1` in [commit d08f333](https://github.com/LiberoNuvola/Cormia/commit/d08f333aece067e021826e3e008019d40c811d93). It defaults OFF, leaving hosted CI behavior unchanged. The native C# harness built on the local PC with .NET SDK 10.0.405, zero warnings/errors. A temporary PowerShell 7.7.1 package was hash-verified; neither PowerShell nor the SDK was installed globally.
+
+On Windows 11 Home build 22631, an ephemeral signer was created in CurrentUser\My and added/read back successfully in CurrentUser\TrustedPeople and CurrentUser\TrustedPublisher. The bounded `certutil -user -f -addstore Root` call did not exit within 15 seconds; the process was terminated. No SignTool, WinVerifyTrust or C# pipe-client assertion was reached. Classification: **ROOT_STORE_IMPORT_TIMEOUT**.
+
+The exact thumbprint `5F11DA8A90D0BD343F594D84BF78AC80A6AD13EA` was removed/read back absent from CurrentUser\Root, TrustedPeople and TrustedPublisher; removal from CurrentUser\My also passed. The test scratch directory was deleted. No LocalMachine store or persistent host configuration was changed.
+
+The default hosted workflow [run #50222443537](https://github.com/LiberoNuvola/Cormia/actions/runs/50222443537) confirms the opt-in flag remains disabled: trust verification still returns `0x800B0109 CERT_E_UNTRUSTEDROOT`, while cleanup read-back passes. The next route requires an interactive CurrentUser trust ceremony or a separately approved signer chain already anchored for that user. No bypass or machine-wide trust change is admissible.
+
+No adoption: `ProductionEligible=false`; Host Authority preflight BLOCKED; operator identity/consent unavailable; PA-04 v0.2 NOT ADOPTED; active v0.1 schema/resolver unchanged.
