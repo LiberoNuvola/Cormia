@@ -584,3 +584,35 @@ Observed cleanup output:
 The workflow remains **FAIL by design of the unchanged trust gate**: native WinVerifyTrust returns `0x800B0109 CERT_E_UNTRUSTEDROOT` before the C# Named Pipe process is launched. The additional cleanup assertion does not change or relax Authenticode verification. It closes the outstanding fixture-hygiene read-back for all three per-user stores.
 
 Status remains candidate-only; `ProductionEligible=false`; operator identity/consent unavailable; Host Authority preflight BLOCKED; PA-04 v0.2 NOT ADOPTED; active v0.1 schema/resolver unchanged.
+
+
+## 24. C# PE peer/image transport-only qualification — hosted Windows matrix PASS (18 December 2026)
+
+A separate transport-only workflow now qualifies the **native C# Named Pipe client** without modifying the integrated Authenticode test or provisioning a test certificate. The dedicated workflow is [PA-04 C# Peer Image Transport-Only Qualification](https://github.com/LiberoNuvola/Cormia/actions/workflows/pa04-csharp-peer-image.yml); its successful [run #50219460699](https://github.com/LiberoNuvola/Cormia/actions/runs/50219460699) completed on both hosted matrix images:
+
+- Windows Server 2022, build 20348;
+- Windows Server 2025, build 26100.
+
+The .NET SDK was pinned to 10.0.405. The unsigned C# pipe-client fixture and the standalone C# qualification harness both built with zero warnings and zero errors on both runners.
+
+### Observed assertions — both matrix jobs PASS
+
+1. The native C# executable connected to the Named Pipe and sent the expected request frame.
+2. The PID obtained from the server's actual pipe handle matched the launched C# process; the deliberately mismatched expected PID was not accepted.
+3. An OS process handle was retained for the pipe-derived PID, and the image path queried through that handle matched the C# client executable.
+4. ProcessImageFileMapping information class 44 accepted the open file object for the exact C# process image.
+5. A hard-link alias to that same file object was accepted.
+6. A byte-identical copy backed by a distinct file object was rejected.
+7. The ACK was delivered and the retained process handle observed the exact C# client's exit.
+
+The fixture uses the same explicit read/attributes/execute/synchronize access mask as the existing rooted verifier. Its hard-link and copy fixtures live beside the built executable so that the hard-link is created on the same volume. The NT class is still dynamically resolved and fail-closed.
+
+### Strict qualification boundary
+
+The job prints **NOT RUN: Authenticode, WinVerifyTrust, publisher pin, package identity and version policy** and **RESULT: CSHARP_PEER_IMAGE_TRANSPORT_ONLY_PASS**. The client PE is intentionally unsigned. This result proves only the C# transport/process/image-file-object path on hosted Server 2022/2025. It is **not** a signed-broker test, Authenticode trust result, package authorization, installed broker identity, Host Authority service/DACL qualification, operator enrollment or consent.
+
+The integrated signed-C# workflow remains a separate fail-closed gate: [run #50140396591](https://github.com/LiberoNuvola/Cormia/actions/runs/50140396591) stops before the C# process is launched because standard same-handle WinVerifyTrust returns **0x800B0109 CERT_E_UNTRUSTEDROOT**. The per-user Root trust-anchor import problem on the hosted non-interactive runner remains unresolved. No WinTrust flag/policy was weakened and no LocalMachine store was touched.
+
+Target Windows 11 build 22631 compatibility remains pending; hosted Server results do not replace the target-host GUI probe. Signer revocation/time/timestamp/rotation/recovery, signed release/update provenance, package identity and anti-downgrade policy, install root/DACL, actual Host Authority service, enrollment and consent remain open.
+
+**Status unchanged:** ProductionEligible=false; host.operator.identity and host.operator.consent unavailable; Host Authority preflight BLOCKED; PA-04 v0.2 NOT ADOPTED; active schema/resolver v0.1 unchanged. No broker, service, DACL, key, pin, enrollment, mandate or consent receipt was activated.
