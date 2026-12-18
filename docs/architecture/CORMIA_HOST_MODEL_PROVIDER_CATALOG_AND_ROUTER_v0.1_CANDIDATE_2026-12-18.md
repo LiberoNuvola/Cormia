@@ -129,7 +129,7 @@ The first version does not support provider switching mid-attempt, hidden retrie
 
 ## 7. Colibrì integration boundary
 
-The existing Colibrì client is reusable transport code, but it does not yet satisfy the Core contract. A separate adapter should implement:
+The existing Colibrì client is reusable transport code. PR #3 (OPEN/DRAFT) now adds a candidate Core adapter at `runtime/core/colibri-model-provider.mjs`, which implements the shared ModelProvider port and passed the mocked conformance suite. It is not live-qualified or wired into the Runtime. Its required behavior is:
 
 - `describe()`: report the configured Colibrì adapter instance, runtime and model identity/revision without claiming independent artifact attestation it does not possess;
 - `health()`: verify the exact configured loopback server and expected model availability;
