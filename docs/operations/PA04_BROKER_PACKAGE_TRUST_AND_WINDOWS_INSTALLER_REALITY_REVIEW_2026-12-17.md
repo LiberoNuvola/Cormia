@@ -642,3 +642,19 @@ This closes the previously pending target Windows 11 build 22631 OS-compatibilit
 The separate hosted C# transport-only matrix remains [run #50219460699](https://github.com/LiberoNuvola/Cormia/actions/runs/50219460699), PASS on Server 2022 and 2025. The integrated trust workflow remains independently blocked at `0x800B0109 CERT_E_UNTRUSTEDROOT`; do not combine the OS-compatibility PASS with an Authenticode PASS.
 
 **Status unchanged:** `ProductionEligible=false`; `host.operator.identity` and `host.operator.consent` unavailable; Host Authority preflight BLOCKED; PA-04 v0.2 NOT ADOPTED; active schema/resolver v0.1 unchanged. No service, DACL, certificate, key, pin, enrollment, mandate or consent receipt was activated.
+
+
+## 26. Local probe launcher documentation corrected and package republished (18 December 2026)
+
+Inspection of the source-only host probe ZIP exposed a documentation-only filename mismatch: README instructed the user to double-click `Run-PA04-ProcessImageMappingHostProbe.cmd`, while the actual packaged launcher is `Run-PA04ProcessImageMappingHostProbe.cmd`. The repository README was corrected in [commit 0a570d8](https://github.com/LiberoNuvola/Cormia/commit/0a570d8a503435e635df3fc2f706cfdefe0e45d6); launcher and probe source were unchanged.
+
+The correction triggered [host-probe workflow run #50221172223](https://github.com/LiberoNuvola/Cormia/actions/runs/50221172223), which completed SUCCESS on Windows Server 2022 and 2025: native class-44 positive/negative check, package creation and artifact upload all passed on both jobs.
+
+The newly published artifacts were verified:
+- Windows Server 2025 artifact ID `17193625237`;
+- Windows Server 2022 artifact ID `17193247062`;
+- both contain exactly `README.md`, `Run-PA04ProcessImageMappingHostProbe.cmd` and `Test-PA04ProcessImageMappingHost.ps1`;
+- both share SHA-256 `2d72995008dd93fcbd963f1607b8ed03daa534237f9cba44829a3a36029bbe94`;
+- seven-day retention, expiration 25 December 2026.
+
+This correction fixes the double-click instruction for future manual runs. The target Windows 11 build 22631 compatibility result is already PASS in section 25; no local re-run was necessary. No runtime, trust policy, service, DACL or persistent host state changed. ProductionEligible=false; Host Authority preflight BLOCKED; PA-04 v0.2 NOT ADOPTED; active schema/resolver v0.1 unchanged.
