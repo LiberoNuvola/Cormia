@@ -110,8 +110,11 @@ function normalizeOutcome(value, selectionEvidenceRef) {
     : ["state", "reasonCode", "evidenceRefs"];
   const record = readRecord(value, "taskExecutorOutcome", expected, expected);
   if (state !== "completed") requireText(record.reasonCode, "taskExecutorOutcome.reasonCode", 128);
-  if (state === "completed" && record.evidenceRefs.length < 1) {
+  if ((state === "completed" || state === "failed") && record.evidenceRefs.length < 1) {
     throw new ModelTaskExecutionRouterError("MODEL_TASK_EXECUTOR_EVIDENCE_REQUIRED");
+  }
+  if (record.evidenceRefs.includes(selectionEvidenceRef)) {
+    throw new ModelTaskExecutionRouterError("MODEL_SELECTION_EVIDENCE_DUPLICATED");
   }
   return Object.freeze({
     ...record,
@@ -278,8 +281,6 @@ export function createHostModelTaskExecutionRouter({
 
     async executeTask(context) {
       if (!isPlainRecord(context) ||
-          !isPlainRecord(context.task) ||
-          !isPlainRecord(context.checkpoint) ||
           !isPlainRecord(context.task) ||
           typeof context.checkpoint !== "function" ||
           !requireTaskContext(context)) {
