@@ -214,7 +214,7 @@ test("enforces the Core request deadline through the Colibrì abort signal", asy
   }), { requestTimeoutMs: 30_000 });
 
   await assert.rejects(
-    () => provider.generate(request({ deadlineAt: new Date(Date.now() + 10).toISOString() })),
+    () => provider.generate(request({ deadlineAt: new Date(NOW.getTime() + 10).toISOString() })),
     error => error.code === "provider_timeout"
   );
 });
