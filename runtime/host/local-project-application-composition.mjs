@@ -96,8 +96,7 @@ export function createLocalProjectApplicationComposition(options = {}) {
     "applicationComposition",
     APPLICATION_OPTIONS,
     [
-      "projectRuntimes", "projectStores", "taskRoutingProvider", "supervisorLockPath",
-      "inferenceBinding", "taskContextProvider", "resultVerifier"
+      "projectRuntimes", "projectStores", "taskRoutingProvider", "supervisorLockPath"
     ]
   );
   const {
