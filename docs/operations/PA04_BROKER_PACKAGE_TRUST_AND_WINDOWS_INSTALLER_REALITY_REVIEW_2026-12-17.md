@@ -784,3 +784,28 @@ Invarianti non cambiate: ProductionEligible=false; Host Authority preflight BLOC
 ## 18 dicembre 2026 — CI hosted: stato di attestazione
 
 Verifica GitHub Actions sul commit documentale finale 303b05f3beaa825c0564d28a450f0faae9d63554: nessuna run associata all'evento push o pull_request; combined commit status senza check. Pertanto la qualifica nativa locale Windows è PASS, ma la CI hosted non ha una nuova attestazione per questo commit. Non dichiarare CI hosted verde; il workflow non è stato modificato né aggirato.
+
+## 18 dicembre 2026 — PA-04: hosted native verifier + process-image binding PASS (run #78)
+
+GitHub Actions [run #50233104365](https://github.com/LiberoNuvola/Cormia/actions/runs/50233104365) completed SUCCESS on commit `b9e1a9d99a4ae4c8d1c67211a169f16f1a192788` (branch `work/reconcile-exp-generalization-20261212`). The pinned .NET SDK 10.0.405 and native C# verifier build passed with zero warnings/errors.
+
+The hosted workflow no longer attempts to import a self-signed leaf into CurrentUser Root. Its dedicated `Test-CormiaBrokerPackageTrust-Hosted.ps1` verifies that the runner's existing `pwsh.exe` has standard `Get-AuthenticodeSignature` Status `Valid`, derives the runner-signing certificate fingerprint plus PE ProductName/FileVersion, and uses that already OS-trusted executable strictly as the live process fixture. The workflow logs `CERTIFICATE_STORE_MUTATION=NONE`; it does not add/remove test certificates or alter WinTrust policy.
+
+The C# native verifier completed all file and process-image assertions:
+- approved OS-signed image, exact signer pin and ProductName/FileVersion from the same open PE stream PASS;
+- signer-pin mismatch, unsigned artifact, modified-after-signing artifact, version below floor and wrong product identity rejected PASS;
+- root-relative NtCreateFile, FILE_ID_INFO and WinVerifyTrust on the same handle PASS;
+- real directory junction verified as ReparsePoint and fail-closed rejection by both verifier paths PASS;
+- live Named Pipe peer PID, retained process handle, process image path and same open file handle to WinVerifyTrust PASS;
+- ProcessImageFileMapping SectionObjectPointer comparison: same-file hard link accepted and byte-identical different file object rejected PASS;
+- deliberately mismatched PID and image path rejected; client ACK and process exit observed PASS.
+
+Observed runner fixture: PowerShell 7.6.11.500, ProductName `PowerShell`, signer thumbprint `AB172913A2960A224809EE8A0C371CD47A079B72`, signer DER SHA-256 `D33927E4DDA9B91DEF9F8ED282549A49217ED8CACF54577A690963CBC5EFF3ED`; Authenticode `Valid`. `PA04_HOSTED_NATIVE_VERIFIER_EXIT=0`; `HOSTED_QUALIFICATION_BOUNDARY=OS_TRUSTED_RUNNER_PROCESS_FIXTURE;NOT_SIGNED_CSHARP_CLIENT;NOT_CORMIA_BROKER`; temporary scratch cleanup PASS.
+
+### Strict evidence boundary
+
+This is hosted CI evidence for the C# native verifier and live process/image/Named Pipe path using a Microsoft/OS-trusted PowerShell runner executable as the peer. It does **not** prove a signed C# process client on the hosted runner, a Cormia broker/publisher, Cormia package authorization, installed broker identity, Host Authority service/DACL, operator enrollment or consent. The local Windows 11 integrated run remains the separate evidence that the C# pipe-client PE itself can be signed with a disposable, interactively trusted CurrentUser root and pass the same integrated native checks; its signer and stores were fully cleaned afterward.
+
+The earlier hosted attempt [run #50231869928](https://github.com/LiberoNuvola/Cormia/actions/runs/50231869928) built successfully but the default self-signed test leaf was not rooted in CurrentUser Root; standard WinVerifyTrust correctly failed with `0x800B0109 CERT_E_UNTRUSTEDROOT`. That path remains fail-closed. The new hosted path avoids the unavailable root import by using an already trusted runner image; it does not accept TrustedPeople as Root or change trust policy.
+
+Status unchanged: `ProductionEligible=false`; Host Authority preflight BLOCKED; `host.operator.identity` and `host.operator.consent` unavailable; PA-04 v0.2 NOT ADOPTED; active schema/resolver v0.1 unchanged. No Cormia broker, service, DACL, key, pin, enrollment, mandate or consent receipt activated.
