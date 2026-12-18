@@ -1,3 +1,7 @@
+param(
+    [switch]$InstallEphemeralCurrentUserRootTrust
+)
+
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version Latest
 
@@ -168,7 +172,9 @@ foreach ($sdkDirectory in $sdkVersionDirectories) {
 }
 if (-not $signToolPath) { throw "Windows SDK SignTool x64 was not found in a versioned Windows Kits directory." }
 
-$root = Join-Path $env:RUNNER_TEMP "cormia-pa04-broker-package-trust"
+$scratchBase = if (-not [string]::IsNullOrWhiteSpace($env:RUNNER_TEMP)) { $env:RUNNER_TEMP } else { $env:TEMP }
+if ([string]::IsNullOrWhiteSpace($scratchBase)) { throw "Neither RUNNER_TEMP nor TEMP is available." }
+$root = Join-Path $scratchBase "cormia-pa04-broker-package-trust"
 $unsignedDirectory = Join-Path $root "unsigned"
 $unsignedExe = Join-Path $root "unsigned.exe"
 $tamperedExe = Join-Path $root "tampered.exe"
@@ -195,6 +201,15 @@ try {
 
     Import-TemporaryTrustCertificate -CertificatePath $certificatePath -StoreName "TrustedPeople"
     Import-TemporaryTrustCertificate -CertificatePath $certificatePath -StoreName "TrustedPublisher"
+
+    if ($InstallEphemeralCurrentUserRootTrust) {
+        Write-Output "AUTHENTICODE_ROOT_TRUST_OPT_IN: explicitly adding this run's self-signed test signer to CurrentUser\Root only."
+        Import-TemporaryTrustCertificate -CertificatePath $certificatePath -StoreName "Root"
+        Write-Output "AUTHENTICODE_ROOT_TRUST_OPT_IN: CurrentUser\Root exact-thumbprint read-back PASS."
+    }
+    else {
+        Write-Output "AUTHENTICODE_ROOT_TRUST_OPT_IN: disabled; no Root-store write requested."
+    }
 
     $fingerprint = [Convert]::ToHexString([System.Security.Cryptography.SHA256]::HashData($testCertificate.RawData))
     Write-Output ("Ephemeral signer certificate provisioned. Thumbprint: " + $testCertificateThumbprint)
@@ -239,13 +254,20 @@ try {
     Invoke-BoundedProcess -FilePath $verifierExe -Arguments @($approvedExe, $unsignedExe, $tamperedExe, $fingerprint, $expectedProduct, $fileVersion.ToString()) -Description "PA-04 native WinVerifyTrust and pipe-process image binding conformance" -TimeoutSeconds 90
 }
 finally {
+    $cleanupFailures = [System.Collections.Generic.List[string]]::new()
     if (-not [string]::IsNullOrWhiteSpace($testCertificateThumbprint)) {
-        foreach ($storeName in @("TrustedPeople", "TrustedPublisher")) {
+        $storesToRemove = @("TrustedPeople", "TrustedPublisher")
+        if ($InstallEphemeralCurrentUserRootTrust) {
+            $storesToRemove = @("Root") + $storesToRemove
+        }
+        foreach ($storeName in $storesToRemove) {
             try {
                 Invoke-CurrentUserCryptoApiStoreOperation -CertificatePath $certificatePath -StoreName $storeName -Operation "Remove" -TimeoutSeconds 15
             }
             catch {
-                Write-Warning ("Temporary certificate cleanup failed for CurrentUser\" + $storeName + ": " + $_.Exception.Message)
+                $message = "Temporary certificate cleanup failed for CurrentUser\" + $storeName + ": " + $_.Exception.Message
+                $cleanupFailures.Add($message)
+                Write-Warning $message
             }
         }
         $myStorePath = "Cert:\CurrentUser\My\$testCertificateThumbprint"
@@ -254,15 +276,31 @@ finally {
                 Remove-Item -LiteralPath $myStorePath -Force -ErrorAction Stop
             }
             if (Test-Path -LiteralPath $myStorePath) {
-                Write-Warning ("Temporary certificate remains in CurrentUser\My: " + $testCertificateThumbprint)
+                throw ("The temporary certificate remains in CurrentUser\My: " + $testCertificateThumbprint)
             }
-            else {
-                Write-Output ("CERTIFICATE_STORE_REMOVE=PASS;STORE=My;THUMBPRINT=" + $testCertificateThumbprint)
-            }
+            Write-Output ("CERTIFICATE_STORE_REMOVE=PASS;STORE=My;THUMBPRINT=" + $testCertificateThumbprint)
         }
         catch {
-            Write-Warning ("Temporary certificate cleanup failed for CurrentUser\My: " + $_.Exception.Message)
+            $message = "Temporary certificate cleanup failed for CurrentUser\My: " + $_.Exception.Message
+            $cleanupFailures.Add($message)
+            Write-Warning $message
         }
     }
-    Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
+
+    try {
+        Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction Stop
+        if (Test-Path -LiteralPath $root) {
+            throw "Temporary qualification directory remains after cleanup."
+        }
+        Write-Output "QUALIFICATION_TEMP_DIRECTORY_REMOVE=PASS"
+    }
+    catch {
+        $message = "Temporary qualification directory cleanup failed: " + $_.Exception.Message
+        $cleanupFailures.Add($message)
+        Write-Warning $message
+    }
+
+    if ($cleanupFailures.Count -gt 0) {
+        throw ("CLEANUP_FAILED: " + ($cleanupFailures -join " | "))
+    }
 }
