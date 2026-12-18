@@ -422,3 +422,15 @@ Confine essenziale: il risultato è una qualifica nativa locale su fixture e non
 ## 18 dicembre 2026 — CI hosted: stato di attestazione
 
 Verifica GitHub Actions sul commit documentale finale 303b05f3beaa825c0564d28a450f0faae9d63554: nessuna run associata all'evento push o pull_request; combined commit status senza check. Pertanto la qualifica nativa locale Windows è PASS, ma la CI hosted non ha una nuova attestazione per questo commit. Non dichiarare CI hosted verde; il workflow non è stato modificato né aggirato.
+
+## 18 dicembre 2026 — PA-04: run hosted #78 SUCCESS con fixture PowerShell OS-trusted
+
+GitHub Actions [#50233104365](https://github.com/LiberoNuvola/Cormia/actions/runs/50233104365), commit `b9e1a9d99a4ae4c8d1c67211a169f16f1a192788`, completed SUCCESS. SDK .NET 10.0.405 e build del verifier nativo C# PASS, zero warning/errori.
+
+La modalità hosted dedicata usa `pwsh.exe` del runner come processo fixture solo dopo `Get-AuthenticodeSignature Status=Valid`; fingerprint signer e ProductName/FileVersion sono derivati da quel PE. Nessuna mutazione certificate store (`CERTIFICATE_STORE_MUTATION=NONE`), nessun root bypass e nessuna modifica WinTrust. Il verifier C# nativo ha superato: firma e pin; product/version; negative unsigned/tampered/wrong signer/wrong product/version floor; root-relative NtCreateFile + FILE_ID_INFO + WinVerifyTrust stesso handle; junction reparse rejection; PID da pipe, retained process handle, image path, hardlink stesso SectionObjectPointer, byte-copy distinta rifiutata, mismatch PID/path, ACK e process exit. `PA04_HOSTED_NATIVE_VERIFIER_EXIT=0`; temp cleanup PASS.
+
+Boundary: è una prova hosted del verifier C# e del process-image/Named Pipe path usando il PowerShell OS-trusted del runner. Non è un client C# firmato dal runner, non è un Cormia broker, non seleziona un publisher Cormia e non qualifica Host Authority service/DACL, enrollment o consent. La qualifica integrata locale Windows 11 del client C# firmato è un'evidenza distinta e resta PASS.
+
+La precedente run hosted [#50231869928](https://github.com/LiberoNuvola/Cormia/actions/runs/50231869928) ha compilato correttamente ma il signer self-signed senza Root trust è stato rifiutato dal normale WinVerifyTrust con `0x800B0109 CERT_E_UNTRUSTEDROOT`. Il workflow ora evita l'import Root non disponibile sul runner usando l'immagine OS-trusted; non accetta TrustedPeople come sostituto della Root.
+
+Invarianti: `ProductionEligible=false`; Host Authority preflight BLOCKED; identity/consent unavailable; PA-04 v0.2 NOT ADOPTED; schema/resolver v0.1 invariati; nessun servizio, DACL, key, pin, enrollment, mandate o consent receipt attivato.
