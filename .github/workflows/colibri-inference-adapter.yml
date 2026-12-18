@@ -15,6 +15,8 @@ on:
       - "runtime/host/model-task-composition.mjs"
       - "runtime/host/llama-cpp-model-task-composition.mjs"
       - "runtime/host/local-project-application-composition.mjs"
+      - "runtime/host/model-task-execution-router.mjs"
+      - "runtime/host/model-task-execution-router.test.mjs"
       - "runtime/host/colibri-model-provider-application-integration.test.mjs"
       - ".github/workflows/colibri-inference-adapter.yml"
   pull_request:
@@ -56,6 +58,7 @@ jobs:
           node --check runtime/host/model-task-composition.mjs
           node --check runtime/host/llama-cpp-model-task-composition.mjs
           node --check runtime/host/local-project-application-composition.mjs
+          node --check runtime/host/model-task-execution-router.mjs
 
       - name: Run transport, provider, gateway and Runtime contract tests
         run: |
@@ -69,4 +72,5 @@ jobs:
             runtime/host/model-provider-gateway.test.mjs \
             runtime/host/llama-cpp-model-task-composition.test.mjs \
             runtime/host/local-project-application-composition.test.mjs \
+            runtime/host/model-task-execution-router.test.mjs \
             runtime/host/colibri-model-provider-application-integration.test.mjs
