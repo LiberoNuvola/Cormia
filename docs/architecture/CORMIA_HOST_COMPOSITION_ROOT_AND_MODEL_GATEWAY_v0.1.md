@@ -121,3 +121,11 @@ The Model Task Composition Factory and Local Project Application Composition Roo
 This allows a host to construct the existing `createImmortalResourceProvider()` bridge, using the fixed adapter mapping `agent-inference → model-inference`, and inject its generic Core-facing port. The Host Model Provider Gateway still depends only on the generic `withLease()` contract; it does not import IMMORTAL ResourceManager types.
 
 The Application Composition Root integration test now composes the actual bridge implementation with a synthetic ResourceManager. CI validates bridge semantics and composition wiring but does not touch the user's live ResourceManager or prove OS-level quotas/preemption.
+
+## 12. Multi-provider routing follow-on — candidate design (2026-12-18)
+
+The fixed-binding Gateway v0 remains the correct provider boundary for an individual task composition. It must not be changed into a synthetic provider that switches identities underneath a Planner.
+
+The next multi-provider increment is defined separately in [Cormia Host Model Provider Catalog & Router v0.1](CORMIA_HOST_MODEL_PROVIDER_CATALOG_AND_ROUTER_v0.1_CANDIDATE_2026-12-18.md) and [Multi-Provider Routing Requirements](CORMIA_MULTI_PROVIDER_ROUTING_REQUIREMENTS_2026-12-18.md). The proposed Router selects a host-approved, preconstructed fixed Gateway/Planner/Executor binding at the task-attempt boundary and keeps it pinned until that attempt terminates. Selection/evidence is host-owned; no task/model output chooses a provider. No silent fallback or remote data-egress expansion is allowed.
+
+This is architecture only: the Router, catalog, durable selection evidence and multi-provider host composition are not implemented. Colibrì's current compatibility client remains a separate transport slice until a contract-compliant `ModelProvider` adapter and live host qualification are completed.
