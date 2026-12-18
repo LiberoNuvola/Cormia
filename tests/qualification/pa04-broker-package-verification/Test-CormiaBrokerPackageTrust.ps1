@@ -98,7 +98,7 @@ $certificate = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=Corm
 function Invoke-CurrentUserCryptoApiStoreOperation {
     param(
         [Parameter(Mandatory)][string]$CertificatePath,
-        [Parameter(Mandatory)][ValidateSet("Root", "TrustedPublisher", "TrustedPeople")][string]$StoreName,
+        [Parameter(Mandatory)][ValidateSet("Root", "CA", "TrustedPublisher", "TrustedPeople")][string]$StoreName,
         [Parameter(Mandatory)][ValidateSet("Add", "Remove")][string]$Operation,
         [ValidateRange(5, 60)][int]$TimeoutSeconds = 15
     )
@@ -291,7 +291,7 @@ try {
 finally {
     $cleanupFailures = [System.Collections.Generic.List[string]]::new()
     if (-not [string]::IsNullOrWhiteSpace($testCertificateThumbprint)) {
-        $storesToRemove = @("TrustedPeople", "TrustedPublisher")
+        $storesToRemove = @("CA", "TrustedPeople", "TrustedPublisher")
         if ($InstallEphemeralCurrentUserRootTrust -or $UsePreinstalledCurrentUserRootTrust) {
             $storesToRemove = @("Root") + $storesToRemove
         }
