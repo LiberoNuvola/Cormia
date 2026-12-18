@@ -240,7 +240,8 @@ export function createColibriModelProvider({
         throw new ColibriModelProviderError("invalid_provider_response", { requestRef: request.requestRef });
       }
 
-      if (request.outputContract.format === "json" && toolCalls.length === 0) {
+      if (request.outputContract.format === "json" &&
+          toolCalls.length === 0 && completion.finishReason !== "length") {
         try {
           JSON.parse(content);
         } catch {
