@@ -324,3 +324,12 @@ The test ran using the source probe's `-NonInteractive` mode, which invokes the 
 This closes the Windows 11 22631 **OS compatibility dependency only**. Together with [run #50219460699](https://github.com/LiberoNuvola/Cormia/actions/runs/50219460699), C# process/pipe transport and class-44 mapping are now observed on hosted Server 2022/2025 and the actual target Windows 11 host. This does not imply Authenticode or package-trust success: [run #50219616995](https://github.com/LiberoNuvola/Cormia/actions/runs/50219616995) still fails closed at `0x800B0109 CERT_E_UNTRUSTEDROOT` before the signed C# process starts.
 
 No production/provider promotion: `ProductionEligible=false`; Host Authority preflight BLOCKED; `host.operator.identity` / `host.operator.consent` unavailable; PA-04 v0.2 NOT ADOPTED; active v0.1 schema/resolver unchanged. No service, DACL, certificate, key, pin, enrollment, mandate or consent receipt was activated.
+
+
+## 26. Host probe launcher name fixed; refreshed artifact published (18 December 2026)
+
+The target-PC probe README named a launcher with an extra hyphen that did not match the actual packaged file. The README was corrected in [commit 0a570d8](https://github.com/LiberoNuvola/Cormia/commit/0a570d8a503435e635df3fc2f706cfdefe0e45d6). No executable script or probe semantics changed.
+
+The corrected source automatically reran [workflow #50221172223](https://github.com/LiberoNuvola/Cormia/actions/runs/50221172223), SUCCESS on Server 2022 and Server 2025 for the native positive/negative class-44 checks and for package/upload. The refreshed artifacts are IDs 17193247062 (Server 2022) and 17193625237 (Server 2025); both ZIPs contain the correct README, launcher and PowerShell probe and share SHA-256 2d72995008dd93fcbd963f1607b8ed03daa534237f9cba44829a3a36029bbe94, expiring 25 December 2026.
+
+This is a documentation/package usability correction. The actual target Windows 11 build 22631 probe already passed in section 25. It does not change the separate signed-C# trust blocker or any adoption/authority state.
