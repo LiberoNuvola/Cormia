@@ -669,3 +669,14 @@ Run targeted tests:
 ```sh
 node --test runtime/host/model-provider-gateway.test.mjs runtime/core/model-provider-contract.test.mjs runtime/core/local-resource-provider.test.mjs
 ```
+
+
+## Colibrì local ModelProvider adapter
+
+`colibri-model-provider.mjs` implements the existing Core `ModelProvider v0.1` port by wrapping the loopback transport client in `runtime/reference-worker/colibri-inference-adapter.mjs`. It keeps the model and generation profile fixed by host configuration, checks `/v1/models` before planning, maps instruction/text inputs to non-streaming chat messages, rejects artifact references and verifies any model ID reported by the server.
+
+JSON output is checked for syntactic validity here; the existing Model Task Planner remains responsible for parsing and semantically validating the actual proposal. Model tool calls are returned only as inert data with a warning and are never dispatched. No cancellation method is exposed because the transport does not provide a portable provider-request cancellation handle.
+
+The adapter is composed through `runtime/host/model-task-composition.mjs`, which shares the existing Resource Provider lease, fixed-binding Gateway, Planner and verifier-gated taskExecutor. Host composition selects one provider before construction. The adapter does not start Colibrì, download model weights, switch backends or fall back to a remote service.
+
+Verification uses mocked HTTP responses. The synthetic application integration test exercises Task Store → Supervisor → Gateway/Planner → verifier wiring; it is not live inference, binary/model attestation or Windows isolation evidence.
