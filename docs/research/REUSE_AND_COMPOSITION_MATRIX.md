@@ -71,3 +71,13 @@ Before source is copied, vendored, forked or linked as a dependency, record:
 6. update policy, fork divergence and rollback route.
 
 The default is **interop or a narrow adapter**, not vendoring. Source code reuse requires a separate recorded decision. `LICENSING-DECISION.md` remains a publication blocker until AEP's own license and third-party notice policy are selected.
+
+
+## E. Local model provider portability
+
+| Source | Reusable piece | Cormia composition | Boundary |
+|---|---|---|---|
+| Colibrì v2.1.0 | Local OpenAI-compatible `/models` and `/chat/completions` API | Narrow loopback transport adapter mapped to the existing Core `ModelProvider v0.1` port | No engine or weight vendoring; no tool execution; advertised model identity is not weight attestation; no peer mesh or remote fallback. |
+| llama.cpp | Existing local inference endpoint and ModelProvider adapter | Compatibility wrapper into the shared host Model Task Composition Factory | Preserved as a first-class backend; no special Planner/Supervisor path and no assumption that one model is permanently selected. |
+
+Provider choice is performed once by trusted host configuration before an application composition is created. Model requests cannot change provider identity, resource offer or generation profile.
