@@ -1,6 +1,6 @@
 param(
     [string]$OutputDirectory = (Join-Path $env:TEMP "Cormia-PA04-InteractiveRootTrust"),
-    [ValidateRange(30, 600)][int]$TimeoutSeconds = 300
+    [ValidateRange(30, 3600)][int]$TimeoutSeconds = 3600
 )
 
 $ErrorActionPreference = "Stop"
@@ -28,7 +28,7 @@ try {
         -HashAlgorithm SHA256 `
         -KeyExportPolicy Exportable `
         -NotBefore (Get-Date).AddMinutes(-5) `
-        -NotAfter (Get-Date).AddHours(2)
+        -NotAfter (Get-Date).AddHours(4)
 
     $thumbprint = $certificate.Thumbprint
     [System.IO.File]::WriteAllBytes($certificatePath, $certificate.RawData)
