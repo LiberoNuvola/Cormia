@@ -80,3 +80,16 @@ The host application can now receive a preconstructed `modelTaskExecutionRouter`
 The Router checks exact provider descriptor and fresh health, revalidates the selected provider immediately before inference, requires a durable write/read-back selection receipt and records that receipt in the Supervisor Task Store before the selected executor runs. It cannot change provider identity mid-attempt and does not silently fall back.
 
 PR #5 CI push [run #50240866937](https://github.com/LiberoNuvola/Cormia/actions/runs/50240866937) and PR [run #50240875357](https://github.com/LiberoNuvola/Cormia/actions/runs/50240875357) passed **108/108 tests**. The Router policy and selection evidence writer remain host-injected synthetic ports; this is not live Colibrì inference or production routing.
+
+
+## Live Colibrì smoke preflight — 2026-12-18 (blocked before execution)
+
+A second read-only workstation check confirmed the following:
+- The Colibrì runtime reports version 2.1.0 and the Qwen3 1.7B Q4_K_M model directory is present, including the GGUF file.
+- A listener query for TCP ports 8000, 8080, 8081 and 18080 returned no rows at the time of the check. No service was started and no port was reserved.
+- The Colibrì process was still absent from the process inventory. No request to `/v1/models`, no model-family/engine diagnostic and no inference request completed.
+- The next Desktop Commander operation was rejected because the account had reached its monthly Desktop Commander usage limit. This is an execution/tooling blocker; it is not a Colibrì runtime error.
+
+**Classification:** `LOCAL_ARTIFACTS_PRESENT / PREFLIGHT_PARTIAL / LIVE_INFERENCE_NOT_OBSERVED`.
+
+No model ID has been inferred from the Qwen3 directory name. No runtime files, model files, environment variables, API credentials, service configuration or ports were changed. Granite was not started, stopped or reconfigured. Resume only when authorized Desktop Commander calls are available: run the documented `coli doctor` diagnostic against the exact model directory, inspect the Qwen3 family/engine mapping, start the API on a verified free loopback port, obtain the real `GET /v1/models` ID, then exercise the Cormia adapter with that exact host-pinned ID. Keep the test explicitly local-only with no fallback.
