@@ -658,3 +658,35 @@ The newly published artifacts were verified:
 - seven-day retention, expiration 25 December 2026.
 
 This correction fixes the double-click instruction for future manual runs. The target Windows 11 build 22631 compatibility result is already PASS in section 25; no local re-run was necessary. No runtime, trust policy, service, DACL or persistent host state changed. ProductionEligible=false; Host Authority preflight BLOCKED; PA-04 v0.2 NOT ADOPTED; active schema/resolver v0.1 unchanged.
+
+
+## 27. Local CurrentUser Root trust-anchor attempt — bounded timeout and exact cleanup PASS (18 December 2026)
+
+A local opt-in route was added to the existing qualification script in [commit d08f333](https://github.com/LiberoNuvola/Cormia/commit/d08f333aece067e021826e3e008019d40c811d93): `-InstallEphemeralCurrentUserRootTrust`. The switch is **off by default** and is not passed by the hosted workflow. When explicitly selected, it attempts to add only that run's self-signed Code Signing fixture to `CurrentUser\Root` using a 15-second bounded operation; the cleanup list then includes Root and requires an absence read-back. The existing hosted workflow contract remains unchanged.
+
+### Target-host attempt
+
+The test was run on **DESKTOP-SK3NLLD**, Windows 11 Home build 22631, using temporary PowerShell 7.7.1 and .NET SDK 10.0.405. Both toolchain packages were placed in a temporary directory; PowerShell archive SHA-256 matched the GitHub release digest, and the .NET installer reported SDK 10.0.405. The native verification harness built with **0 warnings and 0 errors**.
+
+A single ephemeral certificate was created in CurrentUser\My; exact-thumbprint add/read-back succeeded in CurrentUser\TrustedPeople and CurrentUser\TrustedPublisher. The subsequent `certutil -user -f -addstore Root` operation did not exit within 15 seconds. Its child process was terminated by the bounded runner. The qualification therefore stopped before fixture signing, WinVerifyTrust and the C# Named Pipe client. This local result is classified as **ROOT_STORE_IMPORT_TIMEOUT**, not as a WinVerifyTrust result.
+
+Certificate thumbprint: `5F11DA8A90D0BD343F594D84BF78AC80A6AD13EA`.
+
+### Cleanup evidence
+
+The mandatory cleanup completed:
+- CurrentUser\Root: delete by exact thumbprint; read-back **ABSENT / CRYPT_E_NOT_FOUND**; cleanup PASS.
+- CurrentUser\TrustedPeople: delete by exact thumbprint; read-back **ABSENT / CRYPT_E_NOT_FOUND**; cleanup PASS.
+- CurrentUser\TrustedPublisher: delete by exact thumbprint; read-back **ABSENT / CRYPT_E_NOT_FOUND**; cleanup PASS.
+- CurrentUser\My: removal PASS.
+- Qualification scratch directory: removal PASS.
+
+No LocalMachine store was accessed. The attempted root certificate is not left trusted by this test.
+
+### Hosted replay and strict boundary
+
+The push-triggered default workflow [run #50222443537](https://github.com/LiberoNuvola/Cormia/actions/runs/50222443537) confirms that the new switch is not active in CI: it emits `AUTHENTICODE_ROOT_TRUST_OPT_IN: disabled`, then fails closed at standard same-handle WinVerifyTrust with `0x800B0109 CERT_E_UNTRUSTEDROOT`. Cleanup read-back passes for TrustedPeople, TrustedPublisher and My. The native harness build and pinned SDK check pass.
+
+The next valid route is an explicitly interactive, per-user CurrentUser\Root trust ceremony with visible user confirmation and exact post-test deletion/read-back, or a separately approved test signer chain already anchored in that user store. The headless `certutil -addstore` operation is not sufficient on this host. Do not retry with LocalMachine, direct registry edits, relaxed WinTrust flags, custom trust actions or peer-store substitution.
+
+**Status unchanged:** `ProductionEligible=false`; operator identity and consent unavailable; Host Authority preflight BLOCKED; PA-04 v0.2 NOT ADOPTED; active schema/resolver v0.1 unchanged. No broker, service, DACL, key, pin, enrollment, mandate or consent receipt was activated.
