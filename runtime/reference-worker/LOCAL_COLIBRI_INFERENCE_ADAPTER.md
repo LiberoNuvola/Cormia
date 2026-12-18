@@ -59,3 +59,16 @@ The dedicated tests cover the transport client, the Core ModelProvider contract 
 This is **synthetic end-to-end integration**, not a live Colibrì server/model run. It does not prove Windows isolation, production mandate/consent/revocation providers, Resource Manager OS enforcement, model quality, local throughput, loaded-weight identity or production readiness.
 
 Before live use, pin the Colibrì release archive and the model/tokenizer artifacts by revision and checksum; review applicable security advisories; keep the service bound to loopback; and qualify the exact local hardware and loader configuration. The model directory is a native-code loader trust boundary, not inert data.
+
+
+## Local workstation inventory — read-only check, 2026-12-18
+
+The connected Windows workstation was inspected without starting or changing the Colibrì service:
+- A Colibrì runtime directory labelled `colibri-runtime-v2.1.0-verified` is present, including `colibri.exe`, `coli.cmd`, `openai_server.py` and the model-family executables.
+- A Colibrì v2.1.0 source tree is present separately.
+- The local model directory contains `Qwen3-1.7B-Q4_K_M.gguf` and companion `.colibri` metadata for the Qwen3 1.7B model.
+- No Colibrì/`coli` process was visible in the process inventory at inspection time; therefore no live `/v1/models` response or inference was obtained.
+
+The CI fixtures use `glm-5.2-colibri` as a synthetic model ID. That is **not** evidence that GLM-5.2 is installed on this workstation. The adapter does not hardcode that ID: the host must set `modelId` to the exact identifier returned by the running local service's `GET /v1/models`. Do not infer the server model ID from the directory or filename. The Colibrì API documentation describes a text-only OpenAI-compatible `/v1/models` and `/v1/chat/completions` surface; live endpoint compatibility remains pending.
+
+The upstream API documentation describes one generation at a time per server process, with concurrent requests queued. A live Resource Offer should therefore advertise a single inference slot unless a measured server configuration proves otherwise. This is a capacity planning input, not a new semaphore or resource authority in Cormia.
