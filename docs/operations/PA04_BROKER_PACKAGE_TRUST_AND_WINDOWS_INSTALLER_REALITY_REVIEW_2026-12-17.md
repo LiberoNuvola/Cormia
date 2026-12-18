@@ -780,3 +780,7 @@ Cleanup verificato due volte: il test ha riportato CERTUTIL_STORE_READBACK=ABSEN
 
 Limiti e stato: è una qualifica nativa locale su Windows, con certificato Code Signing effimero autorizzato manualmente dall'utente in CurrentUser Root. Non è un PASS della CI hosted (workflow invariato e senza import interattivo), né dimostra revocation, time/rotation, policy di aggiornamento produzione o wiring del broker/Host Authority. Il log stesso riporta ProductionEligible=false.
 Invarianti non cambiate: ProductionEligible=false; Host Authority preflight BLOCKED; host.operator.identity e host.operator.consent unavailable; PA-04 v0.2 NOT ADOPTED; schema/resolver v0.1 invariati; nessun servizio, DACL, enrollment, mandate o consent receipt attivato.
+
+## 18 dicembre 2026 — CI hosted: stato di attestazione
+
+Verifica GitHub Actions sul commit documentale finale 303b05f3beaa825c0564d28a450f0faae9d63554: nessuna run associata all'evento push o pull_request; combined commit status senza check. Pertanto la qualifica nativa locale Windows è PASS, ma la CI hosted non ha una nuova attestazione per questo commit. Non dichiarare CI hosted verde; il workflow non è stato modificato né aggirato.
