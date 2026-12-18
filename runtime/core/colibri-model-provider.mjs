@@ -249,6 +249,7 @@ export function createColibriModelProvider({
       }
 
       const finishReason = mapFinishReason(completion.finishReason, request.requestRef);
+      const usage = normalizeUsage(completion.usage);
       const response = {
         contractVersion: MODEL_PROVIDER_CONTRACT_VERSION,
         requestRef: request.requestRef,
@@ -267,9 +268,7 @@ export function createColibriModelProvider({
           contentDigest: "sha256:" + createHash("sha256").update(content, "utf8").digest("hex")
         },
         finishReason,
-        ...(normalizeUsage(completion.usage) === undefined
-          ? {}
-          : { usage: normalizeUsage(completion.usage) }),
+        ...(usage === undefined ? {} : { usage }),
         ...(warnings.length === 0 ? {} : { warnings }),
         providerMetadata: {
           modelIdEvidence: completion.modelReported ? "server_reported" : "host_configured",
