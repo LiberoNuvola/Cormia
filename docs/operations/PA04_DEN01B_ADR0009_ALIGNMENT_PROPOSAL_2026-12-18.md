@@ -1,7 +1,7 @@
 # PA-04 DEN-01b — ADR-0009 §4.2 alignment proposal
 
 **Date:** 18 December 2026  
-**Status:** non-normative review proposal; not adopted  
+**Status:** bounded wording accepted by the owner on 18 December 2026 and incorporated into proposed ADR-0009 §4.2/§4.4; remainder of this ADR and all unresolved lifecycle choices remain non-normative/open  
 **Scope:** wording and terminology alignment only. This document does not modify ADR-0009, ADR-0010, any schema, resolver, runtime, broker, persistence provider or consent receipt implementation.
 
 ## 1. Purpose
@@ -21,7 +21,7 @@ This proposal removes the semantic conflict without pretending that the unresolv
 
 ## 3. Proposed replacement for ADR-0009 §4.2
 
-The following text is proposed for review as a replacement for the final paragraph of §4.2, beginning “The operator explicitly approves or denies...” It is not yet ADR text:
+The following text was accepted in bounded scope and incorporated into ADR-0009 §4.2 by commit `5be419d14a4d7b7f0945f14740d8a5e771f070f1`:
 
 > The operator may take one of two explicit, mutually exclusive actions on the exact pending project-mandate intent: `approve` or `deny`. An approval is valid only when the trusted broker authenticates the operator session, binds the action to the exact mandate digest, interaction and challenge, and the Host Authority independently verifies the pending interaction and all applicable trust conditions. An authenticated user denial (`USER_DENIAL`) may be recorded only when the operator explicitly selects `deny` through that same authenticated broker boundary and the action matches the exact pending mandate digest, interaction and challenge. A generic failed, rejected or incomplete ceremony is not a user denial.
 
@@ -40,7 +40,7 @@ The existing one-time mandate delegation, no-per-operation-prompt rule, and scop
 | `NON_APPROVAL` | A typed fail-closed outcome where no valid approval was established | A claim that the operator chose `deny` |
 | `AUTHORIZATION_REJECTED` | Verifier/access-control result when a required authority or receipt is absent, invalid, expired or untrusted | A consent-denial event or proof of human intent |
 
-ADR-0009 §4.4 currently uses “hard denial” as an access-control outcome for a missing/invalid consent receipt. If §4.2 is amended, §4.4 should use `AUTHORIZATION_REJECTED` (or equivalent unambiguous verifier terminology) where it means access is denied, not that the operator explicitly chose `deny`.
+ADR-0009 §4.4 has been aligned in the same commit: missing/invalid/unusable consent receipts produce `AUTHORIZATION_REJECTED` at the verifier boundary, which is not evidence that the operator explicitly chose `deny`.
 
 ## 5. Decisions deliberately left open
 
@@ -84,9 +84,21 @@ These remain owner decisions. The recent PA-04 package-trust results improve evi
 ## 7. Current adoption boundary
 
 - ADR-0009 and ADR-0010 remain Proposed / non-normative.
-- This note is a review proposal only; ADR-0009 §4.2 is not modified by it.
+- The bounded classification wording has been incorporated into proposed ADR-0009 §4.2 and §4.4; this does not adopt the whole ADR or resolve remaining receipt/transaction policy.
 - Active PA-04 v0.1 schemas/resolver remain unchanged.
 - PA-04 v0.2 remains NOT ADOPTED.
 - `host.operator.identity` and `host.operator.consent` remain unavailable; Host Authority preflight remains BLOCKED.
 - `ProductionEligible=false`.
 - No broker, service, DACL, key, pin, enrollment record, mandate, consent receipt, journal writer or production provider is activated.
+
+## 8. Owner decision and incorporation — 18 December 2026
+
+The owner approved this bounded wording alignment with the instruction “vai” in response to the explicit approval question. The accepted portion is incorporated in [ADR-0009](../adr/0009-proposed-local-authority-bootstrap-consent-and-revocation-anchor.md) by commit `5be419d14a4d7b7f0945f14740d8a5e771f070f1`.
+
+Accepted scope only:
+- `USER_DENIAL` is reserved for an explicit authenticated operator `deny` action bound to the exact pending mandate intent, interaction and challenge.
+- failed/incomplete ceremonies are typed `NON_APPROVAL` outcomes, not user-denial events;
+- verifier/access-control failures are `AUTHORIZATION_REJECTED`, not evidence of operator intent.
+
+Not accepted or decided by this approval: the whole ADR, PA-04 v0.2, receipt format, DEN-01a/DEN-01c, DEN-01b journal/replay/sequence/terminalization/recovery/retention, KEY-01a–e, OI-01–OI-07, challenge format, TTL/trusted time or provider activation. The semantic labels are not new v0.1 schema/resolver enums.
+
