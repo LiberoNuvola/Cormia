@@ -37,9 +37,13 @@ internal static class Program
             return 2;
         }
 
+        string clientDirectory = Path.GetDirectoryName(clientPath)
+            ?? throw new InvalidOperationException("The C# client directory could not be resolved.");
+        // Hard links require the same volume; place the fixture beside the client,
+        // whose workflow output is under RUNNER_TEMP.
         string tempRoot = Path.Combine(
-            Path.GetTempPath(),
-            "cormia-pa04-csharp-peer-image-" + Guid.NewGuid().ToString("N"));
+            clientDirectory,
+            ".cormia-pa04-csharp-peer-image-" + Guid.NewGuid().ToString("N"));
         string pipeName = "cormia-pa04-csharp-peer-" + Guid.NewGuid().ToString("N");
         string aliasRoot = Path.Combine(tempRoot, "hardlink");
         string copyRoot = Path.Combine(tempRoot, "copy");
@@ -146,7 +150,11 @@ internal static class Program
             Directory.CreateDirectory(aliasRoot);
             if (!Native.CreateHardLink(aliasPath, clientPath, IntPtr.Zero))
             {
-                throw Native.LastError("CreateHardLink failed for the same-file alias fixture.");
+                int error = Marshal.GetLastWin32Error();
+                throw new InvalidOperationException(
+                    "CreateHardLink failed for the same-file alias fixture; Win32=" +
+                    error.ToString(System.Globalization.CultureInfo.InvariantCulture) + ".",
+                    new Win32Exception(error));
             }
             using (var hardLinkImage = OpenImage(aliasPath))
             {
