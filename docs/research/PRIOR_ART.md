@@ -132,3 +132,10 @@ The intended composition is deliberately modular:
 - OpenHands: https://github.com/OpenHands/OpenHands
 
 **Reviewed:** 2026-11-02. Re-check all current versions, draft status, licenses and IPR before implementation/publication.
+
+
+## 5. Local model runtime interoperability
+
+Colibrì is an optional local inference runtime exposed through its reviewed OpenAI-compatible HTTP surface. Cormia uses a narrow transport adapter and maps it into the existing `ModelProvider v0.1` contract rather than copying or modifying the inference engine. The same host-owned composition then applies provider identity checks, task-scoped resource leases, Planner validation and independent result verification.
+
+This is a local backend portability choice, not a peer inference mesh, volunteer-compute protocol, privacy guarantee for remote execution or economic/settlement component. A server-advertised model ID is not independent proof of loaded weights. The host must pin the binary/model artifacts and their checksums separately before live use.

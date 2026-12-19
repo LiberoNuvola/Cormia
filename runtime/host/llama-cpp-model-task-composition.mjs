@@ -1,31 +1,16 @@
 /**
- * Host-owned composition factory for the first local Model Task execution path.
- * Builds the configured llama.cpp ModelProvider, generic Core Local Resource
- * Provider, fixed-binding Gateway, existing Model Task Planner and verifier-
- * gated taskExecutor. Trust, verifier and concrete ResourceManager execution
- * ports remain supplied by the outer host.
+ * Compatibility factory for the original llama.cpp local inference path.
+ *
+ * The generic composition is provider-neutral; this wrapper only constructs
+ * the selected llama.cpp ModelProvider and delegates to that shared path.
  */
 import { createLlamaCppModelProvider } from "../core/llama-cpp-model-provider.mjs";
-import { createLocalResourceProvider } from "../core/local-resource-provider.mjs";
-import {
-  createModelBackedTaskExecutor,
-  createModelTaskPlanner
-} from "../core/model-task-planner.mjs";
-import { createHostModelProviderGateway } from "./model-provider-gateway.mjs";
+import { createHostModelTaskComposition } from "./model-task-composition.mjs";
 
 const MODEL_PROVIDER_OPTIONS = Object.freeze([
   "baseUrl", "modelId", "generationProfileRef", "descriptor", "apiKey",
   "enableThinking", "timeoutMs", "maxResponseBytes", "maxInputCharacters",
   "maxOutputTokens", "temperature", "topP", "fetchImpl"
-]);
-const RESOURCE_PROVIDER_OPTIONS = Object.freeze([
-  "providerRef", "offers", "executeWithLocalLease", "leaseTtlMs", "idFactory"
-]);
-const INFERENCE_BINDING_OPTIONS = Object.freeze([
-  "resourceOfferId", "capabilityProfileRef", "requestedCapacity"
-]);
-const PLANNER_OPTIONS = Object.freeze([
-  "deadlineMs", "maxSteps", "maxProposalBytes", "idFactory"
 ]);
 
 function isPlainRecord(value) {
@@ -63,29 +48,10 @@ function requireText(value, name, maxLength = 512) {
   return value;
 }
 
-function normalizeCapacity(value) {
-  const capacity = readOptions(value, "inferenceBinding.requestedCapacity",
-    ["quantity", "unit"], ["quantity", "unit"]);
-  if (typeof capacity.quantity !== "number" ||
-      !Number.isFinite(capacity.quantity) ||
-      capacity.quantity <= 0) {
-    throw new TypeError("inferenceBinding.requestedCapacity.quantity must be positive and finite.");
-  }
-  requireText(capacity.unit, "inferenceBinding.requestedCapacity.unit", 64);
-  return Object.freeze({ quantity: capacity.quantity, unit: capacity.unit });
-}
-
-/**
- * Compose the fixed local inference → planning → verified taskExecutor path.
- *
- * The returned taskExecutor implements Project Supervisor's existing
- * taskExecutor.executeTask() port. Runtime Registry, Project Runtime and
- * Supervisor composition remains owned by the outer application host.
- */
 export function createLlamaCppHostModelTaskComposition({
   llamaCpp,
   localResourceProvider,
-  resourceProvider: suppliedResourceProvider,
+  resourceProvider,
   inferenceBinding,
   taskContextProvider,
   resultVerifier,
@@ -93,68 +59,22 @@ export function createLlamaCppHostModelTaskComposition({
   clock = () => new Date()
 } = {}) {
   if (typeof clock !== "function") throw new TypeError("clock must be a trusted host function.");
-
   const modelOptions = readOptions(llamaCpp, "llamaCpp", MODEL_PROVIDER_OPTIONS,
     ["baseUrl", "modelId", "generationProfileRef", "descriptor"]);
   const generationProfileRef = requireText(
     modelOptions.generationProfileRef, "llamaCpp.generationProfileRef", 256
   );
-  const hasLocalResourceOptions = localResourceProvider !== undefined;
-  const hasPrecomposedResourceProvider = suppliedResourceProvider !== undefined;
-  if (hasLocalResourceOptions === hasPrecomposedResourceProvider) {
-    throw new TypeError(
-      "Provide exactly one of localResourceProvider options or a precomposed resourceProvider port."
-    );
-  }
-  const resourceOptions = hasLocalResourceOptions
-    ? readOptions(localResourceProvider, "localResourceProvider",
-        RESOURCE_PROVIDER_OPTIONS,
-        ["providerRef", "offers", "executeWithLocalLease", "leaseTtlMs"])
-    : null;
-  if (hasPrecomposedResourceProvider &&
-      (!suppliedResourceProvider || typeof suppliedResourceProvider.withLease !== "function")) {
-    throw new TypeError("A precomposed resourceProvider.withLease port is required.");
-  }
-  const bindingOptions = readOptions(inferenceBinding, "inferenceBinding",
-    INFERENCE_BINDING_OPTIONS,
-    ["resourceOfferId", "capabilityProfileRef", "requestedCapacity"]);
-  const hostPlannerOptions = readOptions(plannerOptions, "plannerOptions", PLANNER_OPTIONS);
+  const modelProvider = createLlamaCppModelProvider({ ...modelOptions, clock });
 
-  if (!taskContextProvider ||
-      typeof taskContextProvider.resolveVerifiedPlanningContext !== "function") {
-    throw new TypeError("A trusted taskContextProvider.resolveVerifiedPlanningContext port is required.");
-  }
-  if (!resultVerifier || typeof resultVerifier.verifyTaskResult !== "function") {
-    throw new TypeError("A host-owned resultVerifier.verifyTaskResult port is required.");
-  }
-
-  const provider = createLlamaCppModelProvider({ ...modelOptions, clock });
-  const resourceProvider = hasPrecomposedResourceProvider
-    ? suppliedResourceProvider
-    : createLocalResourceProvider({ ...resourceOptions, clock });
-  const gateway = createHostModelProviderGateway({
-    provider,
-    resourceProvider,
-    resourceOfferId: requireText(bindingOptions.resourceOfferId, "inferenceBinding.resourceOfferId"),
-    capabilityProfileRef: requireText(bindingOptions.capabilityProfileRef, "inferenceBinding.capabilityProfileRef"),
-    requestedCapacity: normalizeCapacity(bindingOptions.requestedCapacity),
-    generationProfileRef
-  });
-  const planner = createModelTaskPlanner({
-    ...hostPlannerOptions,
-    modelProvider: gateway,
-    taskContextProvider,
+  return createHostModelTaskComposition({
+    modelProvider,
     generationProfileRef,
-    requireLocalProvider: true,
-    clock
-  });
-  const taskExecutor = createModelBackedTaskExecutor({ planner, resultVerifier });
-
-  return Object.freeze({
-    contractVersion: "cormia.host-model-task-composition/0.1",
-    modelProvider: gateway,
+    localResourceProvider,
     resourceProvider,
-    planner,
-    taskExecutor
+    inferenceBinding,
+    taskContextProvider,
+    resultVerifier,
+    plannerOptions,
+    clock
   });
 }

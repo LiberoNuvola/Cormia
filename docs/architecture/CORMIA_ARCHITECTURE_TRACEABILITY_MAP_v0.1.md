@@ -234,3 +234,12 @@ The host Model Task Composition Factory and Local Project Application Compositio
 This enables direct reuse of the existing `createImmortalResourceProvider()` reference-worker bridge without importing IMMORTAL ResourceManager into the Gateway. The bridge fixes `agent-inference → model-inference` mapping; the Gateway remains dependent only on the generic Core Resource Provider contract.
 
 The host CI now includes the IMMORTAL ResourceManager adapter and provider-composition contract suites. The integrated Application Composition test invokes the actual bridge code with a synthetic ResourceManager, verifying lease snapshot/acquire/release and the fixed operation mapping. Classification remains synthetic adapter integration, not live Windows ResourceManager enforcement or OS quota proof.
+
+
+## Colibrì ModelProvider and provider-neutral host composition — 2026-12-18
+
+**Classification: PARTIAL / SYNTHETICALLY INTEGRATED.** The existing Colibrì loopback transport client is adapted by `runtime/core/colibri-model-provider.mjs` to the existing `cormia.model-provider/0.1` contract. The provider pins one host-configured model and generation profile, checks the model list health endpoint, rejects a differing server-reported model ID, preserves truncation and never executes model-proposed tool calls.
+
+The previous llama.cpp-specific host composition has been factored through `runtime/host/model-task-composition.mjs`. The original `createLlamaCppHostModelTaskComposition()` remains as a compatibility wrapper. `createLocalProjectApplicationComposition()` now accepts exactly one of the existing `llamaCpp` host configuration or an injected `modelProvider` plus `generationProfileRef`. Both routes share the same Gateway, generic Resource Provider lease, Planner, task executor, Runtime Registry and Supervisor. No per-request router or automatic fallback was added.
+
+The new Colibrì application integration test exercises the real Cormia Task Store, Supervisor, Gateway, Planner and Colibrì provider bridge against a mocked Colibrì-compatible HTTP endpoint, synthetic Project Runtime, synthetic IMMORTAL ResourceManager and test verifier. It demonstrates synthetic composition only. Live Colibrì inference, loaded-weight/binary attestation, local hardware throughput, Windows isolation/resource enforcement, production mandate/consent/revocation, and independent production evidence persistence remain unqualified. The host must pin and verify runtime/model artifacts before live use.

@@ -1,0 +1,76 @@
+name: Colibrì ModelProvider Integration
+
+on:
+  push:
+    branches:
+      - main
+      - work/exp-generalization-crosswalk
+      - work/colibri-model-provider-integration-20261218
+    paths:
+      - "runtime/reference-worker/colibri-inference-adapter.mjs"
+      - "runtime/reference-worker/colibri-inference-adapter.test.mjs"
+      - "runtime/reference-worker/LOCAL_COLIBRI_INFERENCE_ADAPTER.md"
+      - "runtime/core/colibri-model-provider.mjs"
+      - "runtime/core/colibri-model-provider.test.mjs"
+      - "runtime/host/model-task-composition.mjs"
+      - "runtime/host/llama-cpp-model-task-composition.mjs"
+      - "runtime/host/local-project-application-composition.mjs"
+      - "runtime/host/model-task-execution-router.mjs"
+      - "runtime/host/model-task-execution-router.test.mjs"
+      - "runtime/host/colibri-model-provider-application-integration.test.mjs"
+      - ".github/workflows/colibri-inference-adapter.yml"
+  pull_request:
+    branches: [main, work/exp-generalization-crosswalk]
+    paths:
+      - "runtime/reference-worker/colibri-inference-adapter.mjs"
+      - "runtime/reference-worker/colibri-inference-adapter.test.mjs"
+      - "runtime/reference-worker/LOCAL_COLIBRI_INFERENCE_ADAPTER.md"
+      - "runtime/core/colibri-model-provider.mjs"
+      - "runtime/core/colibri-model-provider.test.mjs"
+      - "runtime/host/model-task-composition.mjs"
+      - "runtime/host/llama-cpp-model-task-composition.mjs"
+      - "runtime/host/local-project-application-composition.mjs"
+      - "runtime/host/colibri-model-provider-application-integration.test.mjs"
+      - ".github/workflows/colibri-inference-adapter.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compatibility:
+    name: Colibrì ModelProvider and host composition
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout exact revision
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Check provider and composition syntax
+        run: |
+          node --check runtime/reference-worker/colibri-inference-adapter.mjs
+          node --check runtime/core/colibri-model-provider.mjs
+          node --check runtime/host/model-task-composition.mjs
+          node --check runtime/host/llama-cpp-model-task-composition.mjs
+          node --check runtime/host/local-project-application-composition.mjs
+          node --check runtime/host/model-task-execution-router.mjs
+
+      - name: Run transport, provider, gateway and Runtime contract tests
+        run: |
+          node --test \
+            runtime/core/model-provider-contract.test.mjs \
+            runtime/core/local-resource-provider.test.mjs \
+            runtime/reference-worker/colibri-inference-adapter.test.mjs \
+            runtime/core/colibri-model-provider.test.mjs \
+            runtime/reference-worker/immortal-resource-manager-adapter.test.mjs \
+            runtime/reference-worker/immortal-resource-provider-composition.test.mjs \
+            runtime/host/model-provider-gateway.test.mjs \
+            runtime/host/llama-cpp-model-task-composition.test.mjs \
+            runtime/host/local-project-application-composition.test.mjs \
+            runtime/host/model-task-execution-router.test.mjs \
+            runtime/host/colibri-model-provider-application-integration.test.mjs

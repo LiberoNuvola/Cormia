@@ -6,7 +6,7 @@
 **Coding Workspace boundary:** [capability and approval matrix](../../docs/architecture/CODING_WORKSPACE_CAPABILITY_MATRIX_2026-11-02.md)  
 **Resource Manager adapter:** [local lease wrapper contract](./LOCAL_RESOURCE_MANAGER_ADAPTER.md)  
 **Evolution Manager adapter:** [run-bound candidate lifecycle contract](./LOCAL_EVOLUTION_MANAGER_ADAPTER.md)  
-**Coding Workspace read-only adapter:** [host-scoped file and directory allowlist](./LOCAL_CODING_WORKSPACE_READONLY_ADAPTER.md)
+**Coding Workspace read-only adapter:** [host-scoped file and directory allowlist](./LOCAL_CODING_WORKSPACE_READONLY_ADAPTER.md)  \n**Colibrì local inference adapter:** [transport and Core ModelProvider integration](./LOCAL_COLIBRI_INFERENCE_ADAPTER.md)
 
 The local IMMORTAL Agent v0.8.0 is a prototype and potential starting point, not yet AEP-conformant. The component map and four narrow adapter compatibility slices have now been source-reviewed and smoke-tested. The next work is to freeze the local AEP Task Manifest/capability/evidence contract and recovery model before wiring any adapter into an Agent execution loop; this is not a greenfield rewrite.
 
@@ -171,3 +171,12 @@ The dedicated Masumi workflow now includes both Registry Service and Payment Ser
 
 
 Evolution Manager now requires the atomic full candidate-tree snapshot v2 port; real host integration and receipt authentication remain open.
+
+
+## Optional Colibrì local inference backend — 2026-12-18
+
+Cormia now has a narrow loopback HTTP client at `colibri-inference-adapter.mjs` and a Core `ModelProvider v0.1` bridge at `../core/colibri-model-provider.mjs`. The bridge is host-pinned, checks the advertised model ID, maps only bounded text/instruction inputs, and leaves tool calls inert. It does not change or embed the Colibrì engine.
+
+The shared host composition accepts this provider through the same Gateway, Resource Provider lease, Planner, Task Store and Supervisor used by the llama.cpp path. Provider selection remains fixed by the host before composition; there is no implicit model switch or remote fallback. See [the Colibrì integration contract](./LOCAL_COLIBRI_INFERENCE_ADAPTER.md).
+
+The new end-to-end integration test uses a mock Colibrì-compatible HTTP endpoint and synthetic host dependencies. This is not a live Colibrì inference result, Windows isolation qualification or production-ready autonomy claim.
