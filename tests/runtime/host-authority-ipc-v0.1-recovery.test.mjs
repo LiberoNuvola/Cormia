@@ -28,6 +28,10 @@ function request(operation, payload = {}, requestId = UUID1) {
   return createHostAuthorityIpcRequest(operation, payload, requestId);
 }
 
+function rawRequest(operation, payload = {}, requestId = UUID1) {
+  return { schemaVersion: "0.1.0", requestId, operation, payload };
+}
+
 function fixture(overrides = {}) {
   const calls = { authenticate: [], status: [], open: [], close: [], authorize: [] };
   let clock = new Date(NOW);
@@ -185,7 +189,7 @@ test("request validator rejects caller identity and grant material in session op
 test("request validator rejects mutation, test, shell and network capabilities", () => {
   const values = ["workspace.create", "workspace.replace", "workspace.test", "shell.exec", "network.fetch"];
   for (const capability of values) {
-    assert.equal(validateHostAuthorityIpcRequest(request("operation.authorize", {
+    assert.equal(validateHostAuthorityIpcRequest(rawRequest("operation.authorize", {
       sessionRef: SESSION, capability, path: "README.md"
     })).reason, "invalid-operation-authorization-payload");
   }
@@ -195,7 +199,7 @@ test("workspace root is allowed only for directory listing", () => {
   assert.equal(validateHostAuthorityIpcRequest(request("operation.authorize", {
     sessionRef: SESSION, capability: "workspace.list", path: "."
   })).valid, true);
-  assert.equal(validateHostAuthorityIpcRequest(request("operation.authorize", {
+  assert.equal(validateHostAuthorityIpcRequest(rawRequest("operation.authorize", {
     sessionRef: SESSION, capability: "workspace.read", path: "."
   })).reason, "invalid-operation-authorization-payload");
 });
