@@ -160,3 +160,50 @@ Run the structured report before loading the model:
 Use its `model.family` details to confirm exact `family_id` and `model_type`, and its `plan` details to inspect `dense_bytes`, `runtime_bytes`, `budget_bytes`, `dense_on_device_bytes`, and Vulkan placement before starting the engine. This remains a read-only check. Do not start `coli run`, `chat` or `serve` until this report is reconciled with the placement warning.
 
 **Classification:** `MODEL_ARTIFACT_AND_ENGINE_PREFLIGHT_PASS / PLACEMENT_WARNING_OPEN / LIVE_INFERENCE_NOT_OBSERVED`. No local process was started by the diagnostic.
+
+
+## Structured Qwen3 doctor report and placement analysis — 2026-12-19
+
+The operator supplied the complete `coli doctor --json` output for the existing Qwen3-1.7B Q4_K_M GGUF directory.
+
+### Identity established
+
+- `model_type=qwen3`, `family_id=qwen36`, one 1,282,439,264-byte GGUF shard.
+- The model is dense: `configured_experts=0`, `expert_count=0`, `expert_layers=0`, and `expert_bytes=0`.
+- Colibrì resolves the family to the `qwen36.exe` engine and reports Vulkan / NVIDIA GeForce RTX 3050.
+- The human-readable name “Qwen3.6-35B-A3B family” is the family descriptor label. It is not the checkpoint's model size or identity; the structured `model_type=qwen3` is the precise family key.
+
+### Memory and placement facts
+
+The structured report says:
+- Host available memory: 5,166,678,016 bytes.
+- RAM planning budget: 4,546,676,654 bytes.
+- Dense model weights: 1,276,487,680 bytes.
+- Runtime reservation: 5,579,048,192 bytes, including `sequence_state_bytes=1,879,048,192` (about 1.75 GiB).
+- Predicted Vulkan chain fit: 28 of 28 layers.
+- `dense_on_device_bytes=0`; `trunk_bytes=0`; `tiers.vram.devices=[]`; `expert_capacity=0`.
+- Expected bottleneck is reported as RAM bandwidth, not GPU compute.
+
+The planner's placement warning is produced when `dense_bytes + runtime_bytes > ram_budget`. In this report the conservative total is 6,855,535,872 bytes, above the 4,546,676,654-byte RAM budget. The separate `memory.ram=pass` check only means the requested RAM budget is within measured host availability; it does not mean the dense weights plus runtime reservation fit.
+
+The `vram.devices=[]` field belongs to the hot routed-expert tier. With zero experts, an empty expert-tier device list and zero expert capacity are expected; they do not mean the Vulkan device was not detected. The top-level `vulkan` field separately identifies the RTX 3050.
+
+The 28/28 Vulkan chain prediction must not be interpreted as proof that the host copies of the GGUF weights are released. The report explicitly credits zero dense bytes to device-only placement. In the pinned v2.1.0 planner, only tensor formats and names with an audited host-release estimate contribute to `dense_on_device_bytes`; the GGUF's `Q4_K` / `Q6_K` entries do not receive that estimate in the `qwen36` branch. The engine startup/exit log is needed to observe actual Vulkan placement and any host-copy release. Keep this as an unverified runtime behavior, not a pass.
+
+The default descriptor context is 8,192 tokens, consistent with the reported 1.879 GB sequence-state estimate. A 2,048-token smoke context is a reasonable bounded test setting to reduce KV state, but it does not by itself prove the placement warning is eliminated. The actual engine startup and memory outcome remain the acceptance evidence.
+
+### Do not follow the generic `coli run` recommendation blindly
+
+The generic planner suggests `coli run --auto-tier`, but the pinned qwen36 family descriptor sets `has_cli_adapter=false` and explicitly directs users to `coli chat` or `coli serve`. Use the OpenAI-compatible `serve` path for Cormia integration; do not treat the generic `coli run` next-action string as a valid Qwen3 command.
+
+### Next safe gate
+
+First obtain a second, read-only plan at a bounded context:
+
+```powershell
+& 'E:\AI\colibri-runtime-v2.1.0-verified\coli.cmd' plan --model 'E:\AI\colibri-models\Qwen3-1.7B-Q4_K_M.colibri' --ctx 2048 --json
+```
+
+Review the recalculated sequence state, runtime, placement warning, and Vulkan plan. Only then decide whether to start `coli serve` on loopback with a small output ceiling. At startup, retain the lines identifying Vulkan chain/device-only mode, actual host bytes released (if any), memory allocation outcome and any fallback. Then read the exact model ID from `GET /v1/models` before configuring Cormia.
+
+**Classification:** `QWEN3_IDENTITY_CONFIRMED / VULKAN_DETECTED / FULL_CHAIN_PREDICTED / HOST_RAM_RELEASE_NOT_CREDITED / LIVE_INFERENCE_NOT_OBSERVED`. No local process was started by receipt or analysis of this report.
