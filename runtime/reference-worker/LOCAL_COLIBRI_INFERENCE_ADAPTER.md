@@ -438,3 +438,16 @@ Verification at documentation update:
 - The local live Router smoke has **not yet been rerun against the corrected Router source**.
 
 Remaining live-smoke boundary: the smoke still uses one synthetic Colibri candidate, a synthetic selection resolver and evidence writer, and synthetic Resource Manager, Runtime execution, and result verifier. It does not demonstrate multi-provider selection, actual repository reads/writes, production routing policy, or autonomous coding. PR #5 remains OPEN / DRAFT / UNMERGED.
+
+## Live Router smoke: PASS con Colibrì reale e Supervisor (2026-12-19)
+
+The corrected Router source and regression test were copied from the integration branch into the isolated smoke worktree only after verifying that the two target files were clean. Syntax validation passed, and the Router unit suite reported **19 passed, 0 failed**.
+
+The live Router smoke then reported `CORMIA_LIVE_ROUTER_SELECTION_PASS` and `ROUTER LIVE SMOKE: PASS`. It used the real Colibrì loopback service and model `qwen3-1.7b-colibri`; the model returned a valid single-step `cormia.plan-proposal/0.1` for `workspace.read` on `README.md`. The real host Router observed three provider-health calls, invoked the synthetic selection resolver once, wrote/read back one selection receipt, ran one live generation, acquired/released one synthetic resource lease, prepared one plan, invoked the synthetic Runtime execution once, and invoked the synthetic verifier once. The Supervisor Task Store ended in `completed`, revision 5, with the selection and plan-ready checkpoint refs present. Temporary test fixtures were removed.
+
+Important scope qualification:
+- This is a genuine live Colibrì inference through Cormia's corrected Model Task Router and real Supervisor/Task Store scheduling path.
+- There was only one eligible candidate (Colibrì); the resolver and receipt writer remained synthetic host ports. This does **not** prove policy-driven multi-provider selection between Colibrì and Granite.
+- Resource Manager snapshot/lease, project Runtime execution, and result verification remained synthetic. The test did not read the actual repository README, write code, run project tests, or complete an autonomous coding change.
+- The task's evidence refs contain the selection receipt twice: once from the selection checkpoint and again in the final Router outcome. The task is completed and the smoke's assertions passed, but the duplicate reference should be reviewed separately for journal evidence normalization/idempotency; no journal behavior was changed as part of this smoke.
+- No changes were made to the primary Cormia worktree, `main`, IMMORTAL, PRE-RICH, Arb Agent, V3, Reveal semantics, or the 500× rule. PR #5 remains OPEN / DRAFT / UNMERGED.
