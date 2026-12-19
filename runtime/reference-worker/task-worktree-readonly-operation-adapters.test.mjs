@@ -5,7 +5,8 @@ import {
   mkdir,
   rm,
   writeFile,
-  symlink
+  symlink,
+  realpath
 } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -35,6 +36,8 @@ async function makeHarness({
   const otherTaskRoot = path.join(directory, "task-two");
   await mkdir(path.join(taskRoot, "src"), { recursive: true });
   await mkdir(otherTaskRoot, { recursive: true });
+  const canonicalTaskRoot = await realpath(taskRoot);
+  const canonicalOtherTaskRoot = await realpath(otherTaskRoot);
   await writeFile(path.join(taskRoot, "README.md"), "# Task README\nSafe local content.\n", "utf8");
   await writeFile(path.join(taskRoot, "src", "main.mjs"), "export const value = 1;\n", "utf8");
   await writeFile(path.join(taskRoot, "src", "private.mjs"), "must not be listed\n", "utf8");
@@ -45,13 +48,13 @@ async function makeHarness({
       projectRef: PROJECT_REF,
       taskRef: TASK_REF,
       state: "ready",
-      rootPath: taskRoot
+      rootPath: canonicalTaskRoot
     }],
     [OTHER_TASK_REF, {
       projectRef: PROJECT_REF,
       taskRef: OTHER_TASK_REF,
       state: "ready",
-      rootPath: otherTaskRoot
+      rootPath: canonicalOtherTaskRoot
     }]
   ]);
   const locks = new Set();
