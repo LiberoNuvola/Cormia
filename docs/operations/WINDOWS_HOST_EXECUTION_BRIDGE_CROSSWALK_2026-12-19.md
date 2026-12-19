@@ -103,13 +103,13 @@ Crucially, these Notion entries do not give a Git commit SHA or exact repository
 
 ### 6.3 Transport-neutral Host Authority IPC v0.1 — exact source recovered from historical transcript
 
-Two further local candidate modules have now been recovered line-for-line from a saved 16 November PowerShell source-dump transcript, including the original SHA-256 values recorded by `Get-FileHash`:
+Three local candidate modules have now been recovered line-for-line from a saved 16 November PowerShell source-dump transcript, including the original SHA-256 values recorded by `Get-FileHash`:
 
 - `runtime/authority/host-authority-ipc-contract-v0.1.mjs`: 183 lines, SHA-256 `47EB9014B85F0F2397F44C79DD4182F02018FA41C48B02A111BC9261B90F4892`;
 - `runtime/authority/host-authority-ipc-dispatcher-v0.1.mjs`: 177 lines, SHA-256 `752C0126E5A966F2E7B0BB8767F1AFEE4DF6727B576710563D9D5F1FD9CC5029`;
 - adjacent candidate `runtime/authority/windows/service-sid-candidate-v0.1.mjs`: 33 lines, SHA-256 `5C190C4AD05933F4E2DE9A6A672A4F77EF8CCB1D249BA451504A8F4923B8800F`.
 
-These sources are recoverable from the historic source dump in the private file Library; their presence in the user's previous local checkout is also confirmed by the dated inventory. They are **not currently tracked on the remote branch** and have not yet been restored to Git. Their current local state/working tree is not live-verified.
+These sources were previously untracked in the user's local checkout and were recovered from the historic source dump. They have now been restored and committed separately in [draft PR #9](https://github.com/LiberoNuvola/Cormia/pull/9), branch `work/host-authority-ipc-v0.1-recovery-20261219`. They are not merged into this documentation branch or the Host Authority base branch. The current local checkout/working-tree state is not live-verified.
 
 The contract is transport-neutral, envelope validation only, and defines:
 - 4-byte unsigned big-endian frame length + UTF-8 canonical JSON;
@@ -123,7 +123,7 @@ The dispatcher requires an injected `authenticatePeer(peerContext)` port and sep
 
 This creates a concrete reusable **asynchronous authorization contract** for a future authenticated IPC adapter, but it does not replace PR #6's synchronous effective path-policy projection. The adapter boundary must retain both: a sync host-verified policy snapshot for PLAN validation and fresh authorization from the trusted Host Authority at the Broker execution boundary. Do not wire this dispatcher to production before durable replay/session recovery, OS-authenticated peer identity, protected service ACL/identity, production mandate/consent/revocation providers and independent evidence exist.
 
-The transcript also records the 2026-11-16 test inventory: `tests/runtime/host-authority-ipc-contract-v0.1.test.mjs` (13,992 bytes), plus the frame/schema and Windows token proof tests. The exact test source and schema bytes are not yet recovered in this pass; do not claim a new test run.
+The transcript also records the 2026-11-16 test inventory: `tests/runtime/host-authority-ipc-contract-v0.1.test.mjs` (13,992 bytes), plus the frame/schema and Windows token proof tests. The original historical test source and schema bytes were not recovered in this pass. PR #9 adds a separately authored 35-test candidate suite; its hosted CI passed on Ubuntu 24.04 and Windows 2022. These are new candidate tests, not a byte-for-byte restoration of the 16 November test file.
 
 ### 6.4 Service SID pipe proof sources — partial recoverable source, not Runtime transport
 
@@ -138,7 +138,7 @@ The v0.1.0 proof helper uses a fixed HELLO/ACK/DONE line protocol and a temporar
 
 ### 6.5 Exact remote paths still unrecovered
 
-The following service/runtime files are referenced by the Host Authority design notes but were not present in the queried remote Host Authority branch tree:
+The following **native Host Authority service/Runtime integration files** are referenced by the Host Authority design notes but were not present in the queried remote Host Authority branch tree. This list excludes the transport-neutral IPC contract/dispatcher and Service SID candidate helper, which were separately restored in PR #9:
 
 - `runtime/authority/windows/host-authority-composition.mjs` (described as the dispatcher shell in the design note);
 - `runtime/authority/windows/host-authority-provider-composition.mjs` (the production provider graph is intentionally absent);
