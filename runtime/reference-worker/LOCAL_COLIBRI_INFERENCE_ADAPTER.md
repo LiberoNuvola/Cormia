@@ -373,3 +373,49 @@ This is a live Colibrì planning + real Cormia orchestration-code PASS, but **no
 **Classification:** `LIVE_COLIBRI_MODEL_PLANNING_PASS / REAL_APPLICATION_COMPOSITION_PATH / REAL_SUPERVISOR_SCHEDULING_PASS / REAL_TEMPORARY_TASK_STORE_PERSISTENCE_PASS / REAL_GATEWAY_AND_PLANNER_PATH / SYNTHETIC_PROJECT_RUNTIME_EXECUTION / SYNTHETIC_RESOURCE_MANAGER / SYNTHETIC_ROUTE_AND_CONTEXT_PROVIDERS / SYNTHETIC_RESULT_VERIFIER / ROUTER_DURABLE_SELECTION_PENDING / REAL_WORKSPACE_READ_PENDING / AUTONOMOUS_CODING_PENDING / PRODUCTION_TRUST_AND_RESOURCE_ENFORCEMENT_PENDING`.
 
 The test used only the isolated clean worktree and a disposable OS temporary directory. It did not change tracked source files or the primary Cormia checkout. PR #5 remains OPEN / DRAFT and unmerged.
+
+
+## Live Colibrì Model Task Router probe — blocked by incomplete Project Runtime fixture — 2026-12-19
+
+The operator ran the live Router probe from the isolated Cormia worktree against the local Colibrì v2.1.0 server. The result is **not a Router PASS**: provider selection and inference succeeded, but the Supervisor task ended in `recovery_required` before the synthetic Project Runtime's `executePlan()` was entered.
+
+### Successful evidence before the block
+
+- Router observed the one enabled/eligible binding `binding:colibri-qwen3`, descriptor adapter `cormia.colibri`, model `qwen3-1.7b-colibri`, profile `profile:colibri-local-safe-v0.1`.
+- Host selection resolver ran once and selected that binding.
+- Selection Evidence Writer wrote a JSON receipt to the disposable OS temp directory, fsynced it, read it back, and verified the serialized record and selected provider identity.
+- Router checkpointed `checkpoint:model-selection:decision:colibri-router-live:1` before inference.
+- Real Colibrì generation ran once and returned a completed JSON plan with `modelIdEvidence=server_reported`; proposed step was exactly `workspace.read` with `relativePath=README.md`.
+- The real Task Store recorded the selection receipt evidence reference and both the selection and plan-ready checkpoints.
+- The script removed its temporary directory at exit.
+
+### Failure point and confirmed root cause
+
+Observed task state: `recovery_required`, reason `PLAN_EXECUTION_REQUIRES_RECONCILIATION`. The counters show `preparePlan=1`, but `executePlan=0` and `verify=0`.
+
+The test-local `projectRuntime.getPlanStatus()` implementation returned only:
+
+```js
+getPlanStatus() {
+  return { state: "READY" };
+}
+```
+
+This does not satisfy the existing `Project Runtime Registry` contract. The registry calls `getPlanStatus({taskRef, planRef})` and requires all of:
+- `status.taskRef === command.taskRef`;
+- `status.planDigest === command.expectedPlanDigest`;
+- `status.state === "READY"`.
+
+Because the fixture omitted `taskRef` and `planDigest`, the registry returned `REGISTRY_RUNTIME_PLAN_NOT_READY` before invoking `runtime.executePlan()`. The existing canonical Colibrì application integration test already implements the correct fixture pattern: retain the prepared plan and return its matching `taskRef` and `planDigest` from `getPlanStatus()`.
+
+The Supervisor then conservatively recorded `recovery_required` after the verifier-gated executor saw a non-completed Runtime outcome. In this probe the Runtime execute function was not called, so no project filesystem operation occurred. The recovery state belongs to the disposable Task Store, which the script removed; it is not a pending production task.
+
+### Corrective action
+
+Fix only the test harness: retain the plan returned by `preparePlan()`; implement `getPlanStatus({taskRef, planRef})` to return `{taskRef, planDigest: acceptedPlan.planDigest, state: "READY"}` only when both references match, otherwise `null`. Do not modify the Project Runtime Registry, Planner, Router, Supervisor or their fail-closed checks.
+
+Then rerun the same isolated Router probe. Acceptance still requires the live model call, receipt write/read-back before inference, Task Store links to selection receipt/checkpoint, one selected provider for the attempt, and successful completion through the test Runtime/verifier fixtures.
+
+**Classification:** `LIVE_ROUTER_PROVIDER_DISCOVERY_PASS / LIVE_ROUTER_SELECTION_PASS_WITH_SINGLE_SYNTHETIC_CANDIDATE / SELECTION_RECEIPT_WRITE_READBACK_PASS / PRE_INFERENCE_CHECKPOINT_PASS / LIVE_COLIBRI_GENERATION_PASS / PROJECT_RUNTIME_STATUS_FIXTURE_INVALID / RUNTIME_EXECUTE_NOT_ENTERED / TASK_RECOVERY_REQUIRED_IN_DISPOSABLE_STORE / ROUTER_END_TO_END_NOT_PASSED`.
+
+This was a harness-only issue identified from the observed call counts and the registry's existing status precondition. No Cormia source code was changed by the probe. No project file was read or written. No automatic fallback or cloud routing was used. PR #5 remains OPEN / DRAFT and unmerged.
