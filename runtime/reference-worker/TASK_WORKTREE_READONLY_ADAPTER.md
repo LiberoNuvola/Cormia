@@ -122,7 +122,8 @@ The factory is inert. It does not initialize Git, create a worktree, start a mod
 3. creates the existing trusted project task session;
 4. resolves the current effective read policy and requires its manifest digest to match;
 5. confirms each exact file/directory operation and path with the trusted session's authorizeOperation();
-6. creates the detached task worktree only after those checks pass;
+6. revalidates the Task Authority projection and the exact effective read policy, then re-authorizes every path immediately before worktree creation;
+7. creates the detached task worktree only after those repeated checks pass;
 7. returns a receipt without disclosing the absolute worktree or repository path.
 
 The Project Runtime is returned as composition.runtime. A host may register that runtime in createLocalProjectApplicationComposition() by adding { projectRef, runtime: composition.runtime } to its existing projectRuntimes list. The outer Application Composition Root still owns Task Stores, the shared Task Routing Provider and Supervisor construction. This helper does not create those components.
@@ -170,7 +171,7 @@ runtime/host/task-worktree-project-runtime-composition.test.mjs checks the real 
 - the existing Plan–Execute Capability Broker;
 - the existing Runtime Registry and Local Project Application Composition Root.
 
-The test also proves denied path authorization, unsupported requested capability, asynchronous read-policy provider and expired task authority fail before worktree creation. Its authority/session/read-policy ports are test doubles. It does not invoke Colibrì or prove the operator's active Windows host bootstrap.
+The tests also prove denied path authorization, unsupported requested capability, asynchronous read-policy provider, expired or changed Task Authority, Task Authority revalidation failure, changed effective read policy and a denied second authorization pass all fail before worktree creation. The PR #6 Actions matrix run #18 passes 25/25 tests on Ubuntu 24.04 and 25/25 on Windows 2022, with no skips. Its authority/session/read-policy ports are test doubles. It does not invoke Colibrì or prove the operator's active Windows host bootstrap.
 
 ## 8. Next production gate
 
