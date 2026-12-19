@@ -212,3 +212,18 @@ Hosted CI, synthetic fixtures, local Windows qualification and live model execut
 - The existing `tools/local-windows` package remains a development-checkout manager; its installation remains on HOLD until the host inventory/reuse review is completed.
 
 **Conclusion:** the next code change should not be a new runner. It should be a source-reconciled, typed Host Authority ↔ existing Project Runtime integration, using the existing single Broker and preserving the 43-role fail-closed gate.
+
+
+## 11. Recovered transport-neutral IPC candidate — separate PR #9
+
+The earlier 16 November source dump has now supplied the exact historical source bodies for the IPC contract and transport-neutral dispatcher plus the Service SID candidate helper. These were restored in a deliberately separate code-recovery branch and draft PR:
+
+- [PR #9 — Recover Host Authority IPC v0.1 candidate modules](https://github.com/LiberoNuvola/Cormia/pull/9)
+- Branch: `work/host-authority-ipc-v0.1-recovery-20261219`
+- Head after the test fix: `efd65d53a5b0f0b97fc01c509c551d0e9c492601`
+- CI push [run #50529721209](https://github.com/LiberoNuvola/Cormia/actions/runs/50529721209): SUCCESS; PR [run #50529726530](https://github.com/LiberoNuvola/Cormia/actions/runs/50529726530): SUCCESS.
+- Both Ubuntu 24.04 and Windows 2022 report 35/35 candidate tests passing, 0 failures and 0 skips.
+
+PR #9 contains the historical transport-neutral envelope/dispatcher and SID candidate only; it does not restore the private peer-exit control channel or the production Windows service/pipe. Its dispatcher retains volatile memory-only replay/session maps and must remain candidate-only. No authority role changes availability or production eligibility; the 43-role preflight remains BLOCKED.
+
+The separation is intentional: PR #8 remains a documentation crosswalk, PR #9 is the source-recovery/test candidate, and PR #5/#6 remain distinct. None is merged.
