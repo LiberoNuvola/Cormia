@@ -67,12 +67,46 @@ In particular:
 - A signed route receipt does not authorize file reads/writes, tests, Git, process control or network access.
 - The model never chooses `projectRef`, repository root, worktree root, Windows path, authority provider, route, model profile or resource class.
 
-## 6. Remote source gaps to reconcile before coding the service bridge
+## 6. Source provenance: what is present, and what remains unrecovered
 
-A recursive Git tree inspection of `work/reconcile-exp-generalization-20261212` and direct file fetches confirm that the published branch contains the JavaScript inventory/provider candidates and the service-identity discovery PowerShell probe, but not the native service/pipe source artifacts referred to by the design documents. The following exact paths were not present in the queried remote branch:
+The earlier source-gap scan needs a precise distinction between the **operator peer-capture qualification harness** and the **private Runtime/Host Authority peer-exit control channel**.
 
-- `runtime/authority/windows/host-authority-composition.mjs` (the provider-graph contract describes this root as present, but the branch tree fetch did not find it);
-- `runtime/authority/windows/host-authority-provider-composition.mjs` (the contract intentionally keeps the production provider graph absent);
+### 6.1 Source that is present in a retrievable GitHub commit
+
+A standalone Windows operator peer-capture harness is retrievable at commit `6ebed3e8fef2ee80594367ab28ad289571ee7238`:
+
+- [`tests/qualification/pa04-operator-peer-capture/Program.cs`](https://github.com/LiberoNuvola/Cormia/blob/6ebed3e8fef2ee80594367ab28ad289571ee7238/tests/qualification/pa04-operator-peer-capture/Program.cs) — blob `faae1a82bc85f3cd4a3986b9de261cc6535fe676`;
+- [`OperatorPeerCapture.csproj`](https://github.com/LiberoNuvola/Cormia/blob/6ebed3e8fef2ee80594367ab28ad289571ee7238/tests/qualification/pa04-operator-peer-capture/OperatorPeerCapture.csproj);
+- [`global.json`](https://github.com/LiberoNuvola/Cormia/blob/6ebed3e8fef2ee80594367ab28ad289571ee7238/tests/qualification/pa04-operator-peer-capture/global.json);
+- [`pa04-operator-peer-capture.yml`](https://github.com/LiberoNuvola/Cormia/blob/6ebed3e8fef2ee80594367ab28ad289571ee7238/.github/workflows/pa04-operator-peer-capture.yml).
+
+The workflow pins .NET SDK 10.0.405 and runs on `windows-latest`. The harness exercises a standalone child client and test Named Pipe server, captures OS-derived client PID and session, impersonated token SID / AuthenticationId / token session, process creation FILETIME and image path, retains a process handle and observes child exit after ACK. It also checks negative consent-eligibility policy cases. The source itself prints `ProductionEligible=false; no consent, enrollment, service or Runtime wiring.`
+
+Notion records the corresponding hosted Windows run [#3 — PA-04 Operator Peer Capture](https://github.com/LiberoNuvola/Cormia/actions/runs/49975268368) as SUCCESS, with a successful cross-process pipe capture and six synthetic policy assertions. The runner supplied an ephemeral identity; this does not qualify an enrolled operator, a Cormia broker, Host Authority service identity, service DACL or production consent. This harness is useful reusable **operator identity test code**, but it is not the Host Authority Runtime pipe server or the private peer-exit monitor/control receiver.
+
+### 6.2 Additional private peer-exit control-channel evidence recorded in Notion
+
+The Notion Architecture Traceability Map records a separate candidate-only sequence on 15 December 2026:
+
+- C# monitor/client with a retained Runtime process handle and a local control pipe separate from Runtime IPC;
+- Node control receiver pinned to the expected Host Authority parent PID and a per-worker random 256-bit secret;
+- event identity bound to process-incarnation / peer epoch, with stable event IDs and ACK only after session invalidation;
+- peer-specific invalidation that expires the exited peer while preserving another active peer;
+- peer-session binding / final authorization fence, and a Windows native writer guard after path/lock checks;
+- lost-ACK/reconnect/duplicate replay test and worker-replacement/PID-mismatch test.
+
+The Notion record contains artifact hashes, including C# monitor/client `1442D8755E3561FF1942E1CDC682AE8B4D3B21752608BCBD482366AB9195632E`, Node receiver `56BADAF6410D2C4CD2592DA44E300AFF05DC79EE9B7FC3AFC7A4EE89A8C999BE`, Node conformance worker `2298401E93EAF241345F35003E204F2A08098DBAB291577825A92B2C39638FE4`, PowerShell harness `DFFBBF14FC1FE433F08A9C3D44A7320AB10FA0AEBA11AE856D63B4BB74460D5A`, peer-binding module `4E7FB4890C2A3BA768CE9FB011716553161F5BCF8D2AE232953C039120E30AA7`, and peer-binding tests `884AA9E904BC5C78315E74E23CEE455BBB8B77DD77EA90B9790C91ACC8DF138E`.
+
+The historical test records report 243/243 PASS for the peer-exit monitor/control regression, 240/240 PASS for the native writer guard regression, 243/243 PASS for lost-ACK/reconnect/duplicate replay, and 244/244 PASS for worker-restart/PID replacement rejection. These are **Notion-recorded historical candidate test results**, not a fresh rerun in this turn. The native writer test covered denial when peer exit was already observed before entering the synchronous N-API/C++ writer. It explicitly did **not** qualify peer exit occurring during that synchronous native commit.
+
+Crucially, these Notion entries do not give a Git commit SHA or exact repository path for the private monitor/client, receiver, Node worker and peer-binding source. A recursive tree inspection of all nine currently listed Cormia branches did not find tracked source files for those components or the named Host Authority Runtime service/pipe server. The known Git commit `6ebed3e8...` contains the separate operator peer-capture harness above, not the private peer-exit channel. Source bytes and commit lineage for the latter therefore remain **unrecovered** from remote GitHub in this review. Their local/unpushed or otherwise stored source location is still unknown.
+
+### 6.3 Exact remote paths still unrecovered
+
+The following service/runtime files are referenced by the Host Authority design notes but were not present in the queried remote Host Authority branch tree:
+
+- `runtime/authority/windows/host-authority-composition.mjs` (described as the dispatcher shell in the design note);
+- `runtime/authority/windows/host-authority-provider-composition.mjs` (the production provider graph is intentionally absent);
 - `runtime/authority/windows/native/windows-host-authority-package-verifier-v0.1.cs`;
 - `runtime/authority/windows/native/windows-host-authority-service-host-v0.1.cs`;
 - `runtime/authority/windows/native/windows-named-pipe-peer-token-authenticator-v0.1.cs`;
@@ -82,7 +116,9 @@ A recursive Git tree inspection of `work/reconcile-exp-generalization-20261212` 
 - `runtime/authority/windows/windows-host-authority-workspace-write-adapter-v0.1.mjs`;
 - `runtime/reference-worker/windows-native-git-task-worktree-write-adapter.mjs`.
 
-This is a **remote-source availability finding only**. Some files may exist in an uncommitted local worktree or another repository. Recover their exact authoritative location, bytes, hashes, tests and revision before deciding whether to reuse or implement them. Do not recreate the Named Pipe implementation from a summary or assume the Remote Witness Protocol is the task-execution transport. The Remote Witness work is a separate protocol/evidence domain.
+These are not all the same component: the operator peer-capture harness, private peer-exit control channel, Host Authority Runtime pipe, and Remote Witness protocol have different purposes and trust boundaries. In particular, do not treat the Remote Witness protocol as the Runtime execution transport, and do not infer that the successful operator-capture harness proves a registered Host Authority service.
+
+**Recovery rule:** preserve the historical Notion evidence and recover the exact original local source tree / bytes / hashes / test vectors before integrating the private channel. Do not reconstruct the C# / JS bridge from its summaries or treat evidence hashes alone as a source archive. No private control-channel source was copied into the current branch.
 
 ## 7. Host Authority gate — keep the BLOCKED result
 
