@@ -207,3 +207,59 @@ First obtain a second, read-only plan at a bounded context:
 Review the recalculated sequence state, runtime, placement warning, and Vulkan plan. Only then decide whether to start `coli serve` on loopback with a small output ceiling. At startup, retain the lines identifying Vulkan chain/device-only mode, actual host bytes released (if any), memory allocation outcome and any fallback. Then read the exact model ID from `GET /v1/models` before configuring Cormia.
 
 **Classification:** `QWEN3_IDENTITY_CONFIRMED / VULKAN_DETECTED / FULL_CHAIN_PREDICTED / HOST_RAM_RELEASE_NOT_CREDITED / LIVE_INFERENCE_NOT_OBSERVED`. No local process was started by receipt or analysis of this report.
+
+
+## Live Qwen3 inference smoke — 2026-12-19
+
+The operator ran a bounded direct inference against the installed Colibrì v2.1.0 runtime and existing Qwen3-1.7B Q4_K_M model, with the Vulkan path enabled for the process:
+
+```powershell
+$oldVulkan = $env:COLI_VULKAN
+$env:COLI_VULKAN = '1'
+try {
+    & 'E:\AI\colibri-runtime-v2.1.0-verified\coli.cmd' chat `
+      --model 'E:\AI\colibri-models\Qwen3-1.7B-Q4_K_M.colibri' `
+      --ctx 2048 `
+      --ngen 16 `
+      --no-think `
+      --stats full
+}
+finally {
+    if ($null -eq $oldVulkan) {
+        Remove-Item Env:COLI_VULKAN -ErrorAction SilentlyContinue
+    } else {
+        $env:COLI_VULKAN = $oldVulkan
+    }
+}
+```
+
+The operator supplied the following successful output:
+- The chat request returned `COLIBRI_OK`; the log shows `POST /v1/chat/completions` from `127.0.0.1` with HTTP 200.
+- The engine resolved to `qwen36`; the log reported a float16 KV cache of 0.11 GiB at 1,024 positions.
+- Vulkan reported the prompt-chunk chain configured for up to 4,352 rows.
+- The per-matrix footer reported `0 matmuls on the GPU`, 198 resident matrices / 1,050.0 MiB, with `placed int8 0, int4 0, f32 197`.
+- The separate dense-chain footer reported `5 forwards, 227 frames (2973 ops, 985 matmuls, 196 tiled GEMM)`, 388.9 ms waiting for the device, 0.0 ms of routed-expert host time, and 253.6 MiB held on the device.
+- The short response completed as 4 generated tokens in about 1 second, reported as 7.75 tok/s. This is a smoke result, not a stable benchmark.
+
+### Correct interpretation of the two Vulkan counters
+
+The pinned v2.1.0 `docs/vulkan.md` explicitly documents two distinct end-of-run metrics:
+- `[VK] <engine>: N matmuls on the GPU` is the per-matrix-path counter.
+- `[VK] <engine> chain: N forwards, F frames (ops, matmuls, tiled GEMM), ...` is the dense-chain execution summary.
+
+Therefore, the per-matrix value of zero does **not** mean that the GPU did no model computation in this run. The separate chain footer proves that the qwen36 dense chain executed GPU frames, including 985 matrix operations and 196 tiled GEMMs. The run is classified as a live inference and Vulkan dense-chain execution pass.
+
+### Remaining qualification boundary
+
+This smoke test does not yet prove:
+- whether host copies of all resident model weights were released, or the exact post-load host-RAM footprint;
+- a sustained performance result beyond this very short four-token response;
+- the exact model ID advertised by a separately queried `GET /v1/models` response;
+- a live Cormia ModelProvider health/generation pass using that server-reported ID;
+- a complete Cormia application composition / Supervisor task with durable provider selection evidence.
+
+The successful HTTP 200 request shows a working local chat-completions request, but the exact `GET /v1/models` ID still must be captured independently before host configuration. No model ID is inferred from the directory name or this response.
+
+**Classification:** `LIVE_DIRECT_INFERENCE_PASS / VULKAN_DENSE_CHAIN_EXECUTED / HOST_RAM_RELEASE_UNVERIFIED / API_MODEL_ID_UNVERIFIED / CORMIA_PROVIDER_E2E_PENDING`.
+
+The earlier planning warning remains an unclosed conservative planning result; it is not evidence that the actual runtime failed. Conversely, this successful smoke does not erase the need to measure host memory and the exact device/host placement. Keep the existing provider boundary, loopback-only policy, no-fallback behavior and one-provider-per-attempt selection unchanged.
