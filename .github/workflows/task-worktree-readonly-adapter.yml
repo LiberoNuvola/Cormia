@@ -11,6 +11,13 @@ on:
       - "runtime/reference-worker/task-worktree-readonly-operation-adapters.test.mjs"
       - "runtime/reference-worker/task-worktree-readonly-operation-adapters.integration.test.mjs"
       - "runtime/reference-worker/git-task-worktree-manager.mjs"
+      - "runtime/host/task-worktree-project-runtime-composition.mjs"
+      - "runtime/host/task-worktree-project-runtime-composition.test.mjs"
+      - "runtime/host/local-project-application-composition.mjs"
+      - "runtime/core/project-runtime-registry.mjs"
+      - "runtime/core/plan-execute-capability-broker.mjs"
+      - "runtime/core/project-supervisor.mjs"
+      - "runtime/core/project-task-store.mjs"
       - ".github/workflows/task-worktree-readonly-adapter.yml"
   pull_request:
     branches:
@@ -21,6 +28,13 @@ on:
       - "runtime/reference-worker/task-worktree-readonly-operation-adapters.test.mjs"
       - "runtime/reference-worker/task-worktree-readonly-operation-adapters.integration.test.mjs"
       - "runtime/reference-worker/git-task-worktree-manager.mjs"
+      - "runtime/host/task-worktree-project-runtime-composition.mjs"
+      - "runtime/host/task-worktree-project-runtime-composition.test.mjs"
+      - "runtime/host/local-project-application-composition.mjs"
+      - "runtime/core/project-runtime-registry.mjs"
+      - "runtime/core/plan-execute-capability-broker.mjs"
+      - "runtime/core/project-supervisor.mjs"
+      - "runtime/core/project-task-store.mjs"
       - ".github/workflows/task-worktree-readonly-adapter.yml"
   workflow_dispatch:
 
@@ -45,8 +59,11 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Check adapter syntax
-        run: node --check runtime/reference-worker/task-worktree-readonly-operation-adapters.mjs
+      - name: Check adapter and host composition syntax
+        run: |
+          node --check runtime/reference-worker/task-worktree-readonly-operation-adapters.mjs
+          node --check runtime/host/task-worktree-project-runtime-composition.mjs
 
-      - name: Run unit and real-worktree integration tests
-        run: node --test runtime/reference-worker/task-worktree-readonly-operation-adapters.test.mjs runtime/reference-worker/task-worktree-readonly-operation-adapters.integration.test.mjs
+      - name: Run read-only, real-worktree and Project Runtime composition tests
+        run: |
+          node --test runtime/reference-worker/task-worktree-readonly-operation-adapters.test.mjs runtime/reference-worker/task-worktree-readonly-operation-adapters.integration.test.mjs runtime/host/task-worktree-project-runtime-composition.test.mjs
