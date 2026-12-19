@@ -125,3 +125,38 @@ This is the diagnostic gate only. Do not run `coli setup`, download/import anoth
 6. Only after those pass, run the shared Cormia host composition/Supervisor smoke and retain the Task Store/evidence output proving which provider/model was bound to the attempt.
 
 **Current classification remains:** `LOCAL_ARTIFACTS_PRESENT / PREFLIGHT_PARTIAL / LIVE_INFERENCE_NOT_OBSERVED`. The upstream mapping does not change this status. No local command was run, no model ID was assumed, and no runtime/model/port/configuration was changed by this documentation update.
+
+
+## User-run Colibrì doctor result — 2026-12-19
+
+The operator ran the documented read-only `coli.cmd doctor` against the installed Qwen3 1.7B Q4_K_M directory. The supplied human-readable output reports:
+- model directory/config/tokenizer/persistence readable and valid;
+- model family registered; engine binary and Vulkan loader ready; safetensors headers valid;
+- disk available and the RAM budget itself considered viable;
+- one placement warning; no model process or generated response was demonstrated by this diagnostic.
+
+### Family label interpretation
+
+The human-readable check `model.family` prints `resolved.descriptor.display_name`, not the checkpoint's exact display variant. In the pinned v2.1.0 [family registry](https://github.com/JustVugg/colibri/blob/v2.1.0/c/family_registry.py), the `qwen36` engine family explicitly registers `qwen3` (dense Qwen3, 0.6B–32B) as well as other Qwen model types. Therefore the phrase "Qwen3.6-35B-A3B family is registered" is an engine-family label; it does **not** establish that the local file is a 35B checkpoint. The human output does not expose `model_type`; use `doctor --json` to capture the structured `family_id` and `model_type`.
+
+### Placement warning interpretation
+
+The pinned v2.1.0 [resource planner](https://github.com/JustVugg/colibri/blob/v2.1.0/c/resource_plan.py) emits the dense-model warning when:
+
+```text
+dense_bytes + runtime_bytes > ram_budget
+```
+
+The human report shows approximately 1.3 GB dense weights + 5.6 GB runtime reservation against a 4.7 GB RAM budget (about 6.9 GB combined before any additional headroom). Thus the warning is not claiming that 1.3 GB alone exceeds 4.7 GB. The separate `memory.ram: viable` check does not cancel the placement warning: it establishes that the planner's RAM budget is within measured available memory, not that the full dense model plus runtime reservation fits that budget. No inference should be claimed from this diagnostic.
+
+### Next read-only gate
+
+Run the structured report before loading the model:
+
+```powershell
+& 'E:\AI\colibri-runtime-v2.1.0-verified\coli.cmd' doctor --model 'E:\AI\colibri-models\Qwen3-1.7B-Q4_K_M.colibri' --json
+```
+
+Use its `model.family` details to confirm exact `family_id` and `model_type`, and its `plan` details to inspect `dense_bytes`, `runtime_bytes`, `budget_bytes`, `dense_on_device_bytes`, and Vulkan placement before starting the engine. This remains a read-only check. Do not start `coli run`, `chat` or `serve` until this report is reconciled with the placement warning.
+
+**Classification:** `MODEL_ARTIFACT_AND_ENGINE_PREFLIGHT_PASS / PLACEMENT_WARNING_OPEN / LIVE_INFERENCE_NOT_OBSERVED`. No local process was started by the diagnostic.
