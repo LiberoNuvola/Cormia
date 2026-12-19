@@ -290,3 +290,44 @@ Run a direct Node smoke from the Cormia repository root using the real `runtime/
 Acceptance requires `health.status=ready`, one completed generation, and response identity matching the same configured model ID when the server reports it. This direct Provider smoke remains distinct from the existing mocked integration test and from a complete Supervisor/Task Store composition.
 
 **Classification:** `LIVE_DIRECT_INFERENCE_PASS / VULKAN_DENSE_CHAIN_EXECUTED / API_MODEL_ID_VERIFIED / CORMIA_PROVIDER_LIVE_HEALTH_AND_GENERATION_PENDING / SUPERVISOR_LIVE_E2E_PENDING / HOST_RAM_RELEASE_UNVERIFIED`.
+
+
+## Live Cormia ModelProvider health + generation — 2026-12-19
+
+The operator ran the real Core adapter from an isolated, clean Git worktree at source commit `cae2f13d337140bd06629c631f6977f084aaa603`, against the already-running local Colibrì server at `http://127.0.0.1:18081/v1`. No source files were changed for this smoke. The server remained host-local; no Granite fallback was involved.
+
+The test used:
+- adapter: `cormia.colibri`;
+- provider instance: `provider:local:colibri-qwen3`;
+- host-pinned model ID: `qwen3-1.7b-colibri`;
+- generation profile: `profile:colibri-local-safe-v0.1`;
+- output ceiling: 48 tokens; temperature 0.1; request timeout 120 seconds;
+- task purpose: `reason`; text-only input, with no tool dispatch.
+
+### Operator-observed result
+
+- `health()`: `status=ready` at `2026-12-19T04:04:24.043Z`.
+- `generate()`: `finishReason=completed`.
+- Response identity: adapter `cormia.colibri`, instance `provider:local:colibri-qwen3`, observed model `qwen3-1.7b-colibri`.
+- `providerMetadata.modelIdEvidence=server_reported`: the completion response reported a model ID matching the host-pinned ID.
+- Exact output: `CORMIA_LIVE_PROVIDER_OK`.
+- Provider-reported usage: 37 input tokens, 7 output tokens, 44 total tokens.
+- Process exit code 0; final marker: `CORMIA_LIVE_PROVIDER_PASS`.
+
+This is a **live direct Core ModelProvider PASS**: the actual Cormia adapter queried the running Colibrì API, passed its health check, issued a real generation request and validated the completed response against the pinned provider descriptor and request. It is not merely the existing mocked CI integration test.
+
+### Qualification boundary
+
+This result does **not** yet establish:
+- a live host Model Task Router selection with production policy resolver and durable selection receipt;
+- a Supervisor / Task Store / Application Composition Root end-to-end task;
+- a real autonomous coding task, worktree write, test execution or independent result verification;
+- production mandate, consent, revocation or OS resource enforcement;
+- independent attestation of the Colibrì executable, loaded model weights or artifact provenance;
+- actual host-RAM release or sustained throughput/quality benchmarks.
+
+The direct smoke does not activate tools or grant new capabilities. Provider tool-call data remains inert. No automatic fallback or cloud routing was used.
+
+**Classification:** `LIVE_DIRECT_INFERENCE_PASS / API_MODEL_ID_VERIFIED / CORMIA_CORE_MODEL_PROVIDER_LIVE_HEALTH_PASS / CORMIA_CORE_MODEL_PROVIDER_LIVE_GENERATION_PASS / MODEL_ID_SERVER_REPORTED / SUPERVISOR_LIVE_E2E_PENDING / ROUTER_DURABLE_SELECTION_PENDING / AUTONOMOUS_CODING_PENDING / MODEL_ARTIFACT_ATTESTATION_PENDING / HOST_RAM_RELEASE_UNVERIFIED`.
+
+The isolated worktree was clean at the tested commit. The primary Cormia checkout and its unrelated local changes were not modified. PR #5 remains OPEN / DRAFT; this evidence does not merge or activate it.
