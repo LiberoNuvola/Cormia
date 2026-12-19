@@ -182,8 +182,11 @@ function validateReadPolicy(value, taskRef, manifestDigest) {
   });
 }
 
-function safeWorkspaceReceipt(workspace) {
-  if (!workspace || workspace.state !== "ready" ||
+function safeWorkspaceReceipt(workspace, expectedProjectRef, expectedTaskRef) {
+  if (!workspace ||
+      workspace.projectRef !== expectedProjectRef ||
+      workspace.taskRef !== expectedTaskRef ||
+      workspace.state !== "ready" ||
       typeof workspace.workspaceRef !== "string" ||
       typeof workspace.baseCommit !== "string") {
     throw new TaskWorktreeProjectRuntimeCompositionError("TASK_WORKSPACE_RECEIPT_INVALID");
@@ -361,7 +364,7 @@ export function createTaskWorktreeProjectRuntimeComposition(options = {}) {
 
     try {
       const workspace = await worktreeManager.createTaskWorkspace({ taskRef });
-      return safeWorkspaceReceipt(workspace);
+      return safeWorkspaceReceipt(workspace, projectRef, taskRef);
     } catch {
       throw new TaskWorktreeProjectRuntimeCompositionError("TASK_WORKSPACE_CREATE_FAILED");
     }
