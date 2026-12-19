@@ -87,8 +87,23 @@ function normalizeRelativePath(value, { allowRoot = false } = {}) {
   return segments.join("/");
 }
 
+function comparableAbsolutePath(value) {
+  let normalized = path.normalize(value);
+  if (process.platform === "win32") {
+    if (normalized.startsWith("\\\\?\\UNC\\")) {
+      normalized = "\\\\" + normalized.slice(8);
+    } else if (normalized.startsWith("\\\\?\\")) {
+      normalized = normalized.slice(4);
+    }
+    return normalized.toLowerCase();
+  }
+  return normalized;
+}
+
 function isWithinOrEqual(rootPath, candidatePath) {
-  const relative = path.relative(rootPath, candidatePath);
+  const root = comparableAbsolutePath(rootPath);
+  const candidate = comparableAbsolutePath(candidatePath);
+  const relative = path.relative(root, candidate);
   return relative === "" || (
     relative !== ".." &&
     !relative.startsWith(".." + path.sep) &&
@@ -97,7 +112,7 @@ function isWithinOrEqual(rootPath, candidatePath) {
 }
 
 function samePath(left, right) {
-  return path.relative(left, right) === "" && path.relative(right, left) === "";
+  return comparableAbsolutePath(left) === comparableAbsolutePath(right);
 }
 
 function sha256(buffer) {
