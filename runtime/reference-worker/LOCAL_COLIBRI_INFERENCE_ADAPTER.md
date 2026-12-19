@@ -263,3 +263,30 @@ The successful HTTP 200 request shows a working local chat-completions request, 
 **Classification:** `LIVE_DIRECT_INFERENCE_PASS / VULKAN_DENSE_CHAIN_EXECUTED / HOST_RAM_RELEASE_UNVERIFIED / API_MODEL_ID_UNVERIFIED / CORMIA_PROVIDER_E2E_PENDING`.
 
 The earlier planning warning remains an unclosed conservative planning result; it is not evidence that the actual runtime failed. Conversely, this successful smoke does not erase the need to measure host memory and the exact device/host placement. Keep the existing provider boundary, loopback-only policy, no-fallback behavior and one-provider-per-attempt selection unchanged.
+
+
+## Live Colibrì API model identity — 2026-12-19
+
+The operator queried the running loopback server at `http://127.0.0.1:18081/v1/models`. It returned HTTP success with one advertised model:
+
+- Exact API model ID: `qwen3-1.7b-colibri`.
+- Owner: `colibri`; object: `model`.
+- Capabilities advertised: `chat`, `systemone`.
+- Advertised context length and maximum model length: 2,048 tokens.
+- The API's `models[0].name` agrees with `data[0].id`.
+
+This is now the only valid host-configured `modelId` for this installed server instance. It supersedes any synthetic fixture ID such as `glm-5.2-colibri` for workstation qualification. The identifier is a server-advertised name, not independent attestation of model weights or binary provenance.
+
+The existing `createColibriModelProvider()` implementation's `health()` checks `GET /v1/models` and returns ready only when the exact configured `modelId` is in `data[].id`. Its `generate()` pins that same ID in the chat request and fails closed if a non-empty response model ID differs. The endpoint must remain `http://127.0.0.1:18081/v1` and loopback-only.
+
+### Next live Cormia Provider gate
+
+Run a direct Node smoke from the Cormia repository root using the real `runtime/core/colibri-model-provider.mjs`, with:
+- `baseUrl=http://127.0.0.1:18081/v1`;
+- `modelId=qwen3-1.7b-colibri`;
+- one host-pinned local descriptor for adapter `cormia.colibri`;
+- a bounded text generation request and no tools.
+
+Acceptance requires `health.status=ready`, one completed generation, and response identity matching the same configured model ID when the server reports it. This direct Provider smoke remains distinct from the existing mocked integration test and from a complete Supervisor/Task Store composition.
+
+**Classification:** `LIVE_DIRECT_INFERENCE_PASS / VULKAN_DENSE_CHAIN_EXECUTED / API_MODEL_ID_VERIFIED / CORMIA_PROVIDER_LIVE_HEALTH_AND_GENERATION_PENDING / SUPERVISOR_LIVE_E2E_PENDING / HOST_RAM_RELEASE_UNVERIFIED`.
