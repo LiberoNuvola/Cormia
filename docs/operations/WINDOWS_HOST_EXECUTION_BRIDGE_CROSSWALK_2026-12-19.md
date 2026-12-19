@@ -136,7 +136,7 @@ The same preparation script contains the complete v0.3.0 probe service worker so
 
 The v0.1.0 proof helper uses a fixed HELLO/ACK/DONE line protocol and a temporary `LocalService` identity; it is not the 16 KiB framed Host Authority IPC contract. Keep these layers distinct.
 
-### 6.3 Exact remote paths still unrecovered
+### 6.5 Exact remote paths still unrecovered
 
 The following service/runtime files are referenced by the Host Authority design notes but were not present in the queried remote Host Authority branch tree:
 
