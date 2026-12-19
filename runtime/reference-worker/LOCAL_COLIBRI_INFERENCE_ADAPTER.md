@@ -331,3 +331,45 @@ The direct smoke does not activate tools or grant new capabilities. Provider too
 **Classification:** `LIVE_DIRECT_INFERENCE_PASS / API_MODEL_ID_VERIFIED / CORMIA_CORE_MODEL_PROVIDER_LIVE_HEALTH_PASS / CORMIA_CORE_MODEL_PROVIDER_LIVE_GENERATION_PASS / MODEL_ID_SERVER_REPORTED / SUPERVISOR_LIVE_E2E_PENDING / ROUTER_DURABLE_SELECTION_PENDING / AUTONOMOUS_CODING_PENDING / MODEL_ARTIFACT_ATTESTATION_PENDING / HOST_RAM_RELEASE_UNVERIFIED`.
 
 The isolated worktree was clean at the tested commit. The primary Cormia checkout and its unrelated local changes were not modified. PR #5 remains OPEN / DRAFT; this evidence does not merge or activate it.
+
+
+## Live Colibrì Planner → Application Composition → Supervisor smoke — 2026-12-19
+
+The operator ran a live model-planning orchestration smoke from the isolated worktree `E:\AI\Cormia-colibri-live-smoke-20261219`, with the Colibrì v2.1.0 server already running at `http://127.0.0.1:18081/v1`. The real Cormia modules used were `createColibriModelProvider`, `createLocalProjectApplicationComposition`, the shared host Model Task Composition/Gateway, `createProjectTaskStore`, `createProjectSupervisor`, the Planner, and the Resource Provider adapter.
+
+### Live model output
+
+The real Qwen3 model returned a JSON proposal with contract `cormia.plan-proposal/0.1` and exactly one step:
+- operation: `workspace.read`;
+- `relativePath=README.md`;
+- empty `input` object.
+
+The completion reported model ID `qwen3-1.7b-colibri`, `modelIdEvidence=server_reported`, and `finishReason=completed`. Usage reported 288 input tokens, 52 output tokens, 340 total.
+
+The Planner accepted the JSON under the verified planning context's allow-list containing only `workspace.read`. The supplied Runtime fixture accepted the path and operation.
+
+### Real orchestration code observed
+
+- Application Composition Root constructed the fixed-provider host task composition.
+- The real Colibrì ModelProvider was queried for health and generated once.
+- The shared host ModelProvider Gateway / Planner path was exercised.
+- The Resource Provider and lease adapter path was invoked once and released once.
+- The real Project Task Store persisted the temporary test task through revision 4 with state `completed`.
+- The real Supervisor started, scheduled one task, and returned one completed result with no skipped tasks and no active tasks left.
+- The result verifier port was called once and returned an evidence reference; the temporary journal and lock lived under an OS temporary directory and were removed in the script's `finally` block.
+
+Observed call counters: `modelList=1`, `generate=1`, `snapshots=1`, `acquired=1`, `released=1`, `prepared=1`, `executed=1`, `verified=1`. Final marker: `CORMIA_LIVE_SUPERVISOR_MODEL_PLANNING_PASS`; process exit code 0; `TEMPORARY_FIXTURES_REMOVED=true`.
+
+### Explicit synthetic boundary
+
+This is a live Colibrì planning + real Cormia orchestration-code PASS, but **not** a real workspace operation or production-complete task:
+- Project Runtime `preparePlan/executePlan` was a test fixture. It validated the operation/path and returned a synthetic completed execution; it did not read `README.md` or access the actual filesystem.
+- Resource Manager snapshot/admission/lease implementation was synthetic. It proves the Resource Provider adapter path and release call, not OS-level resource enforcement.
+- Task routing provider, planning-context source and result-verifier implementation were controlled test fixtures. The result evidence reference is synthetic, not an independently persisted verification artifact.
+- The temporary Task Store used the real Cormia module and persisted state/events locally, but it was a disposable smoke journal, not the production project store.
+- This used one fixed injected ModelProvider, not the host Model Task Execution Router. It therefore does not qualify provider selection policy, durable pre-inference selection receipts, or multi-provider choice.
+- No repository file was read or written, no code change was proposed/executed, and no coding test suite was run.
+
+**Classification:** `LIVE_COLIBRI_MODEL_PLANNING_PASS / REAL_APPLICATION_COMPOSITION_PATH / REAL_SUPERVISOR_SCHEDULING_PASS / REAL_TEMPORARY_TASK_STORE_PERSISTENCE_PASS / REAL_GATEWAY_AND_PLANNER_PATH / SYNTHETIC_PROJECT_RUNTIME_EXECUTION / SYNTHETIC_RESOURCE_MANAGER / SYNTHETIC_ROUTE_AND_CONTEXT_PROVIDERS / SYNTHETIC_RESULT_VERIFIER / ROUTER_DURABLE_SELECTION_PENDING / REAL_WORKSPACE_READ_PENDING / AUTONOMOUS_CODING_PENDING / PRODUCTION_TRUST_AND_RESOURCE_ENFORCEMENT_PENDING`.
+
+The test used only the isolated clean worktree and a disposable OS temporary directory. It did not change tracked source files or the primary Cormia checkout. PR #5 remains OPEN / DRAFT and unmerged.
