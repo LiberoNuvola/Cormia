@@ -1,0 +1,64 @@
+name: Host Authority IPC v0.1 Candidate Recovery
+
+on:
+  push:
+    branches:
+      - work/host-authority-ipc-v0.1-recovery-20261219
+    paths:
+      - "runtime/authority/host-authority-ipc-contract-v0.1.mjs"
+      - "runtime/authority/host-authority-ipc-dispatcher-v0.1.mjs"
+      - "runtime/authority/windows/service-sid-candidate-v0.1.mjs"
+      - "tests/runtime/host-authority-ipc-v0.1-recovery.test.mjs"
+      - ".github/workflows/host-authority-ipc-v0.1-recovery.yml"
+  pull_request:
+    branches:
+      - work/reconcile-exp-generalization-20261212
+    paths:
+      - "runtime/authority/host-authority-ipc-contract-v0.1.mjs"
+      - "runtime/authority/host-authority-ipc-dispatcher-v0.1.mjs"
+      - "runtime/authority/windows/service-sid-candidate-v0.1.mjs"
+      - "tests/runtime/host-authority-ipc-v0.1-recovery.test.mjs"
+      - ".github/workflows/host-authority-ipc-v0.1-recovery.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ubuntu:
+    name: Ubuntu Host Authority IPC candidate contracts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout exact revision
+        uses: actions/checkout@v4
+      - name: Setup Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Check recovered modules
+        run: |
+          node --check runtime/authority/host-authority-ipc-contract-v0.1.mjs
+          node --check runtime/authority/host-authority-ipc-dispatcher-v0.1.mjs
+          node --check runtime/authority/windows/service-sid-candidate-v0.1.mjs
+      - name: Run bounded contract and dispatcher tests
+        run: node --test tests/runtime/host-authority-ipc-v0.1-recovery.test.mjs
+
+  windows:
+    name: Windows Host Authority IPC candidate contracts
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - name: Checkout exact revision
+        uses: actions/checkout@v4
+      - name: Setup Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Check recovered modules
+        run: |
+          node --check runtime/authority/host-authority-ipc-contract-v0.1.mjs
+          node --check runtime/authority/host-authority-ipc-dispatcher-v0.1.mjs
+          node --check runtime/authority/windows/service-sid-candidate-v0.1.mjs
+      - name: Run bounded contract and dispatcher tests
+        run: node --test tests/runtime/host-authority-ipc-v0.1-recovery.test.mjs
