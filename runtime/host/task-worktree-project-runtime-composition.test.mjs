@@ -13,6 +13,8 @@ import os from "node:os";
 import path from "node:path";
 
 import { PLAN_PROPOSAL_CONTRACT_VERSION } from "../core/plan-execute-capability-broker.mjs";
+import { createProjectTaskStore } from "../core/project-task-store.mjs";
+import { createLocalProjectApplicationComposition } from "./local-project-application-composition.mjs";
 import { createTaskWorktreeProjectRuntimeComposition } from "./task-worktree-project-runtime-composition.mjs";
 
 const execFile = promisify(execFileCallback);
@@ -190,6 +192,75 @@ test("composes the existing Project Runtime Broker with a real task worktree and
     assert.equal(removed.removed, true);
     assert.equal(removed.projectRef, PROJECT_REF);
     assert.equal(removed.taskRef, TASK_REF);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("registers the task-worktree Project Runtime in the existing Application Composition Root", async () => {
+  const h = await makeHarness();
+  try {
+    await h.composition.prepareTaskWorkspace({ taskRef: TASK_REF });
+    const taskStore = createProjectTaskStore({
+      journalPath: path.join(h.tempRoot, "project-store", "tasks.ndjson"),
+      projectRef: PROJECT_REF,
+      clock: () => new Date(NOW),
+      idFactory: () => "event:application-root-test"
+    });
+    const routeProvider = {
+      async resolveVerifiedTaskRoute({ taskRef }) {
+        if (taskRef !== TASK_REF) return null;
+        return {
+          schemaVersion: "0.1.0",
+          status: "verified",
+          taskRef,
+          projectRef: PROJECT_REF,
+          manifestDigest: MANIFEST_DIGEST,
+          routeDigest: "sha256:" + "f".repeat(64)
+        };
+      }
+    };
+    const application = createLocalProjectApplicationComposition({
+      projectRuntimes: [{
+        projectRef: PROJECT_REF,
+        runtime: h.composition.runtime
+      }],
+      projectStores: [{
+        projectRef: PROJECT_REF,
+        taskStore,
+        maxConcurrency: 1
+      }],
+      taskRoutingProvider: routeProvider,
+      supervisorLockPath: path.join(h.tempRoot, "supervisor.lock"),
+      modelTaskExecutionRouter: {
+        async executeTask() {
+          throw new Error("The synthetic Supervisor executor is not invoked by this registry contract test.");
+        }
+      },
+      clock: () => new Date(NOW)
+    });
+
+    const prepared = await application.runtimeRegistry.prepareTaskPlan({
+      taskRef: TASK_REF,
+      proposal: readProposal()
+    });
+    assert.equal(prepared.accepted, true);
+    assert.equal(prepared.projectRef, PROJECT_REF);
+
+    const executed = await application.runtimeRegistry.executeTaskPlan({
+      taskRef: TASK_REF,
+      planRef: prepared.planRef,
+      expectedPlanDigest: prepared.planDigest
+    });
+    assert.equal(executed.executed, true);
+    assert.equal(executed.projectRef, PROJECT_REF);
+    assert.equal(executed.steps[0].result.content,
+      "# Runtime-bound README\nRead through Project Runtime and Broker.\n");
+    assert.equal("supervisor" in application, true);
+    assert.equal("runtimeRegistry" in application, true);
+
+    const removed = await h.composition.removeTaskWorkspace({ taskRef: TASK_REF });
+    assert.equal(removed.removed, true);
   } finally {
     await h.cleanup();
   }
