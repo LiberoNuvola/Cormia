@@ -232,9 +232,48 @@ test("registers the task-worktree Project Runtime in the existing Application Co
       }],
       taskRoutingProvider: routeProvider,
       supervisorLockPath: path.join(h.tempRoot, "supervisor.lock"),
-      modelTaskExecutionRouter: {
-        async executeTask() {
-          throw new Error("The synthetic Supervisor executor is not invoked by this registry contract test.");
+      llamaCpp: {
+        baseUrl: "http://127.0.0.1:18080/v1",
+        modelId: "synthetic-root-model",
+        generationProfileRef: "profile:synthetic-root",
+        descriptor: {
+          contractVersion: "cormia.model-provider/0.1",
+          providerAdapterId: "cormia.llama-cpp",
+          adapterVersion: "0.1.0",
+          providerInstanceRef: "provider:local:synthetic-root",
+          locality: "local",
+          endpointClass: "host_service",
+          observedModelId: "synthetic-root-model",
+          inferenceRuntime: { name: "llama.cpp", version: "synthetic" },
+          featureHints: ["structured_json"]
+        },
+        fetchImpl: async () => {
+          throw new Error("The provider must not be contacted during composition or registry read tests.");
+        }
+      },
+      resourceProvider: {
+        async withLease() {
+          throw new Error("Inference Resource Provider must not be called by the read-only Broker test.");
+        }
+      },
+      inferenceBinding: {
+        resourceOfferId: "offer:synthetic-model",
+        capabilityProfileRef: "profile:model-inference",
+        requestedCapacity: { quantity: 1, unit: "inference-slot" }
+      },
+      taskContextProvider: {
+        async resolveVerifiedPlanningContext() {
+          return {
+            taskRef: TASK_REF,
+            projectRef: PROJECT_REF,
+            manifestDigest: MANIFEST_DIGEST,
+            requestedOperations: ["workspace.read"]
+          };
+        }
+      },
+      resultVerifier: {
+        async verifyTaskResult() {
+          return { verified: true, evidenceRefs: ["evidence:composition-root-test"] };
         }
       },
       clock: () => new Date(NOW)
