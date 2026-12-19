@@ -1,0 +1,143 @@
+# Windows Host Execution Bridge — source crosswalk and composition plan
+
+- **Date:** 2026-12-19
+- **Status:** implementation crosswalk / candidate; no Host Authority activation
+- **Tracking:** [Cormia issue #7 — Windows host execution bridge](https://github.com/LiberoNuvola/Cormia/issues/7)
+- **Reviewed branch:** `work/reconcile-exp-generalization-20261212` @ `7a6dad61e12e952c6290b85da17483ba79c2b0f4`
+- **Related candidate:** PR [#6 — task-worktree read-only adapter](https://github.com/LiberoNuvola/Cormia/pull/6), head `d7f8d4a41c8acb8d7a9692434b27d0df8a9fc5c2`
+- **Related provider branch:** PR [#5 — Colibrì ModelProvider integration](https://github.com/LiberoNuvola/Cormia/pull/5), head `e69031d35f641b58dc56f619d8165943bc9dfe08`
+
+## 1. Decision
+
+Do not add a generic remote shell or attach a self-hosted GitHub Actions runner to the public `LiberoNuvola/Cormia` repository.
+
+The eventual local Windows execution component must be a Cormia-owned worker, operating only inside a verified project mandate and task worktree. It must reuse the existing Host Authority, Project Runtime, one Plan–Execute Capability Broker, Runtime Registry and Supervisor. It must not create a second authority service, Broker, Supervisor, task store or general-purpose storage daemon.
+
+Until production Host Authority providers and the native service boundary are present and qualified, the operational fallback remains GitHub-hosted CI plus the existing local Cormia Manager only after its separate installation/inventory hold is cleared. This document does not approve installation, service registration, runner registration, live jobs or model startup.
+
+## 2. Branch topology — avoid accidental integration
+
+The relevant branches share merge base `adc884e9cac19d07e4f2bab984bfd9aae148a60c` (`work/exp-generalization-crosswalk`), but are separate lines:
+
+| Branch | Head observed | Commits ahead of common base | Purpose |
+| --- | --- | ---: | --- |
+| `work/exp-generalization-crosswalk` | `adc884e9` | 0 | common base |
+| `work/task-worktree-readonly-20261219` | `d7f8d4a4` | 23 | PR #6 read-only task-worktree Project Runtime |
+| `work/colibri-model-provider-integration-20261218` | `e69031d3` | 50 | PR #5 provider-neutral ModelProvider / task-attempt Router |
+| `work/reconcile-exp-generalization-20261212` | `7a6dad61` | 203 | Host Authority, route/revocation candidates and related reviews |
+
+GitHub compare reports `work/reconcile-exp-generalization-20261212` as 203 commits ahead of, and 0 behind, the common base; PR #6's head is 23 commits ahead and 0 behind. The two heads are therefore diverged, not a linear stack. Do not merge, rebase, reset or cherry-pick either line as a shortcut. PR #5 and PR #6 remain separate draft reviews. Any later forward-integration branch must first define the exact parent/base and review overlapping files, especially host composition and documentation.
+
+## 3. Existing components to reuse
+
+| Component | Source and current boundary | Reuse contract |
+| --- | --- | --- |
+| Project Runtime + one Capability Broker | `runtime/core/project-runtime-registry.mjs`, existing Broker, Supervisor and `createProjectRuntime()` | Remain the only path from model plan to host-authorized operation. No second Broker. |
+| Task-worktree read-only Project Runtime | PR #6: `runtime/host/task-worktree-project-runtime-composition.mjs`; `runtime/reference-worker/task-worktree-readonly-operation-adapters.mjs` | Candidate read-only `workspace.list` / `workspace.read`; task-bound Git worktree, exact path allowlists, bounded reads, revalidation and Broker composition. It does not expose writes, tests, shell or Git mutations. |
+| Project mandate verifier | `runtime/reference-worker/local-autonomous-project-mandate-authority.mjs` | Implements the `verifyAndLoad` signature/claims/project-binding port using a host mandate store and key resolver. Its own contract explicitly excludes mandate creation, operator authentication/consent verification, revocation reconciliation and durable protected storage. It is not a complete Host Authority. |
+| Pure project/task authorization | `runtime/reference-worker/local-autonomous-project-authority.mjs` | Reuse the claim validation, task-child derivation and operation policy logic. These functions do not authenticate the Windows peer or supply durable host trust by themselves. |
+| Signed Task Route verifier | `runtime/host/signed-task-route-provider.mjs` | Reuse as a read-only route verifier. It resolves a host-stored signed route by `taskRef`; it does not verify the Task Manifest itself or create project authority. A route is routing metadata, not a capability grant. |
+| Authenticated route issuer | `runtime/host/authenticated-task-route-issuer.mjs` | Reuse its ordering and admission checks: task admission, project binding, mandate, operator consent and revocation precede signing and catalog append. The current issuer is explicitly candidate-only / non-production-eligible. |
+| Persistent route catalog | `runtime/host/persistent-task-route-catalog.mjs` | Reuse its record and API contract only. The current Node filesystem journal declares `testOnly=true` and `productionEligible=false`; it does not prove service-owned Windows ACLs, native handle safety, cross-process durability or anti-rollback. Do not activate it as the production route store. |
+| Revocation candidate | `runtime/host/persistent-local-revocation-store.mjs`, `runtime/host/windows-tpm-nv-dual-index-anchor-controller.mjs`, `runtime/reference-worker/windows-tpm-nv-anchor-record-codec.mjs` | Reuse domain contracts and tests. The store/controller are explicitly not production-eligible. Keep Host Authority revocation separate from the Execution & Budget Ledger anchor domain. |
+| Windows identity / installation probes | `runtime/authority/windows/windows-process-principal-provider.mjs`, `windows-installation-scope-provider.mjs`, and `windows-host-authority-readonly-inventory-v0.1.mjs` | Read-only observations only. An authenticated OS process principal is not automatically an enrolled human operator or project authority; installation scope is not a trust anchor. |
+| Host Authority preflight | `runtime/authority/host-authority-provider-preflight-v0.1.mjs` | Preserve all 43 required roles and the fail-closed evaluator. Its maximum clear outcome is `READY_FOR_INDEPENDENT_REVIEW`, not production authorization. |
+| Provider selection | `runtime/host/model-task-execution-router.mjs` on provider-routing candidate lines | Keep model-provider selection separate from task-to-project routing and operation authority. No silent fallback; provider identity is fixed for an attempt. |
+
+## 4. Important composition seam: synchronous policy vs fresh authorization
+
+PR #6 requires `readPolicyProvider.resolveVerifiedReadPolicy({ taskRef })` to be synchronous. The read-only adapter invokes it in `validateInput()` during PLAN and again during EXECUTE, including inside the task path lock. An asynchronous Named Pipe call cannot be placed behind this synchronous port.
+
+The safe division is:
+
+1. The host resolves and verifies the Task Manifest, Project Mandate, project binding, consent and revocation state. It derives an immutable, task/manifest-bound **effective read-policy projection** by intersecting the requested operation/path set with the mandate, project policy and fixed host allowlist. That projection is supplied synchronously to PR #6's read-policy port. It is not model-supplied and cannot widen authority.
+2. Fresh authorization remains a separate operation. The trusted Project Runtime session and existing Broker must obtain/validate the current authorization decision at the required PLAN/EXECUTE boundary; the adapter must receive a host-authenticated authorization context. The current authority decision must not be reduced to the cached path projection.
+3. If the Windows Host Authority service is reached over a pipe, any asynchronous peer/session/operation authorization must happen through the trusted resolver/Broker execution path, before filesystem access. Do not hide asynchronous work inside `resolveVerifiedReadPolicy()` or relax the adapter's sync requirement to make an unqualified transport fit.
+4. The path-policy projection, authorization result, lease, taskRef, manifest digest, projectRef and worktree binding must agree. Policy drift, stale task, expiry, revocation, lease loss or identity mismatch returns a typed deny/unavailable result.
+
+This is an integration requirement, not a claim that the current PR #6 synthetic authority ports already meet the production Host Authority contract.
+
+## 5. Route and authority are distinct
+
+The verified Task Route binds a `taskRef` to a host-selected `projectRef`, manifest digest, installation scope and signed Project Binding receipt. It tells Cormia **where** the task is routed. The Project Mandate, consent, revocation, host policy and per-operation authorization decide **whether** it may execute. The model-provider Router decides **which pre-approved model binding** handles an attempt. None of these may substitute for another.
+
+In particular:
+- `resolveVerifiedTaskRoute({ taskRef })` is not a general task-authority or operation-authorization port.
+- The model-task execution Router is not a Windows host worker or an IPC transport.
+- A signed route receipt does not authorize file reads/writes, tests, Git, process control or network access.
+- The model never chooses `projectRef`, repository root, worktree root, Windows path, authority provider, route, model profile or resource class.
+
+## 6. Remote source gaps to reconcile before coding the service bridge
+
+A recursive Git tree inspection of `work/reconcile-exp-generalization-20261212` and direct file fetches confirm that the published branch contains the JavaScript inventory/provider candidates and the service-identity discovery PowerShell probe, but not the native service/pipe source artifacts referred to by the design documents. The following exact paths were not present in the queried remote branch:
+
+- `runtime/authority/windows/host-authority-composition.mjs` (the provider-graph contract describes this root as present, but the branch tree fetch did not find it);
+- `runtime/authority/windows/host-authority-provider-composition.mjs` (the contract intentionally keeps the production provider graph absent);
+- `runtime/authority/windows/native/windows-host-authority-package-verifier-v0.1.cs`;
+- `runtime/authority/windows/native/windows-host-authority-service-host-v0.1.cs`;
+- `runtime/authority/windows/native/windows-named-pipe-peer-token-authenticator-v0.1.cs`;
+- `runtime/authority/windows/native/windows-named-pipe-ipc-server-v0.1.cs`;
+- `runtime/authority/windows/windows-native-host-authority-ipc-client-v0.1.mjs`;
+- `runtime/authority/windows/windows-host-authority-project-session-provider-v0.1.mjs`;
+- `runtime/authority/windows/windows-host-authority-workspace-write-adapter-v0.1.mjs`;
+- `runtime/reference-worker/windows-native-git-task-worktree-write-adapter.mjs`.
+
+This is a **remote-source availability finding only**. Some files may exist in an uncommitted local worktree or another repository. Recover their exact authoritative location, bytes, hashes, tests and revision before deciding whether to reuse or implement them. Do not recreate the Named Pipe implementation from a summary or assume the Remote Witness Protocol is the task-execution transport. The Remote Witness work is a separate protocol/evidence domain.
+
+## 7. Host Authority gate — keep the BLOCKED result
+
+The 43-role preflight is intentionally non-activating. The 2026-12-16 published evidence describes a local, dirty candidate checkout and classifies its observation as `observed-untrusted-candidate / not-authorized`: neither `CormiaHostAuthority` nor `CormiaRuntime` was registered; service identity, service ACL and package-integrity proof were missing; the protected provider-composition module was absent; the preflight returned `BLOCKED` with 304 blockers. That report counted 33 mapped / 10 unmapped source roles in that specific dirty local snapshot. Those counts are not a clean-checkout attestation or a live statement about the host today.
+
+The separate source-map CI result (43 tests passing on the hosted Windows runner) proves the read-only collector and evaluator contracts only. It does not qualify the local PC, a production service, the native pipe, key custody, operator consent, provider identity or any role as production-eligible.
+
+The documented ten unmapped roles in the 2026-12-16 observation were:
+- `host.operator.consent`;
+- `project.registration-verifier`;
+- `project.consent.receipt-verifier`;
+- `project.mandate.revocation`;
+- `project.host-policy`;
+- `immortal.gov29.canonical-replay`;
+- `immortal.operation-decision-evidence`;
+- `task.result-verifier`;
+- `task.evidence-writer`;
+- `resource.independent-lease-provider`.
+
+Do not fill these roles with fixture providers or wrapper flags. A production provider graph remains absent until every required role has an independent, host-bound, identity-verified provider and qualifying evidence.
+
+## 8. Required integration sequence
+
+1. **Recover source of truth.** Locate the native Named Pipe/server, package verifier, peer authenticator, Host Authority service and Runtime-side client that are referenced in prior notes. Verify source hashes, tests, owner/revision and whether they are local-only. Reconcile Notion against actual Git paths.
+2. **Freeze the typed Host Authority contract.** Define the exact peer identity/process binding, authenticated request envelope, frame limits, request IDs, replay/idempotency, timeout, cancellation, close/recovery and bounded response types. Keep route read-only to Runtime; keep route/catalog writer and signing keys inside Host Authority.
+3. **Close the independent authority graph.** Resolve every provider role in the 43-role preflight, including operator identity/consent, mandate and Project Binding verification, PNC/GOV-29 operation decisions, revocation/anti-rollback, host policy, task manifest admission, result verification, evidence writing, resource lease, worktree/native operations and trusted package/service identity.
+4. **Compose one project Runtime.** Adapt the production Host Authority session and current operation decisions to the existing trusted Project Resolver, Task Authority and Broker contracts. Reuse PR #6's Project Runtime/TaskWorktreeManager and read-only adapters; expose no second Broker. Preserve the synchronous policy projection and perform fresh asynchronous authorization at the trusted operation boundary.
+5. **Add write/test profiles only after authorization and OS confinement.** The current PR #6 scope is read-only. Candidate create/replace/test adapters elsewhere in the branch are not activated merely by existing. Native path/handle safety, exact task-worktree scope, fixed test profiles, resource leases, no-network/container limits, revocation and cleanup/crash recovery need their own qualification.
+6. **Add the local worker lifecycle.** Only after the Host Authority service and protected runtime are real, define a host-owned task intake/queue and worker lifecycle with expiry, cancellation, replay protection, durable task journal and independent evidence. Do not expose a generic inbound HTTP listener or arbitrary shell/PowerShell API. Prefer a local, authenticated typed IPC boundary; the worker should poll/consume a host-controlled task queue rather than become a public GitHub runner.
+7. **Qualify models separately.** Use the host model Router for provider selection and fixed attempt identity. A direct Colibrì inference, Router inference, task-worktree read, project write/test, OS isolation and provider-neutral Granite/Colibrì selection are separate proof gates. Never infer one from another.
+
+## 9. Acceptance evidence
+
+A future implementation must provide separate evidence packets for:
+- source provenance and native package/service identity;
+- pipe ACL, actual peer token and process-image binding, replay and lifecycle behavior;
+- all 43 provider roles, including independent trust anchors and operator-consent/revocation;
+- signed route and manifest/mandate/Project Binding equality;
+- Broker PLAN/EXECUTE authorization and policy/authority drift rejection;
+- task-worktree root/path/reparse/handle race behavior on actual Windows;
+- resource lease, fixed test profile, cancellation, crash recovery and cleanup;
+- independent evidence write/read-back;
+- live Colibrì and Granite provider qualification, without fallback;
+- first autonomous task on a neutral repository, completed with verifiable source/test evidence.
+
+Hosted CI, synthetic fixtures, local Windows qualification and live model execution must remain clearly separate.
+
+## 10. Explicit non-actions and preserved boundaries
+
+- No self-hosted runner is registered on public `LiberoNuvola/Cormia`.
+- No private control-plane repository or remote job service is created by this document.
+- No Windows service, pipe, DACL, package, installer, key, pin, operator enrollment, mandate, consent receipt or TPM NV index is installed/created/changed.
+- No GitHub branch is merged, reset or rebased by this document.
+- PR #5 and PR #6 remain separate and unmerged.
+- No changes to IMMORTAL Plutus V3, Reveal semantics, PRE-RICH 500× economic logic or Arb Agent.
+- The existing `tools/local-windows` package remains a development-checkout manager; its installation remains on HOLD until the host inventory/reuse review is completed.
+
+**Conclusion:** the next code change should not be a new runner. It should be a source-reconciled, typed Host Authority ↔ existing Project Runtime integration, using the existing single Broker and preserving the 43-role fail-closed gate.
