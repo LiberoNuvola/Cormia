@@ -419,3 +419,22 @@ Then rerun the same isolated Router probe. Acceptance still requires the live mo
 **Classification:** `LIVE_ROUTER_PROVIDER_DISCOVERY_PASS / LIVE_ROUTER_SELECTION_PASS_WITH_SINGLE_SYNTHETIC_CANDIDATE / SELECTION_RECEIPT_WRITE_READBACK_PASS / PRE_INFERENCE_CHECKPOINT_PASS / LIVE_COLIBRI_GENERATION_PASS / PROJECT_RUNTIME_STATUS_FIXTURE_INVALID / RUNTIME_EXECUTE_NOT_ENTERED / TASK_RECOVERY_REQUIRED_IN_DISPOSABLE_STORE / ROUTER_END_TO_END_NOT_PASSED`.
 
 This was a harness-only issue identified from the observed call counts and the registry's existing status precondition. No Cormia source code was changed by the probe. No project file was read or written. No automatic fallback or cloud routing was used. PR #5 remains OPEN / DRAFT and unmerged.
+
+## Live Router smoke: provider-health freshness ordering correction (2026-12-19)
+
+The live Router smoke reached the real Colibri provider health probe but was blocked before host model selection: the observed counters were `health=1`, `resolveSelection=0`, `writeReceipt=0`, and `generate=0`. The Supervisor's Task Store recorded a blocked outcome with no evidence, so this run did not qualify Router selection.
+
+Root cause was in `runtime/host/model-task-execution-router.mjs`: the Router captured `evaluatedAt` before invoking provider `health()`, then compared the provider's `observedAt` against that earlier timestamp. The Colibri adapter timestamps the health observation at the beginning of its HTTP model-list probe; because the HTTP response returns after the Router's earlier timestamp, the observation can appear to be from the future and be rejected as stale. The same ordering existed in the post-selection health recheck.
+
+Correction committed on this branch:
+- Commit `ad563b799a664a56343f472f65ad8c4dd3595a33`: capture the evaluation time only after the initial provider health probes have completed, then assess freshness.
+- Apply the same ordering to the selected-provider confirmation probe.
+- Keep the existing maximum health age, readiness requirement, selection-policy contract, durable receipt, checkpoint, and no-fallback behavior unchanged.
+- Commit `13a86b0a473ca370abc15ca769eb7b71897a61a6`: add a regression test where a live-style health observation is timestamped before a delayed response; verify both initial eligibility and the second health check.
+
+Verification at documentation update:
+- Colibri push run #67: PASS; syntax and the configured transport/provider/gateway/Runtime test step completed successfully.
+- Colibri pull-request run #68: the configured test step completed successfully; overall job was still finalizing.
+- The local live Router smoke has **not yet been rerun against the corrected Router source**.
+
+Remaining live-smoke boundary: the smoke still uses one synthetic Colibri candidate, a synthetic selection resolver and evidence writer, and synthetic Resource Manager, Runtime execution, and result verifier. It does not demonstrate multi-provider selection, actual repository reads/writes, production routing policy, or autonomous coding. PR #5 remains OPEN / DRAFT / UNMERGED.
