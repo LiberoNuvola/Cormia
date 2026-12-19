@@ -465,3 +465,7 @@ Observed:
 Classification: `COLIBRI_ENDPOINT_REACHABLE / GRANITE_EXPECTED_ENDPOINT_NOT_REACHABLE / MULTI_PROVIDER_LIVE_QUALIFICATION_BLOCKED`.
 
 No model server was started, stopped or restarted. No inference was run against Granite. The next step is a read-only process/listening-port/configuration check to identify whether the existing Granite server is stopped or bound to a different endpoint, then a separate resource-feasibility review before any operator-authorized start. The successful Colibri Router smoke remains qualified only as a single-candidate live Router run; no multi-provider selection is claimed.
+
+### Evidence reference repetition clarification — 2026-12-19
+
+The repeated `evidence:model-selection:colibri-router-live` value in the final Task Store projection is the same selection receipt linked at two lifecycle points: first on the pre-inference selection checkpoint, then again in the Router's normalized terminal task outcome. The Router writes the receipt only once (`writeReceipt=1`); the Task Store aggregates evidence references from checkpoint and completion events. This matches the current Router behavior of checkpointing selection before inference and appending the selection receipt to the final executor outcome. It is not evidence of a second receipt write or a duplicate inference. The smoke remains PASS; no global evidence deduplication change is proposed by this observation.
