@@ -93,3 +93,35 @@ A second read-only workstation check confirmed the following:
 **Classification:** `LOCAL_ARTIFACTS_PRESENT / PREFLIGHT_PARTIAL / LIVE_INFERENCE_NOT_OBSERVED`.
 
 No model ID has been inferred from the Qwen3 directory name. No runtime files, model files, environment variables, API credentials, service configuration or ports were changed. Granite was not started, stopped or reconfigured. Resume only when authorized Desktop Commander calls are available: run the documented `coli doctor` diagnostic against the exact model directory, inspect the Qwen3 family/engine mapping, start the API on a verified free loopback port, obtain the real `GET /v1/models` ID, then exercise the Cormia adapter with that exact host-pinned ID. Keep the test explicitly local-only with no fallback.
+
+
+## Pinned Colibrì v2.1.0 compatibility cross-check — 2026-12-19
+
+The upstream documentation was checked at the exact installed release tag `v2.1.0`, not against the moving default branch:
+
+- [v2.1.0 GGUF architecture table](https://github.com/JustVugg/colibri/blob/v2.1.0/docs/gguf.md) maps GGUF architecture `qwen3` (dense Qwen3) and `qwen3moe` to the `qwen36` engine.
+- [v2.1.0 Windows launcher](https://github.com/JustVugg/colibri/blob/v2.1.0/c/coli.cmd) documents `coli.cmd doctor --model <model-directory>`; the [v2.1.0 quickstart](https://github.com/JustVugg/colibri/blob/v2.1.0/docs/quickstart.md) describes `doctor` as a read-only diagnostic.
+- [v2.1.0 API guide](https://github.com/JustVugg/colibri/blob/v2.1.0/docs/api.md) documents the loopback OpenAI-compatible server and `GET /v1/models`. The real model ID must be read from the running endpoint; it must not be inferred from the directory name or CI fixture.
+
+**Expected mapping, pending local confirmation:** if the installed GGUF header/config identifies the model as architecture `qwen3`, the expected Colibrì family engine is `qwen36`. The upstream mapping is source-level compatibility evidence only. The local model metadata has not yet been read by `coli doctor`, so local engine resolution is not yet qualified.
+
+### Exact read-only resume diagnostic
+
+On the connected Windows workstation, once authorized Desktop Commander access is restored, run:
+
+```powershell
+& 'E:\AI\colibri-runtime-v2.1.0-verified\coli.cmd' doctor --model 'E:\AI\colibri-models\Qwen3-1.7B-Q4_K_M.colibri'
+```
+
+This is the diagnostic gate only. Do not run `coli setup`, download/import another model, update the runtime, or change backend configuration as part of this check. Capture the full diagnostic output and confirm the resolved family/engine before starting the server.
+
+### Live smoke sequence after the diagnostic passes
+
+1. Recheck listeners and select a genuinely free port; keep the server bound only to `127.0.0.1`.
+2. Start the already-installed model with the pinned v2.1.0 runtime. Do not change CUDA/Vulkan/CPU configuration during this first qualification.
+3. Read `GET /v1/models` and capture the exact returned model ID. That value alone is eligible to become the host-pinned `modelId`; synthetic IDs such as `glm-5.2-colibri` are not valid substitutes.
+4. Send one small direct completion to prove the local server can load and generate with this model.
+5. Exercise the Cormia Colibrì ModelProvider with the same exact ID: health check, one bounded generation, matching response identity, and no fallback.
+6. Only after those pass, run the shared Cormia host composition/Supervisor smoke and retain the Task Store/evidence output proving which provider/model was bound to the attempt.
+
+**Current classification remains:** `LOCAL_ARTIFACTS_PRESENT / PREFLIGHT_PARTIAL / LIVE_INFERENCE_NOT_OBSERVED`. The upstream mapping does not change this status. No local command was run, no model ID was assumed, and no runtime/model/port/configuration was changed by this documentation update.
