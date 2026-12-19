@@ -109,3 +109,6 @@ The factory requires host-owned repository/worktree/base configuration, Trusted 
 The returned runtime can be registered in the existing createLocalProjectApplicationComposition() projectRuntimes list. This does not create a second Broker, Task Authority, Task Store, Runtime Registry or Supervisor.
 
 The new host composition test runs a real temporary Git repository and TaskWorktreeManager through Project Runtime, Capability Broker, Runtime Registry and the existing Application Composition Root, then reads an allowlisted README. Test authority, session and read-policy ports remain synthetic. No production host mandate/key/revocation store or active Windows host bootstrap is created by this component. Do not mark the adapter active in a user's runtime until those trusted ports and host filesystem qualification exist.
+
+
+The host preflight revalidates the exact Task Authority projection and effective read-policy set, then repeats the trusted session authorization for every path immediately before worktree creation. Candidate host-composition tests include revoked/changed task authority, changed policy and denied reauthorization cases. Current PR #6 CI run #18 passes 25/25 on Ubuntu 24.04 and 25/25 on Windows 2022; these remain synthetic host-port tests and do not qualify the user's local Windows installation.
