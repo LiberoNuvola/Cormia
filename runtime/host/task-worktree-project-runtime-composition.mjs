@@ -182,6 +182,27 @@ function validateReadPolicy(value, taskRef, manifestDigest) {
   });
 }
 
+function sameStringSet(left, right) {
+  if (left.length !== right.length) return false;
+  const normalizedLeft = [...left].sort();
+  const normalizedRight = [...right].sort();
+  return normalizedLeft.every((value, index) => value === normalizedRight[index]);
+}
+
+function sameVerifiedTask(left, right) {
+  return left.taskId === right.taskId &&
+    left.manifestDigest === right.manifestDigest &&
+    left.expiresAt === right.expiresAt &&
+    sameStringSet(left.requestedOperations, right.requestedOperations);
+}
+
+function sameReadPolicy(left, right) {
+  return left.taskRef === right.taskRef &&
+    left.manifestDigest === right.manifestDigest &&
+    sameStringSet(left.readableFiles, right.readableFiles) &&
+    sameStringSet(left.listableDirectories, right.listableDirectories);
+}
+
 function safeWorkspaceReceipt(workspace, expectedProjectRef, expectedTaskRef) {
   if (!workspace ||
       workspace.projectRef !== expectedProjectRef ||
@@ -358,7 +379,63 @@ export function createTaskWorktreeProjectRuntimeComposition(options = {}) {
       }
     }
 
-    if (task.expiresAt !== null && Date.parse(task.expiresAt) <= resolveNow(clock)) {
+    let rawCurrentTask;
+    try {
+      rawCurrentTask = await taskAuthorityProvider.revalidateVerifiedTask({
+        taskRef,
+        expectedManifestDigest: task.manifestDigest
+      });
+    } catch {
+      throw new TaskWorktreeProjectRuntimeCompositionError("TASK_AUTHORITY_REVALIDATION_FAILED");
+    }
+    const currentTask = validateVerifiedTask(rawCurrentTask, taskRef);
+    if (!sameVerifiedTask(task, currentTask)) {
+      throw new TaskWorktreeProjectRuntimeCompositionError("TASK_AUTHORITY_CHANGED");
+    }
+    if (currentTask.expiresAt !== null &&
+        Date.parse(currentTask.expiresAt) <= resolveNow(clock)) {
+      throw new TaskWorktreeProjectRuntimeCompositionError("TASK_AUTHORITY_EXPIRED");
+    }
+
+    let rawCurrentPolicy;
+    try {
+      rawCurrentPolicy = readPolicyProvider.resolveVerifiedReadPolicy({ taskRef });
+    } catch {
+      throw new TaskWorktreeProjectRuntimeCompositionError("VERIFIED_READ_POLICY_REVALIDATION_FAILED");
+    }
+    if (rawCurrentPolicy && typeof rawCurrentPolicy.then === "function") {
+      throw new TaskWorktreeProjectRuntimeCompositionError(
+        "VERIFIED_READ_POLICY_MUST_BE_SYNCHRONOUS"
+      );
+    }
+    const currentPolicy = validateReadPolicy(
+      rawCurrentPolicy,
+      taskRef,
+      currentTask.manifestDigest
+    );
+    if (!sameReadPolicy(policy, currentPolicy)) {
+      throw new TaskWorktreeProjectRuntimeCompositionError("VERIFIED_READ_POLICY_CHANGED");
+    }
+
+    for (const request of checks) {
+      let verdict;
+      try {
+        verdict = await session.authorizeOperation(request);
+      } catch {
+        throw new TaskWorktreeProjectRuntimeCompositionError(
+          "TASK_WORKSPACE_OPERATION_REAUTHORIZATION_UNAVAILABLE"
+        );
+      }
+      if (!verdict || verdict.allowed !== true ||
+          verdict.operation !== request.operation) {
+        throw new TaskWorktreeProjectRuntimeCompositionError(
+          "TASK_WORKSPACE_OPERATION_NOT_AUTHORIZED"
+        );
+      }
+    }
+
+    if (currentTask.expiresAt !== null &&
+        Date.parse(currentTask.expiresAt) <= resolveNow(clock)) {
       throw new TaskWorktreeProjectRuntimeCompositionError("TASK_AUTHORITY_EXPIRED");
     }
 
