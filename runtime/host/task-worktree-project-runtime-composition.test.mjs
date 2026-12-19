@@ -37,6 +37,8 @@ async function git(args, cwd) {
 async function makeHarness({
   authorize = () => true,
   readPolicy = null,
+  readPolicySequence = null,
+  revalidateTask = null,
   requestedOperations = ["workspace.list", "workspace.read"],
   expiresAt = null
 } = {}) {
@@ -78,6 +80,7 @@ async function makeHarness({
       if (taskRef !== TASK_REF || expectedManifestDigest !== MANIFEST_DIGEST) {
         throw new Error("task binding mismatch");
       }
+      if (revalidateTask) return revalidateTask({ taskRef, expectedManifestDigest, task });
       return task;
     }
   };
@@ -103,10 +106,14 @@ async function makeHarness({
       });
     }
   };
+  const policies = readPolicySequence ?? [policy];
+  let policyReadCount = 0;
   const readPolicyProvider = {
     resolveVerifiedReadPolicy({ taskRef }) {
       if (taskRef !== TASK_REF) throw new Error("unknown task policy");
-      return policy;
+      const index = Math.min(policyReadCount, policies.length - 1);
+      policyReadCount += 1;
+      return policies[index];
     }
   };
   const composition = createTaskWorktreeProjectRuntimeComposition({
@@ -134,6 +141,7 @@ async function makeHarness({
     task,
     policy,
     authorizationCalls,
+    get policyReadCount() { return policyReadCount; },
     composition,
     async cleanup() {
       await rm(tempRoot, { recursive: true, force: true });
@@ -386,6 +394,90 @@ test("fails closed on an asynchronous read-policy provider before creating the w
       access(h.worktreeBasePath),
       { code: "ENOENT" }
     );
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("does not create a worktree when Task Authority revalidation fails", async () => {
+  const h = await makeHarness({
+    revalidateTask: async () => {
+      throw new Error("task grant was revoked during preflight");
+    }
+  });
+  try {
+    await assert.rejects(
+      h.composition.prepareTaskWorkspace({ taskRef: TASK_REF }),
+      { code: "TASK_AUTHORITY_REVALIDATION_FAILED" }
+    );
+    await assert.rejects(access(h.worktreeBasePath), { code: "ENOENT" });
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("does not create a worktree when the verified task projection changes", async () => {
+  const h = await makeHarness({
+    revalidateTask: async ({ task }) => ({
+      ...task,
+      requestedOperations: ["workspace.read"]
+    })
+  });
+  try {
+    await assert.rejects(
+      h.composition.prepareTaskWorkspace({ taskRef: TASK_REF }),
+      { code: "TASK_AUTHORITY_CHANGED" }
+    );
+    await assert.rejects(access(h.worktreeBasePath), { code: "ENOENT" });
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("does not create a worktree when the effective read policy changes during preflight", async () => {
+  const initialPolicy = {
+    taskRef: TASK_REF,
+    manifestDigest: MANIFEST_DIGEST,
+    readableFiles: ["README.md"],
+    listableDirectories: ["."]
+  };
+  const changedPolicy = {
+    taskRef: TASK_REF,
+    manifestDigest: MANIFEST_DIGEST,
+    readableFiles: ["src/other.mjs"],
+    listableDirectories: ["src"]
+  };
+  const h = await makeHarness({
+    readPolicy: initialPolicy,
+    readPolicySequence: [initialPolicy, changedPolicy]
+  });
+  try {
+    await assert.rejects(
+      h.composition.prepareTaskWorkspace({ taskRef: TASK_REF }),
+      { code: "VERIFIED_READ_POLICY_CHANGED" }
+    );
+    assert.equal(h.policyReadCount, 2);
+    await assert.rejects(access(h.worktreeBasePath), { code: "ENOENT" });
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("re-authorizes every read path immediately before creating a worktree", async () => {
+  let authorizationCount = 0;
+  const h = await makeHarness({
+    authorize: () => {
+      authorizationCount += 1;
+      return authorizationCount <= 2;
+    }
+  });
+  try {
+    await assert.rejects(
+      h.composition.prepareTaskWorkspace({ taskRef: TASK_REF }),
+      { code: "TASK_WORKSPACE_OPERATION_NOT_AUTHORIZED" }
+    );
+    assert.equal(authorizationCount, 3);
+    await assert.rejects(access(h.worktreeBasePath), { code: "ENOENT" });
   } finally {
     await h.cleanup();
   }
