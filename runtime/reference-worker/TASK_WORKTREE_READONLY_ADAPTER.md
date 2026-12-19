@@ -104,3 +104,82 @@ Local Linux unit result recorded during implementation: 14/14 tests passed. This
 - This module is not yet registered by the user's active host bootstrap. Production activation must wait for the real read-policy provider to be sourced from verified authority state and for Windows host qualification.
 
 Next gate: run the adapter through the real Project Runtime and Broker with a trusted read-policy provider, create/resolve the task worktree on the Windows host, and have Colibrì read the actual README from that worktree. Keep write, replace, test, merge, deploy and all domain repositories outside this slice.
+
+
+## 7. Host Project Runtime composition
+
+runtime/host/task-worktree-project-runtime-composition.mjs now exports createTaskWorktreeProjectRuntimeComposition(). This is the intended host composition seam for one project. It composes, without duplicating them:
+
+- the existing TaskWorktreeManager, using repository path, worktree base and base ref fixed by host configuration;
+- the two read-only operation adapters in this document;
+- the existing createProjectRuntime() and its single Plan–Execute Capability Broker;
+- the host-supplied TrustedProjectResolver, Task Authority Provider, Resource Admission Provider and synchronous effective read-policy provider.
+
+The factory is inert. It does not initialize Git, create a worktree, start a model, start the Supervisor, or start a service. Its prepareTaskWorkspace({ taskRef }) host method:
+
+1. loads the task projection from the existing Task Authority Provider;
+2. checks task identity, manifest digest, requested operation set and expiry;
+3. creates the existing trusted project task session;
+4. resolves the current effective read policy and requires its manifest digest to match;
+5. confirms each exact file/directory operation and path with the trusted session's authorizeOperation();
+6. creates the detached task worktree only after those checks pass;
+7. returns a receipt without disclosing the absolute worktree or repository path.
+
+The Project Runtime is returned as composition.runtime. A host may register that runtime in createLocalProjectApplicationComposition() by adding { projectRef, runtime: composition.runtime } to its existing projectRuntimes list. The outer Application Composition Root still owns Task Stores, the shared Task Routing Provider and Supervisor construction. This helper does not create those components.
+
+### Host wiring example
+
+    const taskProject = createTaskWorktreeProjectRuntimeComposition({
+      projectRef,
+      repositoryRef,
+      repositoryPath: hostPinnedRepositoryPath,
+      worktreeBasePath: hostPinnedWorktreeBasePath,
+      baseRef: hostSelectedBaseRef,
+      trustedProjectResolver,
+      taskAuthorityProvider,
+      resourceAdmissionProvider,
+      resourceProvider,
+      readPolicyProvider
+    });
+
+    const application = createLocalProjectApplicationComposition({
+      projectRuntimes: [
+        { projectRef, runtime: taskProject.runtime }
+      ],
+      projectStores,
+      taskRoutingProvider,
+      supervisorLockPath,
+      modelTaskExecutionRouter
+    });
+
+    // During host task intake, after the task is verified and accepted:
+    await taskProject.prepareTaskWorkspace({ taskRef });
+
+All names ending in hostPinned / hostSelected above are values captured by trusted host configuration, never task/model inputs. The host must retain the returned taskProject object privately; the model receives only the ordinary task planning/execution interface and cannot call prepareTaskWorkspace() or removeTaskWorkspace() directly.
+
+### Important trust limitation
+
+The factory does not implement a production manifest verifier, project mandate signer, consent flow, signing-key store, revocation anchor or host read-policy database. readPolicyProvider.resolveVerifiedReadPolicy({ taskRef }) must be a synchronous host-owned port that reads the current authenticated effective policy (task manifest intersect project mandate/child authority intersect fixed host allowlist). The Broker rechecks it during PLAN and EXECUTE. The synchronous requirement follows from the existing Broker's synchronous adapter validateInput() contract; do not make the provider return a Promise or cache an unauthenticated model claim.
+
+The host Task Authority and Trusted Project Resolver remain the source of task/project binding and operation authorization. A green synthetic test is not a production authority implementation.
+
+### Composition verification
+
+runtime/host/task-worktree-project-runtime-composition.test.mjs checks the real temporary Git repository and real TaskWorktreeManager, then reads the README by running:
+- the existing Project Runtime;
+- the existing Plan–Execute Capability Broker;
+- the existing Runtime Registry and Local Project Application Composition Root.
+
+The test also proves denied path authorization, unsupported requested capability, asynchronous read-policy provider and expired task authority fail before worktree creation. Its authority/session/read-policy ports are test doubles. It does not invoke Colibrì or prove the operator's active Windows host bootstrap.
+
+## 8. Next production gate
+
+This is now a reusable host composition seam and a synthetic end-to-end route through the existing Application Composition Root. It is not yet a live Windows host integration. Before enabling it in the user's active application, the actual host must supply:
+
+- a manifest/task authority provider whose authenticity and revocation state are independently established;
+- a Trusted Project Resolver bound to the exact project, repository and standing mandate;
+- a synchronous read-policy projection backed by that verified authority state;
+- host-pinned repository and worktree-base paths;
+- a Windows qualification of reparse points, case/Unicode aliases and local process races.
+
+The next live smoke is: prepare one approved task worktree, ask the selected local provider to propose a single workspace.read for the allowlisted README, dispatch it through the real Project Runtime Registry and Broker, and verify the returned file digest. Keep all write/test/Git/network operations disabled. No inference provider process should be started by composition.
