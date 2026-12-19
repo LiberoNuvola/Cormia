@@ -451,3 +451,17 @@ Important scope qualification:
 - Resource Manager snapshot/lease, project Runtime execution, and result verification remained synthetic. The test did not read the actual repository README, write code, run project tests, or complete an autonomous coding change.
 - The task's evidence refs contain the selection receipt twice: once from the selection checkpoint and again in the final Router outcome. The task is completed and the smoke's assertions passed, but the duplicate reference should be reviewed separately for journal evidence normalization/idempotency; no journal behavior was changed as part of this smoke.
 - No changes were made to the primary Cormia worktree, `main`, IMMORTAL, PRE-RICH, Arb Agent, V3, Reveal semantics, or the 500× rule. PR #5 remains OPEN / DRAFT / UNMERGED.
+
+## Host preflight for live multi-provider qualification — 2026-12-19
+
+A read-only endpoint check was run on the Windows workstation after the successful live Colibri Router smoke.
+
+Observed:
+- Colibri at `http://127.0.0.1:18081/v1/models`: reachable; advertised model ID `qwen3-1.7b-colibri`.
+- Granite at `http://127.0.0.1:18080/v1/models`: not reachable; the TCP connection was refused/unavailable at that endpoint. This proves only that the expected endpoint was not listening/reachable at check time; it does not prove that the Granite model/runtime is absent or uninstalled.
+- Host RAM free: 3.97 GB.
+- NVIDIA GeForce RTX 3050: 8192 MiB total VRAM, 4406 MiB used, 3637 MiB free at the time of the snapshot.
+
+Classification: `COLIBRI_ENDPOINT_REACHABLE / GRANITE_EXPECTED_ENDPOINT_NOT_REACHABLE / MULTI_PROVIDER_LIVE_QUALIFICATION_BLOCKED`.
+
+No model server was started, stopped or restarted. No inference was run against Granite. The next step is a read-only process/listening-port/configuration check to identify whether the existing Granite server is stopped or bound to a different endpoint, then a separate resource-feasibility review before any operator-authorized start. The successful Colibri Router smoke remains qualified only as a single-candidate live Router run; no multi-provider selection is claimed.
