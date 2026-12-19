@@ -98,3 +98,17 @@ The Model Task and application composition factories accept either:
 - one already-composed Core `resourceProvider.withLease()` instance.
 
 The second path lets a host reuse the existing `createImmortalResourceProvider()` bridge, which wraps the fixed IMMORTAL ResourceManager operation mapping, without making the Gateway import IMMORTAL types or creating a duplicate provider. Exactly one form must be supplied. The application-composition integration test now uses the real bridge code and a synthetic ResourceManager object; this proves the adapter wiring and fixed `agent-inference → model-inference` mapping, not live Windows telemetry or enforcement.
+
+
+## Task Worktree Project Runtime Composition
+
+runtime/host/task-worktree-project-runtime-composition.mjs exports createTaskWorktreeProjectRuntimeComposition(). It composes the existing TaskWorktreeManager and the task-worktree workspace.list / workspace.read adapters into the existing Core createProjectRuntime() and its one Plan–Execute Capability Broker.
+
+The factory requires host-owned repository/worktree/base configuration, Trusted Project Resolver, Task Authority Provider, Resource Admission Provider and a synchronous effective read-policy provider. Construction is inert. The host-only prepareTaskWorkspace() method loads the verified task, checks expiry and requested operations, creates the trusted project session, checks each exact path through authorizeOperation(), and only then creates the detached task worktree. It returns a sanitized workspace receipt without an absolute path.
+
+The returned runtime can be registered in the existing createLocalProjectApplicationComposition() projectRuntimes list. This does not create a second Broker, Task Authority, Task Store, Runtime Registry or Supervisor.
+
+The new host composition test runs a real temporary Git repository and TaskWorktreeManager through Project Runtime, Capability Broker, Runtime Registry and the existing Application Composition Root, then reads an allowlisted README. Test authority, session and read-policy ports remain synthetic. No production host mandate/key/revocation store or active Windows host bootstrap is created by this component. Do not mark the adapter active in a user's runtime until those trusted ports and host filesystem qualification exist.
+
+
+The host preflight revalidates the exact Task Authority projection and effective read-policy set, then repeats the trusted session authorization for every path immediately before worktree creation. Candidate host-composition tests include revoked/changed task authority, changed policy and denied reauthorization cases. Current PR #6 CI run #18 passes 25/25 on Ubuntu 24.04 and 25/25 on Windows 2022; these remain synthetic host-port tests and do not qualify the user's local Windows installation.

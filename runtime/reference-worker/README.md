@@ -7,6 +7,7 @@
 **Resource Manager adapter:** [local lease wrapper contract](./LOCAL_RESOURCE_MANAGER_ADAPTER.md)  
 **Evolution Manager adapter:** [run-bound candidate lifecycle contract](./LOCAL_EVOLUTION_MANAGER_ADAPTER.md)  
 **Coding Workspace read-only adapter:** [host-scoped file and directory allowlist](./LOCAL_CODING_WORKSPACE_READONLY_ADAPTER.md)
+**Task Worktree read-only adapter:** [task-scoped read/list contract](./TASK_WORKTREE_READONLY_ADAPTER.md)
 
 The local IMMORTAL Agent v0.8.0 is a prototype and potential starting point, not yet AEP-conformant. The component map and four narrow adapter compatibility slices have now been source-reviewed and smoke-tested. The next work is to freeze the local AEP Task Manifest/capability/evidence contract and recovery model before wiring any adapter into an Agent execution loop; this is not a greenfield rewrite.
 
