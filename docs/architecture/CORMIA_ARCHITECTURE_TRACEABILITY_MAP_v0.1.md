@@ -234,3 +234,12 @@ The host Model Task Composition Factory and Local Project Application Compositio
 This enables direct reuse of the existing `createImmortalResourceProvider()` reference-worker bridge without importing IMMORTAL ResourceManager into the Gateway. The bridge fixes `agent-inference → model-inference` mapping; the Gateway remains dependent only on the generic Core Resource Provider contract.
 
 The host CI now includes the IMMORTAL ResourceManager adapter and provider-composition contract suites. The integrated Application Composition test invokes the actual bridge code with a synthetic ResourceManager, verifying lease snapshot/acquire/release and the fixed operation mapping. Classification remains synthetic adapter integration, not live Windows ResourceManager enforcement or OS quota proof.
+
+
+## Task-worktree-scoped read-only Project Runtime — candidate slice
+
+**Classification: REUSE / INTEGRATE, candidate-only.** The source slice adds a task-scoped `workspace.list` / `workspace.read` adapter and a host composition factory that reuse the existing Git Task Worktree Manager, Project Runtime and Plan–Execute Capability Broker. It closes the mismatch between the legacy read-only Coding Workspace adapter (root checkout) and the need to read only inside a verified per-task worktree.
+
+The composition preflights the exact Task Authority projection, standing project session and synchronous effective read policy, then revalidates task/manifest/policy and repeats operation authorization before creating the detached task worktree. The model receives neither repository/worktree paths nor the host-only prepare/remove methods. The operation adapter revalidates the allowlist and task digest during PLAN/EXECUTE and performs bounded handle-based reads/listing.
+
+The slice exposes **only** `workspace.list` and `workspace.read`. It does not enable writes, tests, shell, Git mutation, merge, network, release or deployment. Tests include a real temporary Git repository/worktree and full in-process Project Runtime/Broker composition, but trust providers and application composition fixtures are synthetic. Classification remains candidate-only; this is not a real Windows/Host Authority/live-model end-to-end proof. See `runtime/reference-worker/TASK_WORKTREE_READONLY_ADAPTER.md`.

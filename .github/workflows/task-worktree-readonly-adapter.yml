@@ -1,0 +1,54 @@
+name: Task Worktree Read-only Workspace Adapter
+
+on:
+  push:
+    branches:
+      - work/windows-host-execution-bridge-crosswalk-20261219
+    paths:
+      - "runtime/reference-worker/task-worktree-readonly-operation-adapters.mjs"
+      - "runtime/reference-worker/task-worktree-readonly-operation-adapters.test.mjs"
+      - "runtime/reference-worker/task-worktree-readonly-operation-adapters.integration.test.mjs"
+      - "runtime/reference-worker/git-task-worktree-manager.mjs"
+      - "runtime/host/task-worktree-project-runtime-composition.mjs"
+      - "runtime/host/task-worktree-project-runtime-composition.test.mjs"
+      - "runtime/host/local-project-application-composition.mjs"
+      - "runtime/host/llama-cpp-model-task-composition.mjs"
+      - "runtime/host/model-provider-gateway.mjs"
+      - "runtime/core/project-runtime-registry.mjs"
+      - "runtime/core/plan-execute-capability-broker.mjs"
+      - "runtime/core/project-supervisor.mjs"
+      - "runtime/core/project-task-store.mjs"
+      - "runtime/core/model-task-planner.mjs"
+      - "runtime/core/local-resource-provider.mjs"
+      - ".github/workflows/task-worktree-readonly-adapter.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  contracts:
+    name: ${{ matrix.os }} read-only adapter contracts
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    steps:
+      - name: Checkout exact revision
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Check adapter and host composition syntax
+        run: |
+          node --check runtime/reference-worker/task-worktree-readonly-operation-adapters.mjs
+          node --check runtime/host/task-worktree-project-runtime-composition.mjs
+
+      - name: Run read-only, real-worktree and Project Runtime composition tests
+        run: |
+          node --test runtime/reference-worker/task-worktree-readonly-operation-adapters.test.mjs runtime/reference-worker/task-worktree-readonly-operation-adapters.integration.test.mjs runtime/host/task-worktree-project-runtime-composition.test.mjs

@@ -171,3 +171,12 @@ The dedicated Masumi workflow now includes both Registry Service and Payment Ser
 
 
 Evolution Manager now requires the atomic full candidate-tree snapshot v2 port; real host integration and receipt authentication remain open.
+
+
+## Task-worktree-scoped read-only workspace adapter — candidate
+
+`task-worktree-readonly-operation-adapters.mjs` exposes only `workspace.list` and `workspace.read` against the task's host-resolved Git worktree. It requires the existing TaskWorktreeManager and an already verified synchronous effective read-policy provider. It rechecks task/manifest binding, exact file/directory allowlists, lease activity, canonical paths and file identity; output is bounded and UTF-8 only.
+
+The adapter is read-only. It does not expose create/replace/patch/test/build, shell, Git mutation, network, or process control. The associated `createTaskWorktreeProjectRuntimeComposition()` reuses the existing Project Runtime and its single Capability Broker; no second authority, Broker, Supervisor or Task Store is introduced.
+
+**Status: isolated candidate only.** Contract, real temporary-Git-worktree integration and Project Runtime composition tests use synthetic trust providers. Windows GitHub-hosted CI is not evidence that the operator's own Windows Host Authority or production provider graph is active. Production registration remains blocked until the mandate/consent/revocation/read-policy providers and actual host binding are independently qualified. See `TASK_WORKTREE_READONLY_ADAPTER.md`.

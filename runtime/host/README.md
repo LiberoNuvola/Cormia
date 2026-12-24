@@ -98,3 +98,12 @@ The Model Task and application composition factories accept either:
 - one already-composed Core `resourceProvider.withLease()` instance.
 
 The second path lets a host reuse the existing `createImmortalResourceProvider()` bridge, which wraps the fixed IMMORTAL ResourceManager operation mapping, without making the Gateway import IMMORTAL types or creating a duplicate provider. Exactly one form must be supplied. The application-composition integration test now uses the real bridge code and a synthetic ResourceManager object; this proves the adapter wiring and fixed `agent-inference → model-inference` mapping, not live Windows telemetry or enforcement.
+
+
+## Task-worktree read-only Project Runtime — candidate integration
+
+`task-worktree-project-runtime-composition.mjs` composes the existing Project Runtime / Plan–Execute Broker with the existing Git Task Worktree Manager and two task-scoped read adapters: `workspace.list` and `workspace.read`. The host fixes the repository identity, repository path, worktree base and base ref. A host-verified task projection, trusted project session and synchronous effective read-policy provider must all agree before a task worktree is created.
+
+The composition is inert. It does not create a worktree until the host explicitly calls `prepareTaskWorkspace({ taskRef })`; the model is not given that method or any absolute filesystem path. The read adapter revalidates the task manifest digest and exact path allowlist, checks the task-specific worktree root, rejects traversal/reparse paths and performs bounded reads. It exposes no write, test, shell, Git mutation, network or process-control operation.
+
+**Classification: isolated candidate, not production-registered.** Its tests compose the actual Project Runtime/Broker and a real temporary Git worktree with synthetic trusted authority/read-policy providers. They do not prove the production Host Authority graph, real Windows host binding, operator mandate/consent/revocation providers, or end-to-end live model execution. See `runtime/reference-worker/TASK_WORKTREE_READONLY_ADAPTER.md`.
