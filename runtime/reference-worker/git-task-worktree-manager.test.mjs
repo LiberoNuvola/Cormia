@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { execFile as execFileCallback } from "node:child_process";
 import { promisify } from "node:util";
 import {
-  mkdtemp, mkdir, rm, writeFile, symlink, lstat
+  mkdtemp, mkdir, rm, writeFile, symlink, lstat, realpath
 } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -80,7 +80,7 @@ test("creates deterministic detached worktrees separately for different tasks", 
     assert.equal(first.projectRef, PROJECT_REF);
     assert.equal(second.projectRef, PROJECT_REF);
     assert.match(first.workspaceRef, /^workspace:/);
-    assert.equal(path.relative(f.worktreeBasePath, first.rootPath).startsWith(".."), false);
+    assert.equal(path.relative(await realpath(f.worktreeBasePath), first.rootPath).startsWith(".."), false);
 
     const firstTop = (await git(["rev-parse", "--show-toplevel"], first.rootPath)).stdout.trim();
     const secondTop = (await git(["rev-parse", "--show-toplevel"], second.rootPath)).stdout.trim();
@@ -99,7 +99,7 @@ test("host hashes task refs into paths; task text cannot influence filesystem la
     const workspace = await f.manager.createTaskWorkspace({
       taskRef: "../../outside/drive:C:/wallet"
     });
-    assert.equal(path.relative(f.worktreeBasePath, workspace.rootPath).startsWith(".."), false);
+    assert.equal(path.relative(await realpath(f.worktreeBasePath), workspace.rootPath).startsWith(".."), false);
     assert.equal(workspace.rootPath.includes("outside"), false);
     assert.equal(workspace.rootPath.includes("wallet"), false);
     assert.ok((await lstat(workspace.rootPath)).isDirectory());

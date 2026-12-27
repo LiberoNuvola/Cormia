@@ -1,0 +1,500 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  access,
+  mkdtemp,
+  mkdir,
+  rm,
+  writeFile
+} from "node:fs/promises";
+import { execFile as execFileCallback } from "node:child_process";
+import { promisify } from "node:util";
+import os from "node:os";
+import path from "node:path";
+
+import { PLAN_PROPOSAL_CONTRACT_VERSION } from "../core/plan-execute-capability-broker.mjs";
+import { createProjectTaskStore } from "../core/project-task-store.mjs";
+import { createLocalProjectApplicationComposition } from "./local-project-application-composition.mjs";
+import { createTaskWorktreeProjectRuntimeComposition } from "./task-worktree-project-runtime-composition.mjs";
+
+const execFile = promisify(execFileCallback);
+const PROJECT_REF = "project:host-task-worktree";
+const TASK_REF = "task:host-task-worktree:1";
+const REPOSITORY_REF = "LiberoNuvola/Cormia";
+const MANIFEST_DIGEST = "sha256:" + "a".repeat(64);
+const NOW = new Date("2026-12-19T15:00:00.000Z");
+
+async function git(args, cwd) {
+  return execFile("git", args, {
+    cwd,
+    encoding: "utf8",
+    shell: false,
+    windowsHide: true,
+    maxBuffer: 1024 * 1024
+  });
+}
+
+async function makeHarness({
+  authorize = () => true,
+  readPolicy = null,
+  readPolicySequence = null,
+  revalidateTask = null,
+  requestedOperations = ["workspace.list", "workspace.read"],
+  expiresAt = null
+} = {}) {
+  const tempRoot = await mkdtemp(path.join(os.tmpdir(), "cormia-host-task-runtime-"));
+  const repositoryPath = path.join(tempRoot, "repository");
+  const worktreeBasePath = path.join(tempRoot, "task-worktrees");
+  await mkdir(repositoryPath);
+  await git(["init", "--initial-branch=main"], repositoryPath);
+  await git(["config", "core.autocrlf", "false"], repositoryPath);
+  await git(["config", "user.name", "Cormia Test"], repositoryPath);
+  await git(["config", "user.email", "cormia-test@example.invalid"], repositoryPath);
+  await writeFile(
+    path.join(repositoryPath, "README.md"),
+    "# Runtime-bound README\nRead through Project Runtime and Broker.\n",
+    "utf8"
+  );
+  await git(["add", "README.md"], repositoryPath);
+  await git(["commit", "-m", "host task runtime fixture"], repositoryPath);
+
+  const task = Object.freeze({
+    taskId: TASK_REF,
+    manifestDigest: MANIFEST_DIGEST,
+    requestedOperations: Object.freeze([...requestedOperations]),
+    expiresAt
+  });
+  const policy = readPolicy ?? Object.freeze({
+    taskRef: TASK_REF,
+    manifestDigest: MANIFEST_DIGEST,
+    readableFiles: Object.freeze(["README.md"]),
+    listableDirectories: Object.freeze(["."])
+  });
+  const authorizationCalls = [];
+  const taskAuthorityProvider = {
+    async loadVerifiedTask(taskRef) {
+      if (taskRef !== TASK_REF) throw new Error("unknown task");
+      return task;
+    },
+    async revalidateVerifiedTask({ taskRef, expectedManifestDigest }) {
+      if (taskRef !== TASK_REF || expectedManifestDigest !== MANIFEST_DIGEST) {
+        throw new Error("task binding mismatch");
+      }
+      if (revalidateTask) return revalidateTask({ taskRef, expectedManifestDigest, task });
+      return task;
+    }
+  };
+  const trustedProjectResolver = {
+    async createTaskSession(verifiedTask) {
+      if (verifiedTask.taskId !== TASK_REF ||
+          verifiedTask.manifestDigest !== MANIFEST_DIGEST) {
+        return { authorized: false, reason: "TASK_PROJECT_BINDING_MISMATCH" };
+      }
+      return Object.freeze({
+        authorized: true,
+        taskId: TASK_REF,
+        manifestDigest: MANIFEST_DIGEST,
+        async authorizeOperation(request) {
+          authorizationCalls.push({ ...request });
+          const allowed = authorize(request);
+          return {
+            allowed,
+            reason: allowed ? "HOST_TASK_POLICY_ALLOWED" : "HOST_TASK_POLICY_DENIED",
+            operation: request.operation
+          };
+        }
+      });
+    }
+  };
+  const policies = readPolicySequence ?? [policy];
+  let policyReadCount = 0;
+  const readPolicyProvider = {
+    resolveVerifiedReadPolicy({ taskRef }) {
+      if (taskRef !== TASK_REF) throw new Error("unknown task policy");
+      const index = Math.min(policyReadCount, policies.length - 1);
+      policyReadCount += 1;
+      return policies[index];
+    }
+  };
+  const composition = createTaskWorktreeProjectRuntimeComposition({
+    projectRef: PROJECT_REF,
+    repositoryRef: REPOSITORY_REF,
+    repositoryPath,
+    worktreeBasePath,
+    baseRef: "main",
+    trustedProjectResolver,
+    taskAuthorityProvider,
+    resourceAdmissionProvider: {
+      async resolveRequirement() {
+        return { required: false };
+      }
+    },
+    readPolicyProvider,
+    clock: () => new Date(NOW),
+    idFactory: () => "plan:task-worktree-runtime-test"
+  });
+
+  return {
+    tempRoot,
+    repositoryPath,
+    worktreeBasePath,
+    task,
+    policy,
+    authorizationCalls,
+    get policyReadCount() { return policyReadCount; },
+    composition,
+    async cleanup() {
+      await rm(tempRoot, { recursive: true, force: true });
+    }
+  };
+}
+
+function readProposal() {
+  return {
+    contractVersion: PLAN_PROPOSAL_CONTRACT_VERSION,
+    steps: [{
+      operation: "workspace.read",
+      input: { path: "README.md" },
+      relativePath: "README.md"
+    }]
+  };
+}
+
+test("composes the existing Project Runtime Broker with a real task worktree and reads an allowlisted README", async () => {
+  const h = await makeHarness();
+  try {
+    assert.deepEqual(h.composition.operationIds, ["workspace.list", "workspace.read"]);
+    const workspace = await h.composition.prepareTaskWorkspace({ taskRef: TASK_REF });
+    assert.equal(workspace.projectRef, PROJECT_REF);
+    assert.equal(workspace.taskRef, TASK_REF);
+    assert.equal(workspace.state, "ready");
+    assert.equal("rootPath" in workspace, false);
+    assert.equal("repositoryPath" in workspace, false);
+
+    const prepared = await h.composition.runtime.preparePlan({
+      taskRef: TASK_REF,
+      proposal: readProposal()
+    });
+    assert.equal(prepared.accepted, true);
+    assert.equal(prepared.state, "READY");
+
+    const executed = await h.composition.runtime.executePlan({
+      taskRef: TASK_REF,
+      planRef: prepared.planRef,
+      expectedPlanDigest: prepared.planDigest
+    });
+    assert.equal(executed.executed, true);
+    assert.equal(executed.state, "COMPLETED");
+    assert.equal(executed.completedStepCount, 1);
+    assert.equal(
+      executed.steps[0].result.content,
+      "# Runtime-bound README\nRead through Project Runtime and Broker.\n"
+    );
+    assert.equal(executed.steps[0].result.taskRef, TASK_REF);
+    assert.equal(executed.steps[0].result.manifestDigest, MANIFEST_DIGEST);
+    assert.ok(h.authorizationCalls.some(item =>
+      item.operation === "workspace.read" && item.relativePath === "README.md"
+    ));
+
+    const removed = await h.composition.removeTaskWorkspace({ taskRef: TASK_REF });
+    assert.equal(removed.removed, true);
+    assert.equal(removed.projectRef, PROJECT_REF);
+    assert.equal(removed.taskRef, TASK_REF);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("registers the task-worktree Project Runtime in the existing Application Composition Root", async () => {
+  const h = await makeHarness();
+  try {
+    await h.composition.prepareTaskWorkspace({ taskRef: TASK_REF });
+    const taskStore = createProjectTaskStore({
+      journalPath: path.join(h.tempRoot, "project-store", "tasks.ndjson"),
+      projectRef: PROJECT_REF,
+      clock: () => new Date(NOW),
+      idFactory: () => "event:application-root-test"
+    });
+    const routeProvider = {
+      async resolveVerifiedTaskRoute({ taskRef }) {
+        if (taskRef !== TASK_REF) return null;
+        return {
+          schemaVersion: "0.1.0",
+          status: "verified",
+          taskRef,
+          projectRef: PROJECT_REF,
+          manifestDigest: MANIFEST_DIGEST,
+          routeDigest: "sha256:" + "f".repeat(64)
+        };
+      }
+    };
+    const application = createLocalProjectApplicationComposition({
+      projectRuntimes: [{
+        projectRef: PROJECT_REF,
+        runtime: h.composition.runtime
+      }],
+      projectStores: [{
+        projectRef: PROJECT_REF,
+        taskStore,
+        maxConcurrency: 1
+      }],
+      taskRoutingProvider: routeProvider,
+      supervisorLockPath: path.join(h.tempRoot, "supervisor.lock"),
+      llamaCpp: {
+        baseUrl: "http://127.0.0.1:18080/v1",
+        modelId: "synthetic-root-model",
+        generationProfileRef: "profile:synthetic-root",
+        descriptor: {
+          contractVersion: "cormia.model-provider/0.1",
+          providerAdapterId: "cormia.llama-cpp",
+          adapterVersion: "0.1.0",
+          providerInstanceRef: "provider:local:synthetic-root",
+          locality: "local",
+          endpointClass: "host_service",
+          observedModelId: "synthetic-root-model",
+          inferenceRuntime: { name: "llama.cpp", version: "synthetic" },
+          featureHints: ["structured_json"]
+        },
+        fetchImpl: async () => {
+          throw new Error("The provider must not be contacted during composition or registry read tests.");
+        }
+      },
+      resourceProvider: {
+        async withLease() {
+          throw new Error("Inference Resource Provider must not be called by the read-only Broker test.");
+        }
+      },
+      inferenceBinding: {
+        resourceOfferId: "offer:synthetic-model",
+        capabilityProfileRef: "profile:model-inference",
+        requestedCapacity: { quantity: 1, unit: "inference-slot" }
+      },
+      taskContextProvider: {
+        async resolveVerifiedPlanningContext() {
+          return {
+            taskRef: TASK_REF,
+            projectRef: PROJECT_REF,
+            manifestDigest: MANIFEST_DIGEST,
+            requestedOperations: ["workspace.read"]
+          };
+        }
+      },
+      resultVerifier: {
+        async verifyTaskResult() {
+          return { verified: true, evidenceRefs: ["evidence:composition-root-test"] };
+        }
+      },
+      clock: () => new Date(NOW)
+    });
+
+    const prepared = await application.runtimeRegistry.prepareTaskPlan({
+      taskRef: TASK_REF,
+      proposal: readProposal()
+    });
+    assert.equal(prepared.accepted, true);
+    assert.equal(prepared.projectRef, PROJECT_REF);
+
+    const executed = await application.runtimeRegistry.executeTaskPlan({
+      taskRef: TASK_REF,
+      planRef: prepared.planRef,
+      expectedPlanDigest: prepared.planDigest
+    });
+    assert.equal(executed.executed, true);
+    assert.equal(executed.projectRef, PROJECT_REF);
+    assert.equal(executed.steps[0].result.content,
+      "# Runtime-bound README\nRead through Project Runtime and Broker.\n");
+    assert.equal("supervisor" in application, true);
+    assert.equal("runtimeRegistry" in application, true);
+
+    const removed = await h.composition.removeTaskWorkspace({ taskRef: TASK_REF });
+    assert.equal(removed.removed, true);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("does not create a worktree when trusted host operation authorization denies the read scope", async () => {
+  const h = await makeHarness({
+    authorize: () => false
+  });
+  try {
+    await assert.rejects(
+      h.composition.prepareTaskWorkspace({ taskRef: TASK_REF }),
+      { code: "TASK_WORKSPACE_OPERATION_NOT_AUTHORIZED" }
+    );
+    await assert.rejects(
+      access(h.worktreeBasePath),
+      { code: "ENOENT" }
+    );
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("fails closed when the verified task did not request the required read capability", async () => {
+  const h = await makeHarness({
+    requestedOperations: ["workspace.list"]
+  });
+  try {
+    await assert.rejects(
+      h.composition.prepareTaskWorkspace({ taskRef: TASK_REF }),
+      { code: "TASK_DID_NOT_REQUEST_WORKSPACE_READ" }
+    );
+    await assert.rejects(
+      access(h.worktreeBasePath),
+      { code: "ENOENT" }
+    );
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("fails closed on an asynchronous read-policy provider before creating the worktree", async () => {
+  const h = await makeHarness();
+  try {
+    h.composition.runtime;
+    const asyncPolicy = {
+      async resolveVerifiedReadPolicy() {
+        return h.policy;
+      }
+    };
+    const separate = createTaskWorktreeProjectRuntimeComposition({
+      projectRef: PROJECT_REF,
+      repositoryRef: REPOSITORY_REF,
+      repositoryPath: h.repositoryPath,
+      worktreeBasePath: h.worktreeBasePath,
+      baseRef: "main",
+      trustedProjectResolver: {
+        async createTaskSession(verifiedTask) {
+          return {
+            authorized: true,
+            taskId: verifiedTask.taskId,
+            manifestDigest: verifiedTask.manifestDigest,
+            async authorizeOperation(request) {
+              return { allowed: true, operation: request.operation };
+            }
+          };
+        }
+      },
+      taskAuthorityProvider: {
+        async loadVerifiedTask() { return h.task; },
+        async revalidateVerifiedTask() { return h.task; }
+      },
+      resourceAdmissionProvider: {
+        async resolveRequirement() { return { required: false }; }
+      },
+      readPolicyProvider: asyncPolicy,
+      clock: () => new Date(NOW)
+    });
+    await assert.rejects(
+      separate.prepareTaskWorkspace({ taskRef: TASK_REF }),
+      { code: "VERIFIED_READ_POLICY_MUST_BE_SYNCHRONOUS" }
+    );
+    await assert.rejects(
+      access(h.worktreeBasePath),
+      { code: "ENOENT" }
+    );
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("does not create a worktree when Task Authority revalidation fails", async () => {
+  const h = await makeHarness({
+    revalidateTask: async () => {
+      throw new Error("task grant was revoked during preflight");
+    }
+  });
+  try {
+    await assert.rejects(
+      h.composition.prepareTaskWorkspace({ taskRef: TASK_REF }),
+      { code: "TASK_AUTHORITY_REVALIDATION_FAILED" }
+    );
+    await assert.rejects(access(h.worktreeBasePath), { code: "ENOENT" });
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("does not create a worktree when the verified task projection changes", async () => {
+  const h = await makeHarness({
+    revalidateTask: async ({ task }) => ({
+      ...task,
+      requestedOperations: ["workspace.read"]
+    })
+  });
+  try {
+    await assert.rejects(
+      h.composition.prepareTaskWorkspace({ taskRef: TASK_REF }),
+      { code: "TASK_AUTHORITY_CHANGED" }
+    );
+    await assert.rejects(access(h.worktreeBasePath), { code: "ENOENT" });
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("does not create a worktree when the effective read policy changes during preflight", async () => {
+  const initialPolicy = {
+    taskRef: TASK_REF,
+    manifestDigest: MANIFEST_DIGEST,
+    readableFiles: ["README.md"],
+    listableDirectories: ["."]
+  };
+  const changedPolicy = {
+    taskRef: TASK_REF,
+    manifestDigest: MANIFEST_DIGEST,
+    readableFiles: ["src/other.mjs"],
+    listableDirectories: ["src"]
+  };
+  const h = await makeHarness({
+    readPolicy: initialPolicy,
+    readPolicySequence: [initialPolicy, changedPolicy]
+  });
+  try {
+    await assert.rejects(
+      h.composition.prepareTaskWorkspace({ taskRef: TASK_REF }),
+      { code: "VERIFIED_READ_POLICY_CHANGED" }
+    );
+    assert.equal(h.policyReadCount, 2);
+    await assert.rejects(access(h.worktreeBasePath), { code: "ENOENT" });
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("re-authorizes every read path immediately before creating a worktree", async () => {
+  let authorizationCount = 0;
+  const h = await makeHarness({
+    authorize: () => {
+      authorizationCount += 1;
+      return authorizationCount <= 2;
+    }
+  });
+  try {
+    await assert.rejects(
+      h.composition.prepareTaskWorkspace({ taskRef: TASK_REF }),
+      { code: "TASK_WORKSPACE_OPERATION_NOT_AUTHORIZED" }
+    );
+    assert.equal(authorizationCount, 3);
+    await assert.rejects(access(h.worktreeBasePath), { code: "ENOENT" });
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("rejects malformed or expired task authority before creating worktree state", async () => {
+  const h = await makeHarness({ expiresAt: "2026-12-19T14:59:59.000Z" });
+  try {
+    await assert.rejects(
+      h.composition.prepareTaskWorkspace({ taskRef: TASK_REF }),
+      { code: "TASK_AUTHORITY_EXPIRED" }
+    );
+    await assert.rejects(
+      access(h.worktreeBasePath),
+      { code: "ENOENT" }
+    );
+  } finally {
+    await h.cleanup();
+  }
+});
