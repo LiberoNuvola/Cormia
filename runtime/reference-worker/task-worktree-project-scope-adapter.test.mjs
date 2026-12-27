@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, writeFile, rm, symlink } from "node:fs/promises";
+import { mkdtemp, mkdir, writeFile, rm, symlink, realpath } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { createTaskWorktreeReadOnlyOperationAdapters } from "./task-worktree-readonly-operation-adapters.mjs";
@@ -18,13 +18,17 @@ async function fixture({ projectRootRelativePath = "ProjectA", pointWorkspaceTo 
   await writeFile(path.join(projectB, "visible.txt"), "B-SCOPE-SECRET", "utf8");
 
   const projectRootPath = path.join(worktreeRoot, pointWorkspaceTo);
+  // The host Manager contract returns canonical real paths. On Windows, the
+  // temp root may contain an 8.3 alias, so fixtures must model that contract.
+  const canonicalWorktreeRoot = await realpath(worktreeRoot);
+  const canonicalProjectRootPath = await realpath(projectRootPath);
   const workspace = {
     projectRef: "project:test",
     taskRef: "task:test",
     state: "ready",
-    rootPath: worktreeRoot,
+    rootPath: canonicalWorktreeRoot,
     projectRootRelativePath,
-    projectRootPath
+    projectRootPath: canonicalProjectRootPath
   };
   const manager = {
     projectRef: "project:test",
