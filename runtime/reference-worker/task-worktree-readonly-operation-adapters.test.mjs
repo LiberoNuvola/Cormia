@@ -48,18 +48,23 @@ async function makeHarness({
       projectRef: PROJECT_REF,
       taskRef: TASK_REF,
       state: "ready",
-      rootPath: canonicalTaskRoot
+      rootPath: canonicalTaskRoot,
+      projectRootRelativePath: ".",
+      projectRootPath: canonicalTaskRoot
     }],
     [OTHER_TASK_REF, {
       projectRef: PROJECT_REF,
       taskRef: OTHER_TASK_REF,
       state: "ready",
-      rootPath: canonicalOtherTaskRoot
+      rootPath: canonicalOtherTaskRoot,
+      projectRootRelativePath: ".",
+      projectRootPath: canonicalOtherTaskRoot
     }]
   ]);
   const locks = new Set();
   const worktreeManager = {
     projectRef: PROJECT_REF,
+    projectRootRelativePath: ".",
     async resolveTaskWorkspace({ taskRef }) {
       const workspace = workspaces.get(taskRef);
       if (!workspace) {
@@ -148,6 +153,7 @@ test("exposes exactly list and read; no mutation or command surface", () => {
   const adapters = createTaskWorktreeReadOnlyOperationAdapters({
     worktreeManager: {
       projectRef: PROJECT_REF,
+      projectRootRelativePath: ".",
       resolveTaskWorkspace() {},
       withTaskPathLock() {}
     },

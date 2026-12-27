@@ -11,6 +11,11 @@ on:
       - "runtime/reference-worker/task-worktree-readonly-operation-adapters.test.mjs"
       - "runtime/reference-worker/task-worktree-readonly-operation-adapters.integration.test.mjs"
       - "runtime/reference-worker/git-task-worktree-manager.mjs"
+      - "runtime/reference-worker/git-task-worktree-manager.test.mjs"
+      - "runtime/reference-worker/git-task-worktree-manager.g2.test.mjs"
+      - "runtime/reference-worker/task-worktree-project-scope-adapter.test.mjs"
+      - "runtime/reference-worker/task-worktree-readonly-operation-adapters.compatibility.test.mjs"
+      - "runtime/host/task-worktree-project-runtime-composition.g2.test.mjs"
       - "runtime/host/task-worktree-project-runtime-composition.mjs"
       - "runtime/host/task-worktree-project-runtime-composition.test.mjs"
       - "runtime/host/local-project-application-composition.mjs"
@@ -28,6 +33,11 @@ on:
       - "runtime/reference-worker/task-worktree-readonly-operation-adapters.test.mjs"
       - "runtime/reference-worker/task-worktree-readonly-operation-adapters.integration.test.mjs"
       - "runtime/reference-worker/git-task-worktree-manager.mjs"
+      - "runtime/reference-worker/git-task-worktree-manager.test.mjs"
+      - "runtime/reference-worker/git-task-worktree-manager.g2.test.mjs"
+      - "runtime/reference-worker/task-worktree-project-scope-adapter.test.mjs"
+      - "runtime/reference-worker/task-worktree-readonly-operation-adapters.compatibility.test.mjs"
+      - "runtime/host/task-worktree-project-runtime-composition.g2.test.mjs"
       - "runtime/host/task-worktree-project-runtime-composition.mjs"
       - "runtime/host/task-worktree-project-runtime-composition.test.mjs"
       - "runtime/host/local-project-application-composition.mjs"
@@ -61,9 +71,10 @@ jobs:
 
       - name: Check adapter and host composition syntax
         run: |
+          node --check runtime/reference-worker/git-task-worktree-manager.mjs
           node --check runtime/reference-worker/task-worktree-readonly-operation-adapters.mjs
           node --check runtime/host/task-worktree-project-runtime-composition.mjs
 
       - name: Run read-only, real-worktree and Project Runtime composition tests
         run: |
-          node --test runtime/reference-worker/task-worktree-readonly-operation-adapters.test.mjs runtime/reference-worker/task-worktree-readonly-operation-adapters.integration.test.mjs runtime/host/task-worktree-project-runtime-composition.test.mjs
+          node --test runtime/reference-worker/task-worktree-readonly-operation-adapters.test.mjs runtime/reference-worker/task-worktree-readonly-operation-adapters.integration.test.mjs runtime/host/task-worktree-project-runtime-composition.test.mjs runtime/reference-worker/git-task-worktree-manager.test.mjs runtime/reference-worker/git-task-worktree-manager.g2.test.mjs runtime/reference-worker/task-worktree-project-scope-adapter.test.mjs runtime/reference-worker/task-worktree-readonly-operation-adapters.compatibility.test.mjs runtime/host/task-worktree-project-runtime-composition.g2.test.mjs

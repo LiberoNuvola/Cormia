@@ -26,7 +26,7 @@ const MAX_PATH_LENGTH = 512;
 const DEFAULT_MAX_FILE_BYTES = 256 * 1024;
 const DEFAULT_MAX_DIRECTORY_ENTRIES = 256;
 const MAX_ALLOWED_PATHS = 2_048;
-const WINDOWS_RESERVED_NAME = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\..*)?$/i;
+const WINDOWS_RESERVED_NAME = /^(?:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])(?:\..*)?$/iu;
 const UTF8_DECODER = new TextDecoder("utf-8", { fatal: true });
 
 export const TASK_WORKTREE_READ_ONLY_OPERATIONS = Object.freeze([
@@ -199,26 +199,47 @@ async function resolveTaskRoot(worktreeManager, taskRef) {
   } catch {
     throw new TaskWorktreeReadOnlyError("TASK_WORKTREE_NOT_AVAILABLE");
   }
+  const expectedProjectRootRelativePath = worktreeManager.projectRootRelativePath;
   if (!workspace || workspace.projectRef !== worktreeManager.projectRef ||
       workspace.taskRef !== taskRef || workspace.state !== "ready" ||
-      typeof workspace.rootPath !== "string" || !path.isAbsolute(workspace.rootPath)) {
+      typeof workspace.rootPath !== "string" || !path.isAbsolute(workspace.rootPath) ||
+      typeof workspace.projectRootPath !== "string" || !path.isAbsolute(workspace.projectRootPath) ||
+      typeof expectedProjectRootRelativePath !== "string" ||
+      workspace.projectRootRelativePath !== expectedProjectRootRelativePath) {
     throw new TaskWorktreeReadOnlyError("TASK_WORKSPACE_RUNTIME_BINDING_MISMATCH");
   }
 
-  let stat;
-  let canonical;
+  let worktreeStat;
+  let worktreeCanonical;
+  let projectStat;
+  let projectCanonical;
   try {
-    stat = await lstat(workspace.rootPath);
-    canonical = await realpath(workspace.rootPath);
+    worktreeStat = await lstat(workspace.rootPath);
+    worktreeCanonical = await realpath(workspace.rootPath);
+    projectStat = await lstat(workspace.projectRootPath);
+    projectCanonical = await realpath(workspace.projectRootPath);
   } catch {
     throw new TaskWorktreeReadOnlyError("TASK_WORKSPACE_ROOT_UNAVAILABLE");
   }
-  if (stat.isSymbolicLink() || !stat.isDirectory() || !samePath(canonical, workspace.rootPath)) {
+  if (worktreeStat.isSymbolicLink() || !worktreeStat.isDirectory() ||
+      !samePath(worktreeCanonical, workspace.rootPath)) {
     throw new TaskWorktreeReadOnlyError("TASK_WORKSPACE_ROOT_NOT_REAL_DIRECTORY");
+  }
+  if (projectStat.isSymbolicLink() || !projectStat.isDirectory() ||
+      !samePath(projectCanonical, workspace.projectRootPath) ||
+      !isWithinOrEqual(worktreeCanonical, projectCanonical)) {
+    throw new TaskWorktreeReadOnlyError("TASK_WORKSPACE_PROJECT_ROOT_NOT_REAL_OR_WITHIN_WORKTREE");
+  }
+  const expectedProjectRootPath = expectedProjectRootRelativePath === "."
+    ? worktreeCanonical
+    : path.resolve(worktreeCanonical, ...expectedProjectRootRelativePath.split("/"));
+  if (!samePath(projectCanonical, expectedProjectRootPath)) {
+    throw new TaskWorktreeReadOnlyError("TASK_WORKSPACE_PROJECT_ROOT_CHANGED");
   }
   return Object.freeze({
     workspace,
-    rootPath: canonical
+    worktreeRootPath: worktreeCanonical,
+    rootPath: projectCanonical
   });
 }
 
@@ -429,9 +450,10 @@ export function createTaskWorktreeReadOnlyOperationAdapters({
 } = {}) {
   if (!worktreeManager ||
       !isText(worktreeManager.projectRef, 512) ||
+      typeof worktreeManager.projectRootRelativePath !== "string" ||
       typeof worktreeManager.resolveTaskWorkspace !== "function" ||
       typeof worktreeManager.withTaskPathLock !== "function") {
-    throw new TypeError("A host-owned TaskWorktreeManager with path locks is required.");
+    throw new TypeError("A host-owned project-scoped TaskWorktreeManager with path locks is required.");
   }
   if (!readPolicyProvider || typeof readPolicyProvider.resolveVerifiedReadPolicy !== "function") {
     throw new TypeError("A host-owned resolveVerifiedReadPolicy port is required.");
@@ -468,12 +490,14 @@ export function createTaskWorktreeReadOnlyOperationAdapters({
           relativePath,
           run: async lockedWorkspace => {
             if (!lockedWorkspace || lockedWorkspace.projectRef !== worktreeManager.projectRef ||
-                lockedWorkspace.taskRef !== context.taskRef || lockedWorkspace.state !== "ready") {
+                lockedWorkspace.taskRef !== context.taskRef || lockedWorkspace.state !== "ready" ||
+                lockedWorkspace.projectRootRelativePath !== worktreeManager.projectRootRelativePath) {
               throw new TaskWorktreeReadOnlyError("TASK_WORKSPACE_RUNTIME_BINDING_MISMATCH");
             }
-            const { rootPath } = await resolveTaskRoot(worktreeManager, context.taskRef);
-            if (!samePath(rootPath, lockedWorkspace.rootPath)) {
-              throw new TaskWorktreeReadOnlyError("TASK_WORKSPACE_ROOT_CHANGED");
+            const roots = await resolveTaskRoot(worktreeManager, context.taskRef);
+            if (!samePath(roots.worktreeRootPath, lockedWorkspace.rootPath) ||
+                !samePath(roots.rootPath, lockedWorkspace.projectRootPath)) {
+              throw new TaskWorktreeReadOnlyError("TASK_WORKSPACE_PROJECT_ROOT_CHANGED");
             }
             const currentPolicy = resolveVerifiedReadPolicy(
               readPolicyProvider,
@@ -487,10 +511,10 @@ export function createTaskWorktreeReadOnlyOperationAdapters({
               throw new TaskWorktreeReadOnlyError("TASK_WORKSPACE_READ_NOT_ALLOWLISTED");
             }
             if (operation === "workspace.read") {
-              result = await readAllowlistedFile(rootPath, relativePath, maxFileBytes);
+              result = await readAllowlistedFile(roots.rootPath, relativePath, maxFileBytes);
             } else {
               result = await listAllowlistedDirectory(
-                rootPath,
+                roots.rootPath,
                 relativePath,
                 currentPolicy,
                 maxDirectoryEntries

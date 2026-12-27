@@ -5,6 +5,7 @@
  * Broker. It does not create a second authority, broker, supervisor or task
  * store. The host supplies the verified task authority, trusted project
  * resolver, resource admission and current effective read-policy ports.
+ * Read-policy paths are interpreted relative to the host-pinned project root.
  *
  * Construction is inert. A task worktree is created only by the explicit
  * host-only prepareTaskWorkspace() call after task, session and read policy
@@ -23,6 +24,7 @@ const OPTION_KEYS = Object.freeze([
   "repositoryPath",
   "worktreeBasePath",
   "baseRef",
+  "projectRootRelativePath",
   "gitExecutable",
   "commandTimeoutMs",
   "maxCommandOutputBytes",
@@ -203,10 +205,16 @@ function sameReadPolicy(left, right) {
     sameStringSet(left.listableDirectories, right.listableDirectories);
 }
 
-function safeWorkspaceReceipt(workspace, expectedProjectRef, expectedTaskRef) {
+function safeWorkspaceReceipt(
+  workspace,
+  expectedProjectRef,
+  expectedTaskRef,
+  expectedProjectRootRelativePath
+) {
   if (!workspace ||
       workspace.projectRef !== expectedProjectRef ||
       workspace.taskRef !== expectedTaskRef ||
+      workspace.projectRootRelativePath !== expectedProjectRootRelativePath ||
       workspace.state !== "ready" ||
       typeof workspace.workspaceRef !== "string" ||
       typeof workspace.baseCommit !== "string") {
@@ -216,6 +224,7 @@ function safeWorkspaceReceipt(workspace, expectedProjectRef, expectedTaskRef) {
     projectRef: workspace.projectRef,
     taskRef: workspace.taskRef,
     workspaceRef: workspace.workspaceRef,
+    projectRootRelativePath: workspace.projectRootRelativePath,
     baseCommit: workspace.baseCommit,
     state: workspace.state
   });
@@ -229,6 +238,7 @@ export function createTaskWorktreeProjectRuntimeComposition(options = {}) {
     repositoryPath,
     worktreeBasePath,
     baseRef,
+    projectRootRelativePath = ".",
     trustedProjectResolver,
     taskAuthorityProvider,
     resourceAdmissionProvider,
@@ -271,6 +281,7 @@ export function createTaskWorktreeProjectRuntimeComposition(options = {}) {
     projectRef,
     repositoryRef,
     baseRef,
+    projectRootRelativePath,
     ...(gitExecutable === undefined ? {} : { gitExecutable }),
     ...(commandTimeoutMs === undefined ? {} : { commandTimeoutMs }),
     ...(maxCommandOutputBytes === undefined ? {} : { maxCommandOutputBytes })
@@ -441,7 +452,12 @@ export function createTaskWorktreeProjectRuntimeComposition(options = {}) {
 
     try {
       const workspace = await worktreeManager.createTaskWorkspace({ taskRef });
-      return safeWorkspaceReceipt(workspace, projectRef, taskRef);
+      return safeWorkspaceReceipt(
+        workspace,
+        projectRef,
+        taskRef,
+        projectRootRelativePath
+      );
     } catch {
       throw new TaskWorktreeProjectRuntimeCompositionError("TASK_WORKSPACE_CREATE_FAILED");
     }
@@ -467,7 +483,7 @@ export function createTaskWorktreeProjectRuntimeComposition(options = {}) {
   }
 
   return Object.freeze({
-    contractVersion: "cormia.task-worktree-project-runtime-composition/0.1",
+    contractVersion: "cormia.task-worktree-project-runtime-composition/0.2",
     projectRef,
     repositoryRef,
     runtime,
