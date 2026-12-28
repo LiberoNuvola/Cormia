@@ -16,6 +16,7 @@ on:
       - "runtime/host/model-task-composition.mjs"
       - "runtime/host/llama-cpp-model-task-composition.mjs"
       - "runtime/host/local-project-application-composition.mjs"
+      - "runtime/host/local-project-application-composition.test.mjs"
       - "runtime/host/model-task-execution-router.mjs"
       - "runtime/host/model-task-execution-router.test.mjs"
       - "runtime/host/colibri-model-provider-application-integration.test.mjs"
@@ -31,6 +32,9 @@ on:
       - "runtime/host/model-task-composition.mjs"
       - "runtime/host/llama-cpp-model-task-composition.mjs"
       - "runtime/host/local-project-application-composition.mjs"
+      - "runtime/host/local-project-application-composition.test.mjs"
+      - "runtime/host/model-task-execution-router.mjs"
+      - "runtime/host/model-task-execution-router.test.mjs"
       - "runtime/host/colibri-model-provider-application-integration.test.mjs"
       - ".github/workflows/colibri-inference-adapter.yml"
   workflow_dispatch:
