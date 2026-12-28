@@ -122,12 +122,31 @@ This allows a host to construct the existing `createImmortalResourceProvider()` 
 
 The Application Composition Root integration test now composes the actual bridge implementation with a synthetic ResourceManager. CI validates bridge semantics and composition wiring but does not touch the user's live ResourceManager or prove OS-level quotas/preemption.
 
-## 12. Multi-provider routing follow-on — candidate design (2026-12-18)
+## 12. Host Model Task Router — per-attempt provider selection (2026-12-18)
 
-The fixed-binding Gateway v0 remains the correct provider boundary for an individual task composition. It must not be changed into a synthetic provider that switches identities underneath a Planner.
+The per-attempt host-owned Router is now integrated into this provider-neutral branch:
 
-The next multi-provider increment is defined separately in [Cormia Host Model Provider Catalog & Router v0.1](CORMIA_HOST_MODEL_PROVIDER_CATALOG_AND_ROUTER_v0.1_CANDIDATE_2026-12-18.md) and [Multi-Provider Routing Requirements](CORMIA_MULTI_PROVIDER_ROUTING_REQUIREMENTS_2026-12-18.md). The proposed Router selects a host-approved, preconstructed fixed Gateway/Planner/Executor binding at the task-attempt boundary and keeps it pinned until that attempt terminates. Selection/evidence is host-owned; no task/model output chooses a provider. No silent fallback or remote data-egress expansion is allowed.
+- `runtime/host/model-task-execution-router.mjs`
+- `runtime/host/model-task-execution-router.test.mjs`
 
-A candidate Router implementation now exists in `runtime/host/model-task-execution-router.mjs`, with tests in `runtime/host/model-task-execution-router.test.mjs`. It selects one host-approved preconstructed composition per task attempt, revalidates the selected provider, obtains a write/read-back evidence receipt, checkpoints that receipt through the Supervisor Task Store and then invokes the selected executor without fallback. `createLocalProjectApplicationComposition()` accepts this Router as an injected taskExecutor and no longer requires llama.cpp in that mode. The Host Gateway CI [run #50240149476](https://github.com/LiberoNuvola/Cormia/actions/runs/50240149476) passed 85/85 tests.
+`createHostModelTaskExecutionRouter()` accepts host-approved bindings, each containing one preconstructed fixed composition with its own Gateway/Planner/Executor and provider identity. It checks descriptor and fresh health, exposes only eligible candidates to the trusted selection resolver, validates the selected binding, rechecks the selected provider, obtains a durable write/read-back selection evidence receipt, checkpoints that evidence in the Supervisor Task Store, and then invokes only the selected composition. A provider failure after binding does not trigger a fallback. The selection resolver receives project/task/attempt/manifest identity and candidate metadata, not the task goal.
 
-This remains a candidate composition seam: no production provider catalog, trusted selection policy resolver, durable evidence-writer implementation, live multi-provider Runtime or Windows inference has been qualified. The current Colibrì integration is tracked separately in PR #5 (OPEN/DRAFT) on `work/colibri-model-provider-integration-20261218`, with a provider-neutral host composition factory and ModelProvider application-root injection. PR #5 push/PR runs #30/#31 passed 89/89 on tested head `505c110c`; current PR head `59c336d9` also passed runs #32/#33 and broader EXP run #825. This is synthetic integration, not live inference or production readiness. PR #3 is an older draft.
+The Local Project Application Composition Root now accepts exactly one of three host-selected modes:
+1. legacy fixed `llamaCpp` configuration;
+2. one injected `ModelProvider` plus host-pinned generation profile;
+3. a preconstructed `modelTaskExecutionRouter` implementing `executeTask()`.
+
+In Router mode, the root does not require or construct a single-provider model composition. The Router itself remains the Supervisor's task-executor port. The existing Gateway and Planner remain fixed-binding for each composition; dynamic selection occurs before the task attempt and never underneath a Planner.
+
+### Combined CI evidence
+
+PR #5 push [run #50240866937](https://github.com/LiberoNuvola/Cormia/actions/runs/50240866937) and pull-request [run #50240875357](https://github.com/LiberoNuvola/Cormia/actions/runs/50240875357) both passed **108 tests, 0 failures, 0 cancellations**. The suite includes:
+- the Colibrì transport and Core ModelProvider adapter;
+- provider-neutral Model Task Composition and llama.cpp compatibility;
+- Gateway, Resource Provider and existing Host/Project Supervisor contracts;
+- the per-attempt Router and its negative/fail-closed cases;
+- Application Composition Root injection of a Router without constructing Granite/llama.cpp.
+
+This is synthetic integration: the Colibrì endpoint, Router policy resolver, selection evidence writer, project runtime and verifier remain fixtures or injected candidate ports. No live Colibrì inference, production persistent provider catalog, production trusted policy resolver, durable production evidence writer, Windows OS resource enforcement or end-to-end autonomous coding task is claimed.
+
+PR #5 remains OPEN/DRAFT and unmerged. `main` remains unchanged. A live Colibrì smoke is a separate, explicitly authorized operation after binary/model revision/checksum and exact live model ID are qualified.

@@ -108,12 +108,12 @@ function mapHttpError(status, requestRef) {
   return new LlamaCppAdapterError("provider_internal_error", { requestRef, retryable: status >= 500 });
 }
 
-function createBoundedExchange({ fetchImpl, headers, timeoutMs, maxResponseBytes }) {
+function createBoundedExchange({ fetchImpl, headers, timeoutMs, maxResponseBytes, clock }) {
   return async function exchange(url, init, requestRef, deadlineAt) {
     const controller = new AbortController();
     let effectiveTimeout = timeoutMs;
     if (deadlineAt !== undefined) {
-      const remaining = Date.parse(deadlineAt) - Date.now();
+      const remaining = Date.parse(deadlineAt) - parseClock(clock).getTime();
       if (!Number.isFinite(remaining) || remaining <= 0) {
         throw new LlamaCppAdapterError("provider_timeout", { requestRef, retryable: false });
       }
@@ -264,7 +264,8 @@ export function createLlamaCppModelProvider({
     fetchImpl,
     headers,
     timeoutMs,
-    maxResponseBytes
+    maxResponseBytes,
+    clock
   });
 
   const provider = {

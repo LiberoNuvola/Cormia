@@ -179,6 +179,39 @@ function makeHarness({
   return { router, calls, bindings, getSavedRecord: () => savedRecord, granite, colibri };
 }
 
+test("evaluates live health freshness after each provider probe completes", async () => {
+  const colibriDescriptor = descriptor(
+    "cormia.colibri",
+    "provider:local:colibri-live-clock",
+    "colibri-live-clock"
+  );
+  const colibri = binding("binding:colibri", colibriDescriptor);
+  colibri.config.composition.modelProvider.health = async () => {
+    colibri.calls.health += 1;
+    const observedAt = new Date().toISOString();
+    await new Promise(resolve => setTimeout(resolve, 10));
+    return {
+      providerInstanceRef: colibriDescriptor.providerInstanceRef,
+      observedAt,
+      status: "ready"
+    };
+  };
+
+  const harness = makeHarness({
+    bindings: [colibri],
+    clock: () => new Date()
+  });
+  const ctx = context();
+  const outcome = await harness.router.executeTask(ctx.value);
+
+  assert.equal(outcome.state, "completed");
+  assert.equal(harness.calls.resolver, 1);
+  assert.equal(harness.calls.writer, 1);
+  assert.equal(colibri.calls.health, 2);
+  assert.equal(colibri.calls.execute, 1);
+  assert.equal(ctx.checkpoints.length, 1);
+});
+
 test("selects one ready fixed composition, persists selection before checkpoint and execution", async () => {
   const granite = binding("binding:granite", descriptor("cormia.llama-cpp", "provider:granite", "granite-test"), {
     executor: async () => ({ state: "completed", evidenceRefs: ["evidence:wrong-model"] })
