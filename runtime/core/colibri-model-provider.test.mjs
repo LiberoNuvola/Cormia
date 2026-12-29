@@ -219,6 +219,15 @@ test("rejects expired task deadlines before invoking the local API", async () =>
   assert.equal(calls.generate, 0);
 });
 
+test("caps a distant task deadline at the configured request timeout", async () => {
+  const { provider, calls } = makeProvider();
+  const result = await provider.generate(request({
+    deadlineAt: "2027-03-01T00:00:00.000Z"
+  }));
+  assert.equal(result.finishReason, "completed");
+  assert.equal(calls.generate, 1);
+});
+
 test("maps connection failures to bounded errors without exposing credentials or upstream bodies", async () => {
   const secret = "local-colibri-secret";
   const { provider } = makeProvider({
