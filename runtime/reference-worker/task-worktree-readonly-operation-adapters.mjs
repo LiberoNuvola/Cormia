@@ -139,7 +139,16 @@ function resolveVerifiedReadPolicy(readPolicyProvider, taskRef, expectedManifest
   } catch {
     throw new TaskWorktreeReadOnlyError("TASK_WORKSPACE_READ_POLICY_UNAVAILABLE");
   }
-  if (policy && typeof policy.then === "function") {
+  let policyThen;
+  try {
+    policyThen = policy?.then;
+  } catch {
+    throw new TaskWorktreeReadOnlyError("TASK_WORKSPACE_READ_POLICY_INVALID");
+  }
+  if (typeof policyThen === "function") {
+    // The adapter deliberately rejects asynchronous providers, but it must
+    // consume a rejected thenable so it cannot escape as an unhandled rejection.
+    void Promise.resolve(policy).catch(() => {});
     throw new TaskWorktreeReadOnlyError("TASK_WORKSPACE_READ_POLICY_MUST_BE_SYNCHRONOUS");
   }
   if (!exactDataObject(policy, [
