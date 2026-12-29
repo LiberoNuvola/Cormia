@@ -48,7 +48,7 @@ This adapter does not implement signature verification, trusted key storage, con
 - Rejects absolute, drive, UNC, traversal, empty-segment, dot-segment, backslash, alternate-data-stream, reserved Windows device-name, trailing-dot/space and forbidden-character paths.
 - Traverses parent directories with lstat / realpath; rejects symbolic links and targets outside the task root. It rejects symlink/junction entries when listing rather than following them.
 - Opens read targets without following links where the platform supports O_NOFOLLOW, compares file identity, and re-checks the path after the bounded read.
-- Reads only strict UTF-8 text. Default maximum file size is 256 KiB; the host may configure up to 1 MiB.
+- Reads only strict UTF-8 text. Returned `content` is decoded text; `byteLength` and `sha256` describe the original raw file bytes. A leading UTF-8 BOM is omitted from `content` by the default decoder but remains included in the byte count and hash. Default maximum file size is 256 KiB; the host may configure up to 1 MiB.
 - Lists at most 256 entries by default; the host may configure up to 2,048. The bound applies to entries inspected, not only entries returned. Output contains only children independently present in the effective file/directory allowlists.
 - Checks the Broker resource lease before and after the operation, and relies on the TaskWorktreeManager path lock for same-path coordination.
 
