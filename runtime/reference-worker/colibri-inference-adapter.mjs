@@ -70,15 +70,24 @@ function safeErrorCode(payload) {
   return typeof code === "string" && /^[a-zA-Z0-9_.-]{1,80}$/.test(code) ? code : null;
 }
 
-async function readJson(response, operation) {
+async function readJson(response, operation, { timeoutSignal, signal } = {}) {
   let payload;
   try {
     payload = await response.json();
   } catch (cause) {
-    throw new ColibriAdapterError("invalid-json", `Colibrì returned a non-JSON response for ${operation}.`, {
-      status: response.status,
-      cause
-    });
+    const code = timeoutSignal?.aborted || cause?.name === "TimeoutError"
+      ? "request-timeout"
+      : signal?.aborted || cause?.name === "AbortError"
+        ? "request-aborted"
+        : "invalid-json";
+    const message = code === "request-timeout"
+      ? `Local Colibrì ${operation} request timed out.`
+      : code === "request-aborted"
+        ? `Local Colibrì ${operation} request was cancelled.`
+        : `Colibrì returned a non-JSON response for ${operation}.`;
+    // Do not retain native parse/stream errors: their messages or causes may
+    // contain upstream response text, including prompt echoes.
+    throw new ColibriAdapterError(code, message, { status: response.status });
   }
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
     throw new ColibriAdapterError("invalid-response", `Colibrì returned an invalid response for ${operation}.`, {
@@ -148,7 +157,7 @@ export function createColibriInferenceAdapter({
           : "connection-failed";
       throw new ColibriAdapterError(code, `Could not complete local Colibrì ${method} request.`, { cause });
     }
-    return readJson(response, `${method} ${path}`);
+    return readJson(response, `${method} ${path}`, { timeoutSignal, signal });
   }
 
   return Object.freeze({
