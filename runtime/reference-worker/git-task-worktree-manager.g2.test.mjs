@@ -155,6 +155,42 @@ test("rejects a symlinked project subpath instead of following it", async () => 
   }
 });
 
+test("allows safe cleanup of a clean checkout when the configured project root is unavailable", async () => {
+  const f = await fixture();
+  const projectRef = "project:missing-project-root";
+  const taskRef = "task:missing-project-root";
+  try {
+    const manager = createTaskWorktreeManager({
+      repositoryPath: f.repositoryPath,
+      worktreeBasePath: f.worktreeBasePath,
+      projectRef,
+      repositoryRef: REPOSITORY_REF,
+      baseRef: "main",
+      projectRootRelativePath: "MISSING"
+    });
+    const projectToken = createHash("sha256").update(projectRef, "utf8").digest("hex").slice(0, 32);
+    const taskToken = createHash("sha256").update(projectRef + "\\0" + taskRef, "utf8").digest("hex").slice(0, 32);
+    const expectedWorktreePath = path.join(
+      f.worktreeBasePath,
+      "project-" + projectToken,
+      "task-" + taskToken
+    );
+
+    await assert.rejects(
+      manager.createTaskWorkspace({ taskRef }),
+      error => error instanceof TaskWorktreeManagerError &&
+        error.code === "TASK_WORKTREE_PROJECT_ROOT_UNAVAILABLE"
+    );
+    assert.ok((await lstat(expectedWorktreePath)).isDirectory());
+
+    const removed = await manager.removeTaskWorkspace({ taskRef });
+    assert.equal(removed.removed, true);
+    await assert.rejects(lstat(expectedWorktreePath), { code: "ENOENT" });
+  } finally {
+    await f.cleanup();
+  }
+});
+
 test("rejects a worktree base that overlaps the source repository", async () => {
   const f = await fixture();
   try {
