@@ -186,10 +186,14 @@ test("evaluates live health freshness after each provider probe completes", asyn
     "colibri-live-clock"
   );
   const colibri = binding("binding:colibri", colibriDescriptor);
+  let clockMs = NOW.getTime();
   colibri.config.composition.modelProvider.health = async () => {
     colibri.calls.health += 1;
-    const observedAt = new Date().toISOString();
-    await new Promise(resolve => setTimeout(resolve, 10));
+    // The provider observes health just after the Router's batch-start clock.
+    // The injected clock advances before the probe resolves, so a pre-probe
+    // freshness comparison deterministically rejects this valid observation.
+    const observedAt = new Date(clockMs + 5).toISOString();
+    clockMs += 10;
     return {
       providerInstanceRef: colibriDescriptor.providerInstanceRef,
       observedAt,
@@ -199,7 +203,7 @@ test("evaluates live health freshness after each provider probe completes", asyn
 
   const harness = makeHarness({
     bindings: [colibri],
-    clock: () => new Date()
+    clock: () => new Date(clockMs)
   });
   const ctx = context();
   const outcome = await harness.router.executeTask(ctx.value);
@@ -210,6 +214,64 @@ test("evaluates live health freshness after each provider probe completes", asyn
   assert.equal(colibri.calls.health, 2);
   assert.equal(colibri.calls.execute, 1);
   assert.equal(ctx.checkpoints.length, 1);
+});
+
+test("a slow unrelated provider probe does not stale a completed healthy binding", async () => {
+  let clockMs = NOW.getTime();
+  let releaseGranite;
+  let markColibriComplete;
+  const graniteGate = new Promise(resolve => { releaseGranite = resolve; });
+  const colibriComplete = new Promise(resolve => { markColibriComplete = resolve; });
+  const graniteDescriptor = descriptor("cormia.llama-cpp", "provider:granite-slow", "granite-slow");
+  const colibriDescriptor = descriptor("cormia.colibri", "provider:colibri-fast", "colibri-fast");
+  const granite = binding("binding:granite", graniteDescriptor, { healthStatus: "unavailable" });
+  const colibri = binding("binding:colibri", colibriDescriptor);
+
+  granite.config.composition.modelProvider.health = async () => {
+    granite.calls.health += 1;
+    const observedAt = new Date(clockMs).toISOString();
+    await graniteGate;
+    return {
+      providerInstanceRef: graniteDescriptor.providerInstanceRef,
+      observedAt,
+      status: "unavailable",
+      reasonCode: "provider_not_ready"
+    };
+  };
+  colibri.config.composition.modelProvider.health = async () => {
+    colibri.calls.health += 1;
+    const observedAt = new Date(clockMs).toISOString();
+    if (colibri.calls.health === 1) markColibriComplete();
+    return {
+      providerInstanceRef: colibriDescriptor.providerInstanceRef,
+      observedAt,
+      status: "ready"
+    };
+  };
+
+  const harness = makeHarness({
+    bindings: [granite, colibri],
+    clock: () => new Date(clockMs)
+  });
+  const pending = harness.router.executeTask(context().value);
+  await colibriComplete;
+  // Wait for observeBinding() to capture Colibri's own probe-completion time,
+  // but do not use elapsed wall-clock sleeps in this regression test.
+  await new Promise(resolve => setImmediate(resolve));
+  clockMs += 90_000;
+  releaseGranite();
+
+  const outcome = await pending;
+  assert.equal(outcome.state, "completed");
+  assert.equal(harness.calls.resolver, 1);
+  assert.deepEqual(
+    harness.calls.resolverInput.candidates.map(item => item.bindingRef),
+    ["binding:colibri"]
+  );
+  assert.equal(harness.calls.resolverInput.candidates[0].healthEvaluatedAt, NOW.toISOString());
+  assert.equal(colibri.calls.health, 2, "the selected provider is rechecked after the unrelated delay");
+  assert.equal(colibri.calls.execute, 1);
+  assert.equal(granite.calls.execute, 0);
 });
 
 test("selects one ready fixed composition, persists selection before checkpoint and execution", async () => {
