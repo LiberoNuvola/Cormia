@@ -169,7 +169,7 @@ test("allows safe cleanup of a clean checkout when the configured project root i
       projectRootRelativePath: "MISSING"
     });
     const projectToken = createHash("sha256").update(projectRef, "utf8").digest("hex").slice(0, 32);
-    const taskToken = createHash("sha256").update(projectRef + "\\0" + taskRef, "utf8").digest("hex").slice(0, 32);
+    const taskToken = createHash("sha256").update(projectRef + "\0" + taskRef, "utf8").digest("hex").slice(0, 32);
     const expectedWorktreePath = path.join(
       f.worktreeBasePath,
       "project-" + projectToken,
