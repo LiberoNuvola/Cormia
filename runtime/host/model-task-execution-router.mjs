@@ -279,11 +279,16 @@ export function createHostModelTaskExecutionRouter({
     }
 
     let health;
+    let healthEvaluatedAt;
     try {
       health = validateModelProviderHealth(
         await binding.composition.modelProvider.health(),
         { expectedProviderInstanceRef: actualDescriptor.providerInstanceRef }
       );
+      // Capture the clock as soon as this provider's probe completes. A slow
+      // sibling probe must not make this observation stale while Promise.all
+      // is still collecting the other bindings.
+      healthEvaluatedAt = hostTime(clock);
     } catch {
       return Object.freeze({
         ...bindingMetadata,
@@ -300,15 +305,18 @@ export function createHostModelTaskExecutionRouter({
     return Object.freeze({
       ...bindingMetadata,
       descriptor: actualDescriptor,
-      health
+      health,
+      healthEvaluatedAt
     });
   }
 
-  function qualifyBindingHealth(observation, evaluatedAt) {
+  function qualifyBindingHealth(observation, evaluatedAt = observation.healthEvaluatedAt) {
     if (!Object.hasOwn(observation, "health")) return observation;
 
     const healthMs = Date.parse(observation.health.observedAt);
-    const ageMs = evaluatedAt.getTime() - healthMs;
+    const ageMs = evaluatedAt instanceof Date
+      ? evaluatedAt.getTime() - healthMs
+      : Number.NaN;
     const fresh = Number.isFinite(ageMs) && ageMs >= 0 && ageMs <= maxHealthAgeMs;
     const eligible = fresh && observation.health.status === "ready";
     return Object.freeze({
@@ -335,7 +343,7 @@ export function createHostModelTaskExecutionRouter({
       );
       const evaluatedAt = hostTime(clock);
       const observations = rawObservations.map(item =>
-        qualifyBindingHealth(item, evaluatedAt)
+        qualifyBindingHealth(item)
       );
       const eligibleBindings = observations.filter(item => item.eligible);
       if (eligibleBindings.length === 0) {
@@ -357,7 +365,8 @@ export function createHostModelTaskExecutionRouter({
             dataEgressProfileRef: item.dataEgressProfileRef,
             resourceOfferId: item.resourceOfferId,
             qualificationRefs: [...item.qualificationRefs],
-            health: structuredClone(item.health)
+            health: structuredClone(item.health),
+            healthEvaluatedAt: item.healthEvaluatedAt.toISOString()
           })),
           evaluatedAt: evaluatedAt.toISOString()
         });
@@ -412,7 +421,8 @@ export function createHostModelTaskExecutionRouter({
           privacyProfileRef: item.privacyProfileRef,
           dataEgressProfileRef: item.dataEgressProfileRef,
           resourceOfferId: item.resourceOfferId,
-          qualificationRefs: [...item.qualificationRefs]
+          qualificationRefs: [...item.qualificationRefs],
+          healthEvaluatedAt: item.healthEvaluatedAt.toISOString()
         }))
       });
 
