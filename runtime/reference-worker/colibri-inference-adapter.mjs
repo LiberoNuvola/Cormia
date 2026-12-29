@@ -35,7 +35,7 @@ function normalizeBaseUrl(value) {
   if (url.username || url.password || url.search || url.hash || url.pathname.replace(/\/+$/, "") !== "/v1") {
     throw new TypeError("baseUrl must be a clean loopback /v1 URL without credentials, query, or fragment.");
   }
-  return url.toString().replace(/\/$/, "");
+  return url.toString().replace(/\/+$/, "");
 }
 
 function validateMessages(messages) {
