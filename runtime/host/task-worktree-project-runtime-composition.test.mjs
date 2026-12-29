@@ -140,6 +140,7 @@ async function makeHarness({
     worktreeBasePath,
     task,
     policy,
+    readPolicyProvider,
     authorizationCalls,
     get policyReadCount() { return policyReadCount; },
     composition,
@@ -396,6 +397,62 @@ test("fails closed on an asynchronous read-policy provider before creating the w
     );
   } finally {
     await h.cleanup();
+  }
+});
+
+test("consumes rejected asynchronous read policies without an unhandled rejection", async () => {
+  const h = await makeHarness();
+  const unhandled = [];
+  const onUnhandled = reason => unhandled.push(reason);
+  process.on("unhandledRejection", onUnhandled);
+  try {
+    h.readPolicyProvider.resolveVerifiedReadPolicy = () =>
+      Promise.reject(new Error("policy provider rejected"));
+    await assert.rejects(
+      h.composition.prepareTaskWorkspace({ taskRef: TASK_REF }),
+      { code: "VERIFIED_READ_POLICY_MUST_BE_SYNCHRONOUS" }
+    );
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(unhandled, []);
+    await assert.rejects(access(h.worktreeBasePath), { code: "ENOENT" });
+  } finally {
+    process.off("unhandledRejection", onUnhandled);
+    await h.cleanup();
+  }
+});
+
+test("rejects duplicate and non-canonical policy paths before creating a worktree", async () => {
+  const invalidPolicies = [
+    {
+      taskRef: TASK_REF,
+      manifestDigest: MANIFEST_DIGEST,
+      readableFiles: ["README.md", "README.md"],
+      listableDirectories: ["."]
+    },
+    {
+      taskRef: TASK_REF,
+      manifestDigest: MANIFEST_DIGEST,
+      readableFiles: ["../README.md"],
+      listableDirectories: ["."]
+    },
+    {
+      taskRef: TASK_REF,
+      manifestDigest: MANIFEST_DIGEST,
+      readableFiles: ["README.md"],
+      listableDirectories: [".", "src//nested"]
+    }
+  ];
+  for (const policy of invalidPolicies) {
+    const h = await makeHarness({ readPolicy: policy });
+    try {
+      await assert.rejects(
+        h.composition.prepareTaskWorkspace({ taskRef: TASK_REF }),
+        { code: "VERIFIED_READ_POLICY_INVALID" }
+      );
+      await assert.rejects(access(h.worktreeBasePath), { code: "ENOENT" });
+    } finally {
+      await h.cleanup();
+    }
   }
 });
 
