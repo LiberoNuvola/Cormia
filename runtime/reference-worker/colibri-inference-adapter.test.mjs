@@ -176,12 +176,19 @@ test("classifies a response-body timeout as request-timeout", async () => {
     requestTimeoutMs: 15,
     fetchImpl: async (_url, options) => responseThatFailsOnAbort(options.signal)
   });
-  await assert.rejects(
-    () => adapter.listModels(),
-    error => error instanceof ColibriAdapterError &&
-      error.code === "request-timeout" &&
-      error.cause === undefined
-  );
+  // AbortSignal.timeout() uses an unreferenced timer in Node. Keep this test's
+  // event loop alive until that timeout is observed.
+  const keepAlive = setTimeout(() => {}, 250);
+  try {
+    await assert.rejects(
+      () => adapter.listModels(),
+      error => error instanceof ColibriAdapterError &&
+        error.code === "request-timeout" &&
+        error.cause === undefined
+    );
+  } finally {
+    clearTimeout(keepAlive);
+  }
 });
 
 test("classifies caller cancellation while reading the response body as request-aborted", async () => {
@@ -192,14 +199,19 @@ test("classifies caller cancellation while reading the response body as request-
     fetchImpl: async (_url, options) => responseThatFailsOnAbort(options.signal)
   });
   const pending = adapter.listModels({ signal: caller.signal });
-  await new Promise(resolve => setImmediate(resolve));
-  caller.abort(new Error("cancelled by caller"));
-  await assert.rejects(
-    () => pending,
-    error => error instanceof ColibriAdapterError &&
-      error.code === "request-aborted" &&
-      error.cause === undefined
-  );
+  const keepAlive = setTimeout(() => {}, 250);
+  try {
+    await new Promise(resolve => setImmediate(resolve));
+    caller.abort(new Error("cancelled by caller"));
+    await assert.rejects(
+      () => pending,
+      error => error instanceof ColibriAdapterError &&
+        error.code === "request-aborted" &&
+        error.cause === undefined
+    );
+  } finally {
+    clearTimeout(keepAlive);
+  }
 });
 
 test("rejects malformed API responses", async () => {
