@@ -389,6 +389,32 @@ test("rejects files larger than the host-configured byte limit", async () => {
   }
 });
 
+test("reports raw-byte metadata when UTF-8 decoding omits a leading BOM", async () => {
+  const h = await makeHarness({ policyOverrides: { readableFiles: ["bom.txt"] } });
+  try {
+    const rawBytes = Buffer.concat([
+      Buffer.from([0xef, 0xbb, 0xbf]),
+      Buffer.from("hello", "utf8")
+    ]);
+    await writeFile(path.join(h.taskRoot, "bom.txt"), rawBytes);
+    const input = h.adapters["workspace.read"].validateInput(
+      { path: "bom.txt" },
+      planContext("workspace.read", "bom.txt")
+    );
+    const result = await h.adapters["workspace.read"].execute(
+      executeContext("workspace.read", input)
+    );
+
+    assert.equal(result.content, "hello");
+    assert.equal(result.byteLength, rawBytes.length);
+    assert.equal(result.sha256, createHash("sha256").update(rawBytes).digest("hex"));
+    assert.notEqual(result.byteLength, Buffer.byteLength(result.content, "utf8"));
+    assert.notEqual(result.sha256, digest(result.content));
+  } finally {
+    await h.cleanup();
+  }
+});
+
 test("rejects invalid UTF-8 rather than returning replacement characters", async () => {
   const h = await makeHarness({ policyOverrides: { readableFiles: ["binary.dat"] } });
   try {
