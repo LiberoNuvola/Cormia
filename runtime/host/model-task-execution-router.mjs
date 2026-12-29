@@ -238,7 +238,7 @@ export function createHostModelTaskExecutionRouter({
     });
   });
 
-  async function observeBinding(binding, evaluatedAt) {
+  async function observeBinding(binding) {
     const bindingMetadata = {
       bindingRef: binding.bindingRef,
       generationProfileRef: binding.generationProfileRef,
@@ -279,11 +279,16 @@ export function createHostModelTaskExecutionRouter({
     }
 
     let health;
+    let healthEvaluatedAt;
     try {
       health = validateModelProviderHealth(
         await binding.composition.modelProvider.health(),
         { expectedProviderInstanceRef: actualDescriptor.providerInstanceRef }
       );
+      // Capture the clock as soon as this provider's probe completes. A slow
+      // sibling probe must not make this observation stale while Promise.all
+      // is still collecting the other bindings.
+      healthEvaluatedAt = hostTime(clock);
     } catch {
       return Object.freeze({
         ...bindingMetadata,
@@ -293,17 +298,32 @@ export function createHostModelTaskExecutionRouter({
       });
     }
 
-    const healthMs = Date.parse(health.observedAt);
-    const ageMs = evaluatedAt.getTime() - healthMs;
-    const fresh = Number.isFinite(ageMs) && ageMs >= 0 && ageMs <= maxHealthAgeMs;
-    const eligible = fresh && health.status === "ready";
+    // Freshness is evaluated by the caller only after the health probe has
+    // completed. Provider adapters may timestamp the observation at probe
+    // start, so comparing it with a clock captured before the probe can make
+    // a healthy live provider appear to be from the future.
     return Object.freeze({
       ...bindingMetadata,
       descriptor: actualDescriptor,
       health,
+      healthEvaluatedAt
+    });
+  }
+
+  function qualifyBindingHealth(observation, evaluatedAt = observation.healthEvaluatedAt) {
+    if (!Object.hasOwn(observation, "health")) return observation;
+
+    const healthMs = Date.parse(observation.health.observedAt);
+    const ageMs = evaluatedAt instanceof Date
+      ? evaluatedAt.getTime() - healthMs
+      : Number.NaN;
+    const fresh = Number.isFinite(ageMs) && ageMs >= 0 && ageMs <= maxHealthAgeMs;
+    const eligible = fresh && observation.health.status === "ready";
+    return Object.freeze({
+      ...observation,
       eligible,
       ...(!fresh ? { reasonCode: "provider_health_stale" } :
-        health.status !== "ready" ? { reasonCode: "provider_not_ready" } : {})
+        observation.health.status !== "ready" ? { reasonCode: "provider_not_ready" } : {})
     });
   }
 
@@ -318,9 +338,12 @@ export function createHostModelTaskExecutionRouter({
         throw new ModelTaskExecutionRouterError("MODEL_ROUTER_TASK_CONTEXT_INVALID");
       }
 
+      const rawObservations = await Promise.all(
+        hostBindings.map(binding => observeBinding(binding))
+      );
       const evaluatedAt = hostTime(clock);
-      const observations = await Promise.all(
-        hostBindings.map(binding => observeBinding(binding, evaluatedAt))
+      const observations = rawObservations.map(item =>
+        qualifyBindingHealth(item)
       );
       const eligibleBindings = observations.filter(item => item.eligible);
       if (eligibleBindings.length === 0) {
@@ -342,7 +365,8 @@ export function createHostModelTaskExecutionRouter({
             dataEgressProfileRef: item.dataEgressProfileRef,
             resourceOfferId: item.resourceOfferId,
             qualificationRefs: [...item.qualificationRefs],
-            health: structuredClone(item.health)
+            health: structuredClone(item.health),
+            healthEvaluatedAt: item.healthEvaluatedAt.toISOString()
           })),
           evaluatedAt: evaluatedAt.toISOString()
         });
@@ -358,8 +382,9 @@ export function createHostModelTaskExecutionRouter({
       }
 
       const selectedBinding = hostBindings.find(item => item.bindingRef === selection.bindingRef);
+      const rawConfirmedBinding = await observeBinding(selectedBinding);
       const confirmationTime = hostTime(clock);
-      const confirmedBinding = await observeBinding(selectedBinding, confirmationTime);
+      const confirmedBinding = qualifyBindingHealth(rawConfirmedBinding, confirmationTime);
       if (!confirmedBinding.eligible) {
         return {
           state: "blocked",
@@ -396,7 +421,8 @@ export function createHostModelTaskExecutionRouter({
           privacyProfileRef: item.privacyProfileRef,
           dataEgressProfileRef: item.dataEgressProfileRef,
           resourceOfferId: item.resourceOfferId,
-          qualificationRefs: [...item.qualificationRefs]
+          qualificationRefs: [...item.qualificationRefs],
+          healthEvaluatedAt: item.healthEvaluatedAt.toISOString()
         }))
       });
 

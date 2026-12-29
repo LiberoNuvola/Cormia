@@ -10,7 +10,7 @@ import { createProjectTaskStore } from "../core/project-task-store.mjs";
 import { createImmortalResourceProvider } from "../reference-worker/immortal-resource-provider-composition.mjs";
 import { createLocalProjectApplicationComposition } from "./local-project-application-composition.mjs";
 
-const NOW = new Date();
+const NOW = new Date("2026-12-07T04:00:00.000Z");
 const PROJECT_REF = "project:host-root-test";
 const TASK_REF = "task:host-root-test:1";
 const MANIFEST_DIGEST = "sha256:" + "a".repeat(64);
@@ -46,8 +46,8 @@ function offer() {
     capabilityProfileRef: CAPABILITY_PROFILE,
     capacity: { quantity: 1, unit: "inference-slot" },
     availability: {
-      notBefore: new Date(NOW.getTime() - 60_000).toISOString(),
-      expiresAt: new Date(NOW.getTime() + 60 * 60_000).toISOString()
+      notBefore: "2026-12-07T03:00:00.000Z",
+      expiresAt: "2027-01-01T00:00:00.000Z"
     },
     privacyProfileRef: "privacy:loopback-inference-only",
     offerState: "available",
@@ -55,8 +55,8 @@ function offer() {
     ownerAcceptanceRef: "acceptance:granite-inference",
     validated: true,
     validationEvidenceRefs: ["evidence:granite-resource-offer"],
-    createdAt: NOW.toISOString(),
-    updatedAt: NOW.toISOString(),
+    createdAt: "2026-12-07T03:00:00.000Z",
+    updatedAt: "2026-12-07T03:00:00.000Z",
     operation: "agent-inference"
   };
 }
@@ -320,7 +320,7 @@ test("outer host composition wires durable Task Store → Supervisor → Runtime
   }
 });
 
-test("outer host composition accepts a model-neutral Router without requiring llama.cpp", async () => {
+test("injects the model-neutral task Router into the Supervisor without constructing a single-provider composition", async () => {
   const routed = [];
   const router = {
     contractVersion: "cormia.host-model-task-execution-router/0.1",
