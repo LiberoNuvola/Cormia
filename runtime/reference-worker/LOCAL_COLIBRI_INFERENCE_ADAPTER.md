@@ -34,7 +34,7 @@ The client marks `finish_reason: "length"` as incomplete, exposes whether the se
 - artifact inputs are rejected because this adapter does not resolve files;
 - model tool calls remain inert output data with a warning; the provider exposes no dispatch capability or cancellation method.
 
-For a request whose output contract is JSON, the adapter checks JSON syntax. It does **not** claim that the upstream server enforces a JSON Schema or constrained-output mode. The existing Planner parses and semantically validates the plan proposal before it can reach the trusted Runtime.
+For a request whose output contract is JSON, the provider checks JSON syntax only when the upstream `finishReason` is not `length`. A length-truncated response may contain incomplete JSON; direct callers must check `finishReason` before parsing its content. The existing Planner rejects incomplete responses and parses and semantically validates a complete plan proposal before it can reach the trusted Runtime. The adapter does **not** claim that the upstream server enforces a JSON Schema or constrained-output mode.
 
 **Identity limitation:** the provider rejects a non-empty server-returned model ID that differs from host configuration. If the response omits the model field, Cormia records `modelIdEvidence: "host_configured"`; if it is present and matches, it records `"server_reported"`. Neither is independent attestation of loaded weights, binary, publisher or model artifact. The `/models` check proves only that the local endpoint advertises the expected ID.
 
@@ -43,10 +43,11 @@ For a request whose output contract is JSON, the adapter checks JSON syntax. It 
 `runtime/host/model-task-composition.mjs` now composes any host-supplied local ModelProvider through the same existing Resource Provider, fixed-binding Gateway, Planner and verifier-gated taskExecutor. The original `createLlamaCppHostModelTaskComposition()` remains as a compatibility wrapper around that shared factory.
 
 `createLocalProjectApplicationComposition()` accepts exactly one provider source:
-- the existing `llamaCpp` host configuration; or
-- a preconstructed `modelProvider` plus a host-pinned `generationProfileRef`.
+- the existing `llamaCpp` host configuration;
+- a preconstructed `modelProvider` plus a host-pinned `generationProfileRef`; or
+- a preconstructed `modelTaskExecutionRouter`, which cannot be combined with the fixed-provider options above.
 
-Both options use the same Project Runtime Registry, Supervisor, task-routing checks, Resource Provider lease and result verifier. Provider choice remains a host decision made before composition. One composition instance has one fixed provider/model/profile: no per-request model switching, silent fallback, cloud routing or automatic Colibrì startup is introduced. Granite remains supported and unchanged through its existing adapter.
+The `llamaCpp` and `modelProvider` modes use the same Project Runtime Registry, Supervisor, task-routing checks, Resource Provider lease and result verifier. Router mode delegates provider selection to the host-injected Router and pins its selected composition for the attempt; it does not receive the fixed-provider Resource Provider lease/verifier options through this factory. Provider choice remains a host decision. No per-request model switching, silent fallback after binding, cloud routing or automatic Colibrì startup is introduced. Granite remains supported and unchanged through its existing adapter.
 
 ## Verification boundary
 
