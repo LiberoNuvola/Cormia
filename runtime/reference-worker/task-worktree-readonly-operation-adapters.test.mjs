@@ -307,6 +307,29 @@ test("fails closed when the provider is asynchronous or the policy is malformed"
   }
 });
 
+test("consumes rejected asynchronous read-policy providers before failing closed", async () => {
+  const h = await makeHarness();
+  const unhandled = [];
+  const onUnhandled = reason => unhandled.push(reason);
+  process.on("unhandledRejection", onUnhandled);
+  try {
+    h.readPolicyProvider.resolveVerifiedReadPolicy = () =>
+      Promise.reject(new Error("policy provider rejected"));
+    assert.throws(
+      () => h.adapters["workspace.read"].validateInput(
+        { path: "README.md" },
+        planContext("workspace.read", "README.md")
+      ),
+      { code: "TASK_WORKSPACE_READ_POLICY_MUST_BE_SYNCHRONOUS" }
+    );
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(unhandled, []);
+  } finally {
+    process.off("unhandledRejection", onUnhandled);
+    await h.cleanup();
+  }
+});
+
 test("fails closed for missing worktrees and cross-task access", async () => {
   const h = await makeHarness();
   try {
