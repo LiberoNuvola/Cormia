@@ -59,6 +59,7 @@ const POLICY_FIELDS = Object.freeze([
 const DIGEST_PATTERN = /^sha256:[a-f0-9]{64}$/;
 const MAX_TASK_REF_LENGTH = 256;
 const MAX_POLICY_PATHS = 2_048;
+const WINDOWS_RESERVED_NAME = /^(?:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])(?:\\..*)?$/iu;
 const ALLOWED_READ_OPERATIONS = new Set(["workspace.list", "workspace.read"]);
 
 export class TaskWorktreeProjectRuntimeCompositionError extends Error {
@@ -160,6 +161,52 @@ function validateVerifiedTask(value, expectedTaskRef) {
   });
 }
 
+function normalizePolicyPaths(values, { directories = false } = {}) {
+  if (!Array.isArray(values) || values.length > MAX_POLICY_PATHS) {
+    throw new TaskWorktreeProjectRuntimeCompositionError("VERIFIED_READ_POLICY_INVALID");
+  }
+  const normalized = values.map(value => {
+    if (!isText(value, 512) || value.includes("\\0") || value.includes("\\\\")) {
+      throw new TaskWorktreeProjectRuntimeCompositionError("VERIFIED_READ_POLICY_INVALID");
+    }
+    if (directories && value === ".") return ".";
+    if (value.startsWith("/") || /^[A-Za-z]:/.test(value)) {
+      throw new TaskWorktreeProjectRuntimeCompositionError("VERIFIED_READ_POLICY_INVALID");
+    }
+    const segments = value.split("/");
+    if (segments.length === 0 || segments.some(segment =>
+      segment.length === 0 || segment === "." || segment === ".." ||
+      /[<>:"|?*\\x00-\\x1f]/.test(segment) ||
+      segment.endsWith(".") || segment.endsWith(" ") ||
+      WINDOWS_RESERVED_NAME.test(segment))) {
+      throw new TaskWorktreeProjectRuntimeCompositionError("VERIFIED_READ_POLICY_INVALID");
+    }
+    return segments.join("/");
+  });
+  if (new Set(normalized).size !== normalized.length) {
+    throw new TaskWorktreeProjectRuntimeCompositionError("VERIFIED_READ_POLICY_INVALID");
+  }
+  return Object.freeze(normalized);
+}
+
+function requireSynchronousReadPolicy(value) {
+  let then;
+  try {
+    then = value?.then;
+  } catch {
+    throw new TaskWorktreeProjectRuntimeCompositionError("VERIFIED_READ_POLICY_INVALID");
+  }
+  if (typeof then === "function") {
+    // Reject async policy providers, but consume their rejection before returning
+    // the synchronous-contract error to the caller.
+    void Promise.resolve(value).catch(() => {});
+    throw new TaskWorktreeProjectRuntimeCompositionError(
+      "VERIFIED_READ_POLICY_MUST_BE_SYNCHRONOUS"
+    );
+  }
+  return value;
+}
+
 function validateReadPolicy(value, taskRef, manifestDigest) {
   if (!exactDataObject(value, POLICY_FIELDS) ||
       value.taskRef !== taskRef ||
@@ -168,19 +215,15 @@ function validateReadPolicy(value, taskRef, manifestDigest) {
       !DIGEST_PATTERN.test(value.manifestDigest) ||
       !Array.isArray(value.readableFiles) ||
       !Array.isArray(value.listableDirectories) ||
-      value.readableFiles.length + value.listableDirectories.length < 1 ||
-      value.readableFiles.length > MAX_POLICY_PATHS ||
-      value.listableDirectories.length > MAX_POLICY_PATHS ||
-      !value.readableFiles.every(item => isText(item, 512)) ||
-      !value.listableDirectories.every(item => isText(item, 512))) {
+      value.readableFiles.length + value.listableDirectories.length < 1) {
     throw new TaskWorktreeProjectRuntimeCompositionError("VERIFIED_READ_POLICY_INVALID");
   }
 
   return Object.freeze({
     taskRef,
     manifestDigest,
-    readableFiles: Object.freeze([...value.readableFiles]),
-    listableDirectories: Object.freeze([...value.listableDirectories])
+    readableFiles: normalizePolicyPaths(value.readableFiles),
+    listableDirectories: normalizePolicyPaths(value.listableDirectories, { directories: true })
   });
 }
 
@@ -345,11 +388,7 @@ export function createTaskWorktreeProjectRuntimeComposition(options = {}) {
     } catch {
       throw new TaskWorktreeProjectRuntimeCompositionError("VERIFIED_READ_POLICY_UNAVAILABLE");
     }
-    if (rawPolicy && typeof rawPolicy.then === "function") {
-      throw new TaskWorktreeProjectRuntimeCompositionError(
-        "VERIFIED_READ_POLICY_MUST_BE_SYNCHRONOUS"
-      );
-    }
+    requireSynchronousReadPolicy(rawPolicy);
     const policy = validateReadPolicy(rawPolicy, taskRef, task.manifestDigest);
 
     const requested = new Set(task.requestedOperations);
@@ -414,11 +453,7 @@ export function createTaskWorktreeProjectRuntimeComposition(options = {}) {
     } catch {
       throw new TaskWorktreeProjectRuntimeCompositionError("VERIFIED_READ_POLICY_REVALIDATION_FAILED");
     }
-    if (rawCurrentPolicy && typeof rawCurrentPolicy.then === "function") {
-      throw new TaskWorktreeProjectRuntimeCompositionError(
-        "VERIFIED_READ_POLICY_MUST_BE_SYNCHRONOUS"
-      );
-    }
+    requireSynchronousReadPolicy(rawCurrentPolicy);
     const currentPolicy = validateReadPolicy(
       rawCurrentPolicy,
       taskRef,
