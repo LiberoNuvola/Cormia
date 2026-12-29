@@ -54,14 +54,17 @@ function readClock(clock) {
   return value;
 }
 
-function deadlineSignal(deadlineAt, clock, requestRef) {
+function deadlineSignal(deadlineAt, clock, requestRef, requestTimeoutMs) {
   if (deadlineAt === undefined) return undefined;
   const deadline = Date.parse(deadlineAt);
   const remaining = deadline - readClock(clock).getTime();
   if (!Number.isFinite(deadline) || remaining <= 0) {
     throw new ColibriModelProviderError("provider_timeout", { requestRef });
   }
-  return AbortSignal.timeout(Math.max(1, Math.ceil(remaining)));
+  // The provider request timeout remains the hard upper bound. A distant task
+  // deadline must never overflow AbortSignal.timeout() or weaken host policy.
+  const boundedRemaining = Math.min(requestTimeoutMs, Math.ceil(remaining));
+  return AbortSignal.timeout(Math.max(1, boundedRemaining));
 }
 
 function mapAdapterError(error, requestRef) {
@@ -219,7 +222,7 @@ export function createColibriModelProvider({
           messages,
           maxTokens: maxOutputTokens,
           temperature,
-          signal: deadlineSignal(request.deadlineAt, clock, request.requestRef)
+          signal: deadlineSignal(request.deadlineAt, clock, request.requestRef, requestTimeoutMs)
         });
       } catch (error) {
         if (error instanceof ColibriModelProviderError) throw error;
