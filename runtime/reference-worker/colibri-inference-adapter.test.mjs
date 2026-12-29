@@ -36,6 +36,20 @@ test("accepts only explicit loopback /v1 endpoints", () => {
   }
 });
 
+test("normalizes repeated trailing slashes in the loopback base URL", async () => {
+  let requestedUrl;
+  const adapter = createColibriInferenceAdapter({
+    baseUrl: "http://127.0.0.1:8000/v1///",
+    modelId: "glm-5.2-colibri",
+    fetchImpl: async url => {
+      requestedUrl = url;
+      return response({ data: [{ id: "glm-5.2-colibri" }] });
+    }
+  });
+  assert.deepEqual(await adapter.listModels(), ["glm-5.2-colibri"]);
+  assert.equal(requestedUrl, "http://127.0.0.1:8000/v1/models");
+});
+
 test("lists model IDs through the fixed OpenAI-compatible endpoint", async () => {
   let captured;
   const adapter = createColibriInferenceAdapter({
@@ -124,6 +138,67 @@ test("does not leak upstream error bodies into Cormia errors", async () => {
       error.code === "invalid_model_tool_call" &&
       error.status === 502 &&
       !error.message.includes("PRIVATE PROMPT ECHO")
+  );
+});
+
+test("does not expose raw upstream text through malformed-JSON error causes", async () => {
+  const adapter = createColibriInferenceAdapter({
+    modelId: "glm-5.2-colibri",
+    fetchImpl: async () => new Response("PRIVATE PROMPT ECHO", {
+      status: 200,
+      headers: { "content-type": "application/json" }
+    })
+  });
+  await assert.rejects(
+    () => adapter.listModels(),
+    error => error instanceof ColibriAdapterError &&
+      error.code === "invalid-json" &&
+      error.cause === undefined &&
+      !error.message.includes("PRIVATE PROMPT ECHO")
+  );
+});
+
+function responseThatFailsOnAbort(signal) {
+  return new Response(new ReadableStream({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode("{"));
+      signal.addEventListener("abort", () => controller.error(signal.reason), { once: true });
+    }
+  }), {
+    status: 200,
+    headers: { "content-type": "application/json" }
+  });
+}
+
+test("classifies a response-body timeout as request-timeout", async () => {
+  const adapter = createColibriInferenceAdapter({
+    modelId: "glm-5.2-colibri",
+    requestTimeoutMs: 15,
+    fetchImpl: async (_url, options) => responseThatFailsOnAbort(options.signal)
+  });
+  await assert.rejects(
+    () => adapter.listModels(),
+    error => error instanceof ColibriAdapterError &&
+      error.code === "request-timeout" &&
+      error.cause === undefined
+  );
+});
+
+test("classifies caller cancellation while reading the response body as request-aborted", async () => {
+  const caller = new AbortController();
+  const adapter = createColibriInferenceAdapter({
+    modelId: "glm-5.2-colibri",
+    requestTimeoutMs: 1_000,
+    fetchImpl: async (_url, options) => responseThatFailsOnAbort(options.signal)
+  });
+  const pending = adapter.listModels({ signal: caller.signal });
+  await new Promise(resolve => setImmediate(resolve));
+  caller.abort(new Error("cancelled by caller"));
+  await assert.rejects(
+    () => pending,
+    error => error instanceof ColibriAdapterError &&
+      error.code === "request-aborted" &&
+      error.cause === undefined
   );
 });
 
