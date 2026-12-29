@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 
 import { MODEL_PROVIDER_CONTRACT_VERSION } from "./model-provider-contract.mjs";
-import { createColibriModelProvider } from "./colibri-model-provider.mjs";
+import { ColibriModelProviderError, createColibriModelProvider } from "./colibri-model-provider.mjs";
 
 const MODEL_ID = "glm-5.2-colibri";
 const PROFILE = "profile:colibri-local-safe-v0.1";
@@ -176,6 +176,63 @@ test("rejects malformed JSON when the ModelProvider request requires JSON output
   await assert.rejects(
     () => provider.generate(request()),
     error => error.code === "invalid_provider_response"
+  );
+});
+
+test("normalizes oversized upstream output validation failures with request correlation", async () => {
+  const oversizedContent = "x".repeat(1_000_001);
+  const { provider } = makeProvider({
+    fetchImpl: async (_url, init) => init.method !== "POST"
+      ? response({ data: [{ id: MODEL_ID }] })
+      : response({
+          id: "chatcmpl:oversized",
+          model: MODEL_ID,
+          choices: [{ finish_reason: "stop", message: { role: "assistant", content: oversizedContent } }]
+        })
+  });
+  await assert.rejects(
+    () => provider.generate(request({ outputContract: { format: "text" } })),
+    error => error instanceof ColibriModelProviderError &&
+      error.code === "invalid_provider_response" &&
+      error.requestRef === "request:colibri:1" &&
+      error.cause?.name === "ModelProviderContractError"
+  );
+});
+
+test("normalizes whitespace-only upstream request IDs with request correlation", async () => {
+  const { provider } = makeProvider({
+    fetchImpl: async (_url, init) => init.method !== "POST"
+      ? response({ data: [{ id: MODEL_ID }] })
+      : response({
+          id: "   ",
+          model: MODEL_ID,
+          choices: [{ finish_reason: "stop", message: { role: "assistant", content: "{}" } }]
+        })
+  });
+  await assert.rejects(
+    () => provider.generate(request()),
+    error => error instanceof ColibriModelProviderError &&
+      error.code === "invalid_provider_response" &&
+      error.requestRef === "request:colibri:1" &&
+      error.cause?.name === "ModelProviderContractError"
+  );
+});
+
+test("retains request correlation for invalid upstream token usage", async () => {
+  const { provider } = makeProvider({
+    fetchImpl: async (_url, init) => init.method !== "POST"
+      ? response({ data: [{ id: MODEL_ID }] })
+      : response({
+          model: MODEL_ID,
+          choices: [{ finish_reason: "stop", message: { role: "assistant", content: "{}" } }],
+          usage: { prompt_tokens: -1 }
+        })
+  });
+  await assert.rejects(
+    () => provider.generate(request()),
+    error => error instanceof ColibriModelProviderError &&
+      error.code === "invalid_provider_response" &&
+      error.requestRef === "request:colibri:1"
   );
 });
 

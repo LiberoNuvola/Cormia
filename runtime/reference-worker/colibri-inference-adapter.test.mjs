@@ -36,6 +36,25 @@ test("accepts only explicit loopback /v1 endpoints", () => {
   }
 });
 
+test("rejects API keys containing HTTP header control characters", () => {
+  const invalidKeys = [
+    "disposable\ninjected-line",
+    "disposable\rinjected-line",
+    "disposable\tkey",
+    "disposable\u007fkey",
+    "disposable\u0000key"
+  ];
+  for (const apiKey of invalidKeys) {
+    assert.throws(
+      () => createColibriInferenceAdapter({ modelId: "glm-5.2-colibri", apiKey }),
+      error => error instanceof TypeError && !error.message.includes("disposable")
+    );
+  }
+  assert.doesNotThrow(() =>
+    createColibriInferenceAdapter({ modelId: "glm-5.2-colibri", apiKey: "host-held-secret" })
+  );
+});
+
 test("normalizes repeated trailing slashes in the loopback base URL", async () => {
   let requestedUrl;
   const adapter = createColibriInferenceAdapter({

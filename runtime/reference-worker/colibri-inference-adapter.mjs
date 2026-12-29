@@ -120,8 +120,12 @@ export function createColibriInferenceAdapter({
   if (typeof modelId !== "string" || !modelId.trim() || modelId.length > 200) {
     throw new TypeError("modelId must be a non-empty string of at most 200 characters.");
   }
-  if (apiKey !== undefined && (typeof apiKey !== "string" || !apiKey.trim())) {
-    throw new TypeError("apiKey, when supplied, must be a non-empty string.");
+  if (apiKey !== undefined && (
+    typeof apiKey !== "string" ||
+    !apiKey.trim() ||
+    /[\u0000-\u001F\u007F]/.test(apiKey)
+  )) {
+    throw new TypeError("apiKey, when supplied, must be a non-empty string without control characters.");
   }
   if (!Number.isInteger(requestTimeoutMs) || requestTimeoutMs < 1 || requestTimeoutMs > 600_000) {
     throw new TypeError("requestTimeoutMs must be an integer between 1 and 600000.");

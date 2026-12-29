@@ -8,6 +8,7 @@
 import { createHash } from "node:crypto";
 import {
   MODEL_PROVIDER_CONTRACT_VERSION,
+  ModelProviderContractError,
   assertModelProviderPort,
   validateModelGenerationRequest,
   validateModelGenerationResponse,
@@ -118,7 +119,7 @@ function mapFinishReason(reason, requestRef) {
   throw new ColibriModelProviderError("invalid_provider_response", { requestRef });
 }
 
-function normalizeUsage(usage) {
+function normalizeUsage(usage, requestRef) {
   if (!usage || typeof usage !== "object" || Array.isArray(usage)) return undefined;
   const result = { source: "provider_reported" };
   const mappings = [
@@ -130,7 +131,7 @@ function normalizeUsage(usage) {
     const value = usage[source];
     if (value === null || value === undefined) continue;
     if (!Number.isSafeInteger(value) || value < 0) {
-      throw new ColibriModelProviderError("invalid_provider_response");
+      throw new ColibriModelProviderError("invalid_provider_response", { requestRef });
     }
     result[target] = value;
   }
@@ -253,7 +254,7 @@ export function createColibriModelProvider({
       }
 
       const finishReason = mapFinishReason(completion.finishReason, request.requestRef);
-      const usage = normalizeUsage(completion.usage);
+      const usage = normalizeUsage(completion.usage, request.requestRef);
       const response = {
         contractVersion: MODEL_PROVIDER_CONTRACT_VERSION,
         requestRef: request.requestRef,
@@ -279,10 +280,20 @@ export function createColibriModelProvider({
           upstreamFinishReason: completion.finishReason
         }
       };
-      return validateModelGenerationResponse(response, {
-        request,
-        descriptor: normalizedDescriptor
-      });
+      try {
+        return validateModelGenerationResponse(response, {
+          request,
+          descriptor: normalizedDescriptor
+        });
+      } catch (error) {
+        if (error instanceof ModelProviderContractError) {
+          throw new ColibriModelProviderError("invalid_provider_response", {
+            requestRef: request.requestRef,
+            cause: error
+          });
+        }
+        throw error;
+      }
     }
   };
 
