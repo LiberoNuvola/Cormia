@@ -389,7 +389,12 @@ export function createTaskWorktreeManager({
     return path.join(paths.worktreeBaseRealPath, "project-" + projectToken, "task-" + taskToken);
   }
 
-  async function inspectWorktree(worktreePath, paths, taskRef) {
+  async function inspectWorktree(
+    worktreePath,
+    paths,
+    taskRef,
+    { validateProjectRoot = true } = {}
+  ) {
     let exists = false;
     try {
       const stat = await lstat(worktreePath);
@@ -432,10 +437,12 @@ export function createTaskWorktreeManager({
       );
     }
 
-    const projectRootPath = await resolveProjectRootPath(
-      canonical,
-      fixedProjectRootRelativePath
-    );
+    // Cleanup must remain possible when a newly created checkout has an invalid
+    // nested project-root pin. Git root, repository identity and base commit
+    // are still verified above before this object can be used for removal.
+    const projectRootPath = validateProjectRoot
+      ? await resolveProjectRootPath(canonical, fixedProjectRootRelativePath)
+      : null;
 
     return Object.freeze({
       projectRef,
@@ -586,7 +593,18 @@ export function createTaskWorktreeManager({
       // The gate is held from this check through Git removal. New operations
       // cannot register a lease between the check and the filesystem action.
       await assertNoActiveTaskOperations(lifecycle);
-      const workspace = await resolveTaskWorkspace({ taskRef });
+      const workspace = await inspectWorktree(
+        taskDirectory(paths, taskRef),
+        paths,
+        taskRef,
+        { validateProjectRoot: false }
+      );
+      if (!workspace) {
+        throw new TaskWorktreeManagerError(
+          "TASK_WORKTREE_NOT_CREATED",
+          "Task worktree does not exist."
+        );
+      }
       const status = await runGit([
         "status", "--porcelain=v1", "--untracked-files=all"
       ], workspace.rootPath);
