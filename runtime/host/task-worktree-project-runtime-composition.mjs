@@ -59,7 +59,7 @@ const POLICY_FIELDS = Object.freeze([
 const DIGEST_PATTERN = /^sha256:[a-f0-9]{64}$/;
 const MAX_TASK_REF_LENGTH = 256;
 const MAX_POLICY_PATHS = 2_048;
-const WINDOWS_RESERVED_NAME = /^(?:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])(?:\\..*)?$/iu;
+const WINDOWS_RESERVED_NAME = /^(?:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])(?:\..*)?$/iu;
 const ALLOWED_READ_OPERATIONS = new Set(["workspace.list", "workspace.read"]);
 
 export class TaskWorktreeProjectRuntimeCompositionError extends Error {
@@ -166,7 +166,7 @@ function normalizePolicyPaths(values, { directories = false } = {}) {
     throw new TaskWorktreeProjectRuntimeCompositionError("VERIFIED_READ_POLICY_INVALID");
   }
   const normalized = values.map(value => {
-    if (!isText(value, 512) || value.includes("\\0") || value.includes("\\\\")) {
+    if (!isText(value, 512) || value.includes("\0") || value.includes("\\")) {
       throw new TaskWorktreeProjectRuntimeCompositionError("VERIFIED_READ_POLICY_INVALID");
     }
     if (directories && value === ".") return ".";
@@ -176,7 +176,7 @@ function normalizePolicyPaths(values, { directories = false } = {}) {
     const segments = value.split("/");
     if (segments.length === 0 || segments.some(segment =>
       segment.length === 0 || segment === "." || segment === ".." ||
-      /[<>:"|?*\\x00-\\x1f]/.test(segment) ||
+      /[<>:"|?*\x00-\x1f]/.test(segment) ||
       segment.endsWith(".") || segment.endsWith(" ") ||
       WINDOWS_RESERVED_NAME.test(segment))) {
       throw new TaskWorktreeProjectRuntimeCompositionError("VERIFIED_READ_POLICY_INVALID");
