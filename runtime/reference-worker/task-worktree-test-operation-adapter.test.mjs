@@ -605,6 +605,55 @@ test("Docker recovery does not require a daemon when the journal has no pending 
   }
 });
 
+test("Docker recovery cleans a terminal container without re-probing the already exited CLI", async () => {
+  const h = await makeDurableRecoveryJournal();
+  const fake = createFakeRecoveryProcessPort({ status: "exited" });
+  let processChecks = 0;
+  try {
+    await h.markStartAttempted();
+    await h.journal.recordTerminal({
+      executionRef: RECOVERY_EXECUTION,
+      containerId: RECOVERY_CONTAINER_ID,
+      containerStatus: "exited",
+      exitCode: 137,
+      signal: null,
+      terminalReason: null,
+      actorRef: "actor:runner",
+      reasonCode: "runner_recorded_terminal_close"
+    });
+    const recovery = createDockerTaskExecutionRecoveryAdapter({
+      processPort: fake.processPort,
+      executionJournal: h.journal,
+      processLifecycle: {
+        async terminateDockerCliProcess() {
+          processChecks += 1;
+          return {
+            status: "blocked",
+            reasonCode: "DOCKER_CLI_PROCESS_HELPER_UNAVAILABLE"
+          };
+        }
+      }
+    });
+
+    const result = await recovery.reconcileTaskExecutions({
+      taskRef: RECOVERY_TASK,
+      attempt: 1
+    });
+
+    assert.equal(processChecks, 0,
+      "the durable terminal receipt already proves the spawned CLI emitted close");
+    assert.equal(result.reconciledCount, 1);
+    assert.equal(result.results[0].quiescent, true);
+    assert.equal(result.results[0].outcomeKnown, true);
+    assert.equal(result.results[0].classification, "terminal_result_recorded");
+    assert.ok(fake.calls.some(call => call.args[2] === "rm"));
+    assert.equal(fake.container, null);
+    assert.equal((await h.journal.listPending()).length, 0);
+  } finally {
+    await h.cleanup();
+  }
+});
+
 test("Docker recovery stops an orphan container, verifies exit, and records blocked unknown outcome", async () => {
   const h = await makeDurableRecoveryJournal();
   const fake = createFakeRecoveryProcessPort({ status: "running" });
