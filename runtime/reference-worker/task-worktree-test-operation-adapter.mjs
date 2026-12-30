@@ -647,6 +647,7 @@ export function createDockerTaskExecutionRecoveryAdapter({
       executionJournal.contractVersion !== "cormia.docker-task-execution-journal/0.1" ||
       !isText(executionJournal.projectRef, 512) ||
       typeof executionJournal.listPending !== "function" ||
+      typeof executionJournal.recordCliReconciled !== "function" ||
       typeof executionJournal.recordReconciliation !== "function" ||
       typeof executionJournal.recordContainerRemoved !== "function") {
     throw new TypeError("A project-bound Docker execution journal is required for recovery.");
@@ -882,6 +883,25 @@ export function createDockerTaskExecutionRecoveryAdapter({
             }));
             continue;
           }
+          try {
+            await executionJournal.recordCliReconciled({
+              executionRef,
+              dockerCliPid: execution.cliStarted.dockerCliPid,
+              processStatus: processResult.status,
+              evidenceRef: "evidence:docker-cli-process:" + randomUUID(),
+              actorRef: "actor:cormia-docker-execution-recovery",
+              reasonCode: "docker_cli_process_identity_and_exit_verified"
+            });
+          } catch {
+            results.push(Object.freeze({
+              executionRef,
+              quiescent: false,
+              outcomeKnown: false,
+              classification: "blocked",
+              reasonCode: "DOCKER_CLI_PROCESS_RECONCILIATION_NOT_DURABLE"
+            }));
+            continue;
+          }
         }
 
         if (execution.quiescent) {
@@ -988,11 +1008,11 @@ export function createDockerTaskExecutionRecoveryAdapter({
 
         let resolution;
         if (container.State.Status === "created") {
-          resolution = "created_not_started";
+          resolution = execution.cliStarted ? "created_after_cli_exit" : "created_not_started";
         } else if (container.State.Status === "exited" && initialStatus === "running") {
-          resolution = "stopped_after_crash";
+          resolution = execution.cliStarted ? "stopped_after_cli_exit" : "stopped_after_crash";
         } else if (container.State.Status === "exited") {
-          resolution = "already_exited";
+          resolution = execution.cliStarted ? "already_exited_after_cli_exit" : "already_exited";
         } else {
           throw new TaskWorktreeTestError("DOCKER_RECOVERY_CONTAINER_STATE_INVALID");
         }
@@ -1004,11 +1024,14 @@ export function createDockerTaskExecutionRecoveryAdapter({
           resolution,
           evidenceRef: "evidence:docker-recovery:" + randomUUID(),
           actorRef: "actor:cormia-docker-execution-recovery",
-          reasonCode: "docker_container_state_inspected_after_interruption"
+          reasonCode: execution.cliStarted
+            ? "docker_container_state_inspected_after_cli_process_reconciled"
+            : "docker_container_state_inspected_after_interruption"
         });
         await removeAndRecord(execution, container.Id);
 
-        const didNotStart = resolution === "created_not_started";
+        const didNotStart = resolution === "created_not_started" ||
+          resolution === "created_after_cli_exit";
         results.push(Object.freeze({
           executionRef,
           quiescent: true,
