@@ -16,6 +16,8 @@ import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 
 import { createDockerTaskExecutionJournal } from "../runtime/core/docker-task-execution-journal.mjs";
+import { createProjectTaskStore } from "../runtime/core/project-task-store.mjs";
+import { createLocalProjectApplicationComposition } from "../runtime/host/local-project-application-composition.mjs";
 import {
   createDockerTaskExecutionRecoveryAdapter,
   createDockerTaskWorktreeTestRunner
@@ -40,6 +42,9 @@ async function docker(args, timeout = 10000) {
 }
 function delay(ms) { return new Promise(resolve => setTimeout(resolve, ms)); }
 function waitForClose(child, timeoutMs) {
+  if (child.exitCode !== null || child.signalCode !== null) {
+    return Promise.resolve({ code: child.exitCode, signal: child.signalCode });
+  }
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error("Child process did not exit.")), timeoutMs);
     child.once("close", (code, signal) => {
@@ -86,26 +91,83 @@ async function workerMode() {
 
 async function recoveryMode() {
   const journalPath = process.env.CORMIA_DOCKER_SMOKE_JOURNAL;
-  if (!journalPath) throw new Error("Recovery mode needs the journal path.");
-  const journal = createDockerTaskExecutionJournal({ journalPath, projectRef: PROJECT_REF });
-  const recovery = createDockerTaskExecutionRecoveryAdapter({ executionJournal: journal });
-  const result = await recovery.reconcileTaskExecutions({ taskRef: TASK_REF, attempt: 1 });
-  if (result.reconciledCount !== 1 || result.results.length !== 1 ||
-      result.results[0].quiescent !== true ||
-      result.results[0].outcomeKnown !== false ||
-      result.results[0].classification !== "blocked") {
-    throw new Error("Recovery did not preserve the unknown test result: " + JSON.stringify(result));
+  const taskStorePath = process.env.CORMIA_DOCKER_SMOKE_TASK_STORE;
+  const supervisorLockPath = process.env.CORMIA_DOCKER_SMOKE_SUPERVISOR_LOCK;
+  if (!journalPath || !taskStorePath || !supervisorLockPath) {
+    throw new Error("Recovery mode needs the Docker journal, Task Store and Supervisor lock paths.");
   }
-  const pending = await journal.listPending({ taskRef: TASK_REF, attempt: 1 });
-  if (pending.length !== 0) throw new Error("Docker recovery did not close the verified lifecycle.");
-  process.stdout.write(JSON.stringify({
-    projectRef: result.projectRef,
-    taskRef: result.taskRef,
-    attempt: result.attempt,
-    reconciledCount: result.reconciledCount,
-    classification: result.results[0].classification,
-    reasonCode: result.results[0].reasonCode
-  }) + "\n");
+  const journal = createDockerTaskExecutionJournal({ journalPath, projectRef: PROJECT_REF });
+  const dockerRecovery = createDockerTaskExecutionRecoveryAdapter({ executionJournal: journal });
+  const taskStore = createProjectTaskStore({
+    journalPath: taskStorePath,
+    projectRef: PROJECT_REF
+  });
+  const runtime = Object.freeze({
+    contractVersion: "cormia.project-runtime/0.1",
+    projectRef: PROJECT_REF,
+    async preparePlan() { throw new Error("An interrupted task must not be replanned during startup recovery."); },
+    async executePlan() { throw new Error("An interrupted task must not be replayed during startup recovery."); },
+    getPlanStatus() { return null; },
+    async retirePlan() { return { retired: true }; }
+  });
+  const application = createLocalProjectApplicationComposition({
+    projectRuntimes: [{
+      projectRef: PROJECT_REF,
+      runtime,
+      dockerExecutionRecovery: dockerRecovery
+    }],
+    // Deliberately omit dockerExecutionRecovery from projectStores. The outer
+    // composition must bind the host-only recovery port by projectRef.
+    projectStores: [{ projectRef: PROJECT_REF, taskStore }],
+    taskRoutingProvider: {
+      async resolveVerifiedTaskRoute() { return null; }
+    },
+    supervisorLockPath,
+    modelTaskExecutionRouter: {
+      async executeTask() {
+        throw new Error("Supervisor must not schedule an interrupted task after recovery.");
+      }
+    },
+    supervisorOptions: { maxGlobalConcurrency: 1 }
+  });
+
+  try {
+    const started = await application.supervisor.start();
+    const snapshot = await taskStore.read();
+    const recoveredTask = snapshot.tasks.find(item => item.taskRef === TASK_REF);
+    const dockerResult = started.recovered[0]?.dockerExecutionRecovery?.[0];
+    if (!recoveredTask ||
+        recoveredTask.state !== "recovery_required" ||
+        recoveredTask.attempt !== 1 ||
+        !dockerResult ||
+        dockerResult.results.length !== 1 ||
+        dockerResult.results[0].quiescent !== true ||
+        dockerResult.results[0].outcomeKnown !== false ||
+        dockerResult.results[0].classification !== "blocked") {
+      throw new Error("Supervisor did not preserve the interrupted task as recovery_required: " +
+        JSON.stringify({ recoveredTask, dockerResult }));
+    }
+    const cycle = await application.supervisor.runCycle();
+    if (cycle.scheduledCount !== 0) {
+      throw new Error("Supervisor scheduled an interrupted Docker task after recovery.");
+    }
+    const pending = await journal.listPending({ taskRef: TASK_REF, attempt: 1 });
+    if (pending.length !== 0) {
+      throw new Error("Supervisor Docker recovery did not close the verified container lifecycle.");
+    }
+    process.stdout.write(JSON.stringify({
+      projectRef: PROJECT_REF,
+      taskRef: TASK_REF,
+      attempt: recoveredTask.attempt,
+      taskState: recoveredTask.state,
+      scheduledAfterRecovery: cycle.scheduledCount,
+      reconciledCount: dockerResult.reconciledCount,
+      classification: dockerResult.results[0].classification,
+      reasonCode: dockerResult.results[0].reasonCode
+    }) + "\n");
+  } finally {
+    await application.supervisor.stop().catch(() => {});
+  }
 }
 
 async function mainMode() {
@@ -119,7 +181,28 @@ async function mainMode() {
   const workspaceRoot = await mkdtemp(path.join(process.cwd(), ".cormia-c06-crash-workspace-"));
   const stateRoot = await mkdtemp(path.join(os.tmpdir(), "cormia-c06-crash-state-"));
   const journalPath = path.join(stateRoot, "docker-executions.ndjson");
+  const taskStorePath = path.join(stateRoot, "project-tasks.ndjson");
+  const supervisorLockPath = path.join(stateRoot, "supervisor.lock");
   const journal = createDockerTaskExecutionJournal({ journalPath, projectRef: PROJECT_REF });
+  const taskStore = createProjectTaskStore({ journalPath: taskStorePath, projectRef: PROJECT_REF });
+  await taskStore.enqueue({
+    expectedRevision: 0,
+    actorRef: "actor:c06-real-docker-smoke",
+    reasonCode: "c06_crash_qualification_task_enqueued",
+    taskRef: TASK_REF,
+    manifestDigest: MANIFEST_DIGEST,
+    goal: "Run an intentionally long Docker-backed test and recover without inferring completion.",
+    sourceRef: "source:c06-real-docker-smoke",
+    maxAttempts: 2,
+    dependsOn: []
+  });
+  await taskStore.claim({
+    expectedRevision: 1,
+    actorRef: "actor:c06-real-docker-smoke",
+    reasonCode: "c06_crash_qualification_task_claimed",
+    taskRef: TASK_REF,
+    workerRef: "worker:c06-crash-before-host-restart"
+  });
   let worker;
   let recoveryProcess;
   let cleanupSafe = false;
@@ -136,6 +219,8 @@ async function mainMode() {
       CORMIA_DOCKER_TEST_IMAGE: image,
       CORMIA_DOCKER_SMOKE_WORKSPACE: workspaceRoot,
       CORMIA_DOCKER_SMOKE_JOURNAL: journalPath,
+      CORMIA_DOCKER_SMOKE_TASK_STORE: taskStorePath,
+      CORMIA_DOCKER_SMOKE_SUPERVISOR_LOCK: supervisorLockPath,
       CORMIA_DOCKER_SMOKE_PROJECT_REF: PROJECT_REF,
       CORMIA_DOCKER_SMOKE_TASK_REF: TASK_REF
     };
@@ -217,10 +302,19 @@ async function mainMode() {
       throw new Error("A container carrying the crashed execution label remains after recovery.");
     }
     const record = JSON.parse(recoveryOutput.trim().split(/\r?\n/).filter(Boolean).at(-1));
-    if (record.classification !== "blocked" || record.reconciledCount !== 1) {
-      throw new Error("Recovery incorrectly inferred a successful task: " + JSON.stringify(record));
+    if (record.classification !== "blocked" ||
+        record.reconciledCount !== 1 ||
+        record.taskState !== "recovery_required" ||
+        record.scheduledAfterRecovery !== 0) {
+      throw new Error("Supervisor recovery inferred completion or rescheduled the interrupted task: " +
+        JSON.stringify(record));
     }
-    console.log("[C-06 real Docker crash/restart] PASS", JSON.stringify({
+    const taskSnapshot = await taskStore.read();
+    const recoveredTask = taskSnapshot.tasks.find(item => item.taskRef === TASK_REF);
+    if (!recoveredTask || recoveredTask.state !== "recovery_required" || recoveredTask.attempt !== 1) {
+      throw new Error("Task Store did not persist recovery_required for the interrupted attempt.");
+    }
+    console.log("[C-06 real Docker + Supervisor crash/restart] PASS", JSON.stringify({
       image, crashedWorkerPid: workerExit.code ?? workerExit.signal, executionRef, recovery: record
     }));
     cleanupSafe = (await journal.listPending()).length === 0;
