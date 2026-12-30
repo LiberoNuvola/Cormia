@@ -267,6 +267,7 @@ async function mainMode() {
 
     // Kill only the worker process. Its Docker CLI child is intentionally left
     // alone so the independent recovery process must discover it by identity.
+    const workerPid = worker.pid;
     if (process.platform === "win32") {
       await execFile("taskkill.exe", ["/F", "/PID", String(worker.pid)], {
         encoding: "utf8", timeout: 10000, shell: false, windowsHide: true
@@ -315,7 +316,12 @@ async function mainMode() {
       throw new Error("Task Store did not persist recovery_required for the interrupted attempt.");
     }
     console.log("[C-06 real Docker + Supervisor crash/restart] PASS", JSON.stringify({
-      image, crashedWorkerPid: workerExit.code ?? workerExit.signal, executionRef, recovery: record
+      image,
+      workerPid,
+      workerExit: { code: workerExit.code, signal: workerExit.signal },
+      dockerCliPid: observedExecution.cliStarted.dockerCliPid,
+      executionRef,
+      recovery: record
     }));
     cleanupSafe = (await journal.listPending()).length === 0;
   } finally {

@@ -322,7 +322,8 @@ async function mainMode() {
     }
 
     // Intentionally terminate only the Node worker; do not use taskkill /T.
-    await execFile("taskkill.exe", ["/F", "/PID", String(worker.pid)], {
+    const workerPid = worker.pid;
+    await execFile("taskkill.exe", ["/F", "/PID", String(workerPid)], {
       encoding: "utf8",
       timeout: 10_000,
       shell: false,
@@ -372,7 +373,9 @@ async function mainMode() {
     }
     console.log("[C-06 Windows Docker + Supervisor crash/restart] PASS", JSON.stringify({
       image,
-      crashedWorkerPid: workerExit.code ?? workerExit.signal,
+      workerPid,
+      workerExit: { code: workerExit.code, signal: workerExit.signal },
+      dockerCliPid: observedExecution.cliStarted.dockerCliPid,
       executionRef,
       recovery: record
     }));
