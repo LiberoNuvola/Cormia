@@ -4,11 +4,11 @@
  * Run from the repository root with CORMIA_DOCKER_TEST_IMAGE set to an
  * already-present, digest-qualified Node image (no pull is ever requested).
  * This exercises the real Docker CLI path, not the fake process port in tests.
- * The temporary worktree is created under the repository so Docker Desktop
- * must prove the same Windows bind-mount path used by local project worktrees.
+ * The temporary workspace is created under the repository to exercise the
+ * repository-local bind-mount boundary used by real project worktrees.
  */
 
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import { existsSync } from "node:fs";
 import path from "node:path";
@@ -19,6 +19,9 @@ import {
 import { createDockerTaskExecutionJournal } from "../runtime/core/docker-task-execution-journal.mjs";
 
 const IMAGE_DIGEST = /^[A-Za-z0-9._/-]+@sha256:[a-f0-9]{64}$/;
+const expectedContainerUid = typeof process.getuid === "function" && process.getuid() > 0
+  ? process.getuid()
+  : 1000;
 
 const smokeTestSource = `import test from "node:test";
 import assert from "node:assert/strict";
@@ -29,9 +32,10 @@ test("host-pinned image provides Node 22", () => {
   assert.equal(process.versions.node.split(".")[0], "22");
 });
 
-test("container runs as the configured non-root UID", () => {
+test("container runs as the host-selected non-root UID", () => {
   assert.equal(typeof process.getuid, "function");
-  assert.equal(process.getuid(), 1000);
+  assert.equal(process.getuid(), ${expectedContainerUid});
+  assert.notEqual(process.getuid(), 0);
 });
 
 test("task worktree bind mount is readable and writable", () => {
@@ -69,6 +73,10 @@ async function main() {
   }
 
   const workspaceRoot = await mkdtemp(path.join(root, ".cormia-docker-runner-smoke-"));
+  // GitHub-hosted runners and local hosts can use different numeric UIDs.
+  // The runner passes the host UID into the container; make this isolated
+  // temporary workspace writable by that UID without broadening the repo ACL.
+  await chmod(workspaceRoot, 0o777);
   // Keep the durable journal outside the writable bind mount exposed to Docker.
   const stateRoot = await mkdtemp(path.join(os.tmpdir(), "cormia-docker-runner-state-"));
   const projectRef = "project:cormia-docker-runner-smoke";
