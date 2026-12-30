@@ -139,10 +139,10 @@ async function verifyTestFiles(workspace, files) {
   if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
     throw new TaskWorktreeTestError("TEST_WORKSPACE_ROOT_UNSAFE");
   }
+  // Use the resolved root for all subsequent inspection and mounting. Windows
+  // may expose the same directory through DOS, 8.3, or extended-length paths;
+  // string equality is not a filesystem identity check.
   const root = await realpath(workspace.rootPath);
-  if (!sameCanonicalPath(root, workspace.rootPath)) {
-    throw new TaskWorktreeTestError("TEST_WORKSPACE_ROOT_NON_CANONICAL");
-  }
   for (const relativePath of files) {
     const segments = relativePath.split("/");
     let current = root;
@@ -444,10 +444,23 @@ export function createTaskWorktreeTestOperationAdapter({
       }
       const canonicalWorktreeRoot = await realpath(workspace.rootPath);
       const canonicalProjectRoot = await realpath(workspace.projectRootPath);
+      const relativeProjectRoot = workspace.projectRootRelativePath;
+      if (!isText(relativeProjectRoot, 4_096) ||
+          path.isAbsolute(relativeProjectRoot) ||
+          relativeProjectRoot.split(/[\\/]/).some(segment => segment === "..")) {
+        throw new TaskWorktreeTestError("TEST_WORKSPACE_PROJECT_SCOPE_INVALID");
+      }
+      let canonicalExpectedProjectRoot;
+      try {
+        canonicalExpectedProjectRoot = await realpath(
+          path.resolve(canonicalWorktreeRoot, relativeProjectRoot)
+        );
+      } catch {
+        throw new TaskWorktreeTestError("TEST_WORKSPACE_PROJECT_SCOPE_INVALID");
+      }
       const projectRootWithinWorktree = sameCanonicalPath(canonicalProjectRoot, canonicalWorktreeRoot) ||
         isWithin(canonicalWorktreeRoot, canonicalProjectRoot);
-      if (!sameCanonicalPath(canonicalWorktreeRoot, workspace.rootPath) ||
-          !sameCanonicalPath(canonicalProjectRoot, workspace.projectRootPath) ||
+      if (!sameCanonicalPath(canonicalProjectRoot, canonicalExpectedProjectRoot) ||
           !projectRootWithinWorktree) {
         throw new TaskWorktreeTestError("TEST_WORKSPACE_PROJECT_SCOPE_INVALID");
       }
@@ -471,7 +484,8 @@ export function createTaskWorktreeTestOperationAdapter({
           // canonical project root, never the enclosing Git worktree root.
           const projectWorkspace = Object.freeze({
             ...lockedWorkspace,
-            rootPath: lockedWorkspace.projectRootPath
+            rootPath: canonicalProjectRoot,
+            projectRootPath: canonicalProjectRoot
           });
           result = await testRunner.run({
             profile,
