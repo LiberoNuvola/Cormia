@@ -269,7 +269,7 @@ export function createProjectSupervisor({
   const byProject = new Map();
   const journalPaths = new Set();
   for (const entry of projectStores) {
-    if (!hasOnlyDataKeys(entry, ["projectRef", "taskStore"], ["maxConcurrency", "effectReceiptVerifier"]) ||
+    if (!hasOnlyDataKeys(entry, ["projectRef", "taskStore"], ["maxConcurrency", "effectReceiptVerifier", "effectRecovery"]) ||
         !isText(entry.projectRef, PROJECT_REF_MAX) ||
         !entry.taskStore ||
         entry.taskStore.projectRef !== entry.projectRef ||
