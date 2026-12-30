@@ -1,5 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 
 import { createProjectRuntime } from "./project-runtime-registry.mjs";
 import { PLAN_PROPOSAL_CONTRACT_VERSION } from "./plan-execute-capability-broker.mjs";
@@ -24,7 +27,12 @@ const PROFILE = {
   maxOutputBytes: 16_384
 };
 
-test("Project Runtime Broker dispatches workspace.test under the existing local ResourceManager lease", async () => {
+test("Project Runtime Broker dispatches workspace.test under the existing local ResourceManager lease", async t => {
+  const tempRoot = await mkdtemp(path.join(os.tmpdir(), "cormia-broker-test-workspace-"));
+  const projectRootPath = tempRoot;
+  await mkdir(path.join(projectRootPath, "runtime", "core"), { recursive: true });
+  await writeFile(path.join(projectRootPath, PROFILE.testFiles[0]), "test file", "utf8");
+  t.after(() => rm(tempRoot, { recursive: true, force: true }));
   const state = { acquired: [], released: 0, runnerInvoked: false };
   const resourceManager = {
     async snapshot() {
@@ -84,14 +92,22 @@ test("Project Runtime Broker dispatches workspace.test under the existing local 
     projectRef: PROJECT,
     taskRef: TASK,
     state: "ready",
-    rootPath: "/synthetic/host/worktree"
+    rootPath: tempRoot,
+    projectRootPath,
+    projectRootRelativePath: "."
   };
   const operationAdapter = createTaskWorktreeTestOperationAdapter({
     worktreeManager: {
       projectRef: PROJECT,
+      projectRootRelativePath: ".",
       async resolveTaskWorkspace({ taskRef }) {
         assert.equal(taskRef, TASK);
         return workspace;
+      },
+      async withTaskPathLock({ taskRef, relativePath, run }) {
+        assert.equal(taskRef, TASK);
+        assert.equal(relativePath, PROFILE.testFiles[0]);
+        return run(workspace);
       }
     },
     executionProfiles: [PROFILE],
@@ -99,7 +115,9 @@ test("Project Runtime Broker dispatches workspace.test under the existing local 
       async run({ profile, workspace: resolvedWorkspace, assertResourceActive }) {
         state.runnerInvoked = true;
         assert.equal(profile.executionProfileId, PROFILE.executionProfileId);
-        assert.equal(resolvedWorkspace, workspace);
+        assert.notEqual(resolvedWorkspace, workspace);
+        assert.equal(resolvedWorkspace.rootPath, projectRootPath);
+        assert.equal(resolvedWorkspace.rootPath, workspace.projectRootPath);
         assertResourceActive();
         return {
           runner: "docker-node-test",
