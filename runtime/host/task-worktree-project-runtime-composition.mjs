@@ -17,6 +17,12 @@ import { createTaskWorktreeManager } from "../reference-worker/git-task-worktree
 import {
   createTaskWorktreeReadOnlyOperationAdapters
 } from "../reference-worker/task-worktree-readonly-operation-adapters.mjs";
+import {
+  createTaskWorktreeWorkspaceOperationAdapters
+} from "../reference-worker/task-worktree-workspace-operation-adapters.mjs";
+import {
+  createTaskWorktreeTestOperationAdapter
+} from "../reference-worker/task-worktree-test-operation-adapter.mjs";
 
 const OPTION_KEYS = Object.freeze([
   "projectRef",
@@ -33,6 +39,10 @@ const OPTION_KEYS = Object.freeze([
   "resourceAdmissionProvider",
   "resourceProvider",
   "readPolicyProvider",
+  "writePolicyProvider",
+  "executionProfiles",
+  "testRunner",
+  "maxWriteFileBytes",
   "maxFileBytes",
   "maxDirectoryEntries",
   "clock",
@@ -56,11 +66,21 @@ const POLICY_FIELDS = Object.freeze([
   "listableDirectories"
 ]);
 
+const WRITE_POLICY_FIELDS = Object.freeze([
+  "taskRef",
+  "manifestDigest",
+  "creatableFiles",
+  "replaceableFiles"
+]);
+
 const DIGEST_PATTERN = /^sha256:[a-f0-9]{64}$/;
 const MAX_TASK_REF_LENGTH = 256;
 const MAX_POLICY_PATHS = 2_048;
 const WINDOWS_RESERVED_NAME = /^(?:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])(?:\..*)?$/iu;
 const ALLOWED_READ_OPERATIONS = new Set(["workspace.list", "workspace.read"]);
+const MUTATING_WORKSPACE_OPERATIONS = new Set([
+  "workspace.create", "workspace.replace", "workspace.test"
+]);
 
 export class TaskWorktreeProjectRuntimeCompositionError extends Error {
   constructor(code, message = code) {
@@ -227,6 +247,80 @@ function validateReadPolicy(value, taskRef, manifestDigest) {
   });
 }
 
+function requireSynchronousWritePolicy(value) {
+  let then;
+  try { then = value?.then; }
+  catch { throw new TaskWorktreeProjectRuntimeCompositionError("VERIFIED_WRITE_POLICY_INVALID"); }
+  if (typeof then === "function") {
+    void Promise.resolve(value).catch(() => {});
+    throw new TaskWorktreeProjectRuntimeCompositionError(
+      "VERIFIED_WRITE_POLICY_MUST_BE_SYNCHRONOUS"
+    );
+  }
+  return value;
+}
+
+function validateWritePolicy(value, taskRef, expectedManifestDigest = null) {
+  if (!exactDataObject(value, WRITE_POLICY_FIELDS) ||
+      value.taskRef !== taskRef ||
+      typeof value.manifestDigest !== "string" ||
+      !DIGEST_PATTERN.test(value.manifestDigest) ||
+      (expectedManifestDigest !== null && value.manifestDigest !== expectedManifestDigest) ||
+      !Array.isArray(value.creatableFiles) ||
+      !Array.isArray(value.replaceableFiles)) {
+    throw new TaskWorktreeProjectRuntimeCompositionError("VERIFIED_WRITE_POLICY_INVALID");
+  }
+  return Object.freeze({
+    taskRef,
+    manifestDigest: value.manifestDigest,
+    creatableFiles: normalizePolicyPaths(value.creatableFiles),
+    replaceableFiles: normalizePolicyPaths(value.replaceableFiles)
+  });
+}
+
+function resolveVerifiedWritePolicy(provider, taskRef, expectedManifestDigest = null) {
+  let raw;
+  try { raw = provider.resolveVerifiedWritePolicy({ taskRef }); }
+  catch { throw new TaskWorktreeProjectRuntimeCompositionError("VERIFIED_WRITE_POLICY_UNAVAILABLE"); }
+  requireSynchronousWritePolicy(raw);
+  return validateWritePolicy(raw, taskRef, expectedManifestDigest);
+}
+
+function sameWritePolicy(left, right) {
+  return left.taskRef === right.taskRef &&
+    left.manifestDigest === right.manifestDigest &&
+    sameStringSet(left.creatableFiles, right.creatableFiles) &&
+    sameStringSet(left.replaceableFiles, right.replaceableFiles);
+}
+
+function bindWritePolicy(adapter, provider, operation) {
+  const pathsField = operation === "workspace.create" ? "creatableFiles" : "replaceableFiles";
+  const deniedCode = operation === "workspace.create"
+    ? "TASK_WORKSPACE_CREATE_NOT_ALLOWLISTED"
+    : "TASK_WORKSPACE_REPLACE_NOT_ALLOWLISTED";
+  return Object.freeze({
+    validateInput(input, context) {
+      const normalized = adapter.validateInput(input, context);
+      const policy = resolveVerifiedWritePolicy(provider, context.taskRef);
+      if (!policy[pathsField].includes(normalized.path)) {
+        throw new TaskWorktreeProjectRuntimeCompositionError(deniedCode);
+      }
+      return normalized;
+    },
+    execute(context) {
+      const policy = resolveVerifiedWritePolicy(
+        provider,
+        context.taskRef,
+        context.manifestDigest
+      );
+      if (!policy[pathsField].includes(context.input?.path)) {
+        throw new TaskWorktreeProjectRuntimeCompositionError(deniedCode);
+      }
+      return adapter.execute(context);
+    }
+  });
+}
+
 function sameStringSet(left, right) {
   if (left.length !== right.length) return false;
   const normalizedLeft = [...left].sort();
@@ -287,6 +381,9 @@ export function createTaskWorktreeProjectRuntimeComposition(options = {}) {
     resourceAdmissionProvider,
     resourceProvider,
     readPolicyProvider,
+    writePolicyProvider,
+    executionProfiles,
+    testRunner,
     clock = () => new Date(),
     idFactory,
     maxSteps,
@@ -296,6 +393,7 @@ export function createTaskWorktreeProjectRuntimeComposition(options = {}) {
     commandTimeoutMs,
     maxCommandOutputBytes,
     maxFileBytes,
+    maxWriteFileBytes,
     maxDirectoryEntries
   } = config;
 
@@ -314,8 +412,14 @@ export function createTaskWorktreeProjectRuntimeComposition(options = {}) {
       typeof resourceAdmissionProvider.resolveRequirement !== "function" ||
       !readPolicyProvider ||
       typeof readPolicyProvider.resolveVerifiedReadPolicy !== "function" ||
-      typeof clock !== "function") {
-    throw new TypeError("Trusted Project Runtime authority, resource and read-policy ports are required.");
+      typeof clock !== "function" ||
+      (writePolicyProvider !== undefined &&
+        typeof writePolicyProvider?.resolveVerifiedWritePolicy !== "function") ||
+      ((executionProfiles !== undefined || testRunner !== undefined) &&
+        (!Array.isArray(executionProfiles) || typeof testRunner?.run !== "function")) ||
+      ((writePolicyProvider !== undefined || executionProfiles !== undefined) &&
+        typeof resourceProvider?.withLease !== "function")) {
+    throw new TypeError("Trusted Project Runtime authority, policy, resource and test ports are required.");
   }
 
   const worktreeManager = createTaskWorktreeManager({
@@ -330,18 +434,53 @@ export function createTaskWorktreeProjectRuntimeComposition(options = {}) {
     ...(maxCommandOutputBytes === undefined ? {} : { maxCommandOutputBytes })
   });
 
-  const operationAdapters = createTaskWorktreeReadOnlyOperationAdapters({
+  const readonlyAdapters = createTaskWorktreeReadOnlyOperationAdapters({
     worktreeManager,
     readPolicyProvider,
     ...(maxFileBytes === undefined ? {} : { maxFileBytes }),
     ...(maxDirectoryEntries === undefined ? {} : { maxDirectoryEntries })
   });
+  const operationAdapters = { ...readonlyAdapters };
+
+  if (writePolicyProvider !== undefined) {
+    const writeAdapters = createTaskWorktreeWorkspaceOperationAdapters({
+      worktreeManager,
+      ...(maxWriteFileBytes === undefined ? {} : { maxFileBytes: maxWriteFileBytes })
+    });
+    operationAdapters["workspace.create"] = bindWritePolicy(
+      writeAdapters["workspace.create"], writePolicyProvider, "workspace.create"
+    );
+    operationAdapters["workspace.replace"] = bindWritePolicy(
+      writeAdapters["workspace.replace"], writePolicyProvider, "workspace.replace"
+    );
+  }
+
+  if (executionProfiles !== undefined) {
+    operationAdapters["workspace.test"] = createTaskWorktreeTestOperationAdapter({
+      worktreeManager,
+      executionProfiles,
+      testRunner
+    });
+  }
+
+  const composedResourceAdmissionProvider = {
+    async resolveRequirement(request) {
+      const requirement = await resourceAdmissionProvider.resolveRequirement(request);
+      if (MUTATING_WORKSPACE_OPERATIONS.has(request.operation) &&
+          requirement?.required !== true) {
+        throw new TaskWorktreeProjectRuntimeCompositionError(
+          "MUTATING_WORKSPACE_RESOURCE_LEASE_REQUIRED"
+        );
+      }
+      return requirement;
+    }
+  };
 
   const runtime = createProjectRuntime({
     projectRef,
     trustedProjectResolver,
     taskAuthorityProvider,
-    resourceAdmissionProvider,
+    resourceAdmissionProvider: composedResourceAdmissionProvider,
     ...(resourceProvider === undefined ? {} : { resourceProvider }),
     operationAdapters,
     clock,
@@ -390,6 +529,9 @@ export function createTaskWorktreeProjectRuntimeComposition(options = {}) {
     }
     requireSynchronousReadPolicy(rawPolicy);
     const policy = validateReadPolicy(rawPolicy, taskRef, task.manifestDigest);
+    const writePolicy = writePolicyProvider === undefined
+      ? null
+      : resolveVerifiedWritePolicy(writePolicyProvider, taskRef, task.manifestDigest);
 
     const requested = new Set(task.requestedOperations);
     const checks = [];
@@ -408,6 +550,24 @@ export function createTaskWorktreeProjectRuntimeComposition(options = {}) {
       }
       checks.push(...policy.readableFiles.map(relativePath => ({
         operation: "workspace.read",
+        relativePath
+      })));
+    }
+    if (writePolicy?.creatableFiles.length > 0) {
+      if (!requested.has("workspace.create")) {
+        throw new TaskWorktreeProjectRuntimeCompositionError("TASK_DID_NOT_REQUEST_WORKSPACE_CREATE");
+      }
+      checks.push(...writePolicy.creatableFiles.map(relativePath => ({
+        operation: "workspace.create",
+        relativePath
+      })));
+    }
+    if (writePolicy?.replaceableFiles.length > 0) {
+      if (!requested.has("workspace.replace")) {
+        throw new TaskWorktreeProjectRuntimeCompositionError("TASK_DID_NOT_REQUEST_WORKSPACE_REPLACE");
+      }
+      checks.push(...writePolicy.replaceableFiles.map(relativePath => ({
+        operation: "workspace.replace",
         relativePath
       })));
     }
@@ -461,6 +621,16 @@ export function createTaskWorktreeProjectRuntimeComposition(options = {}) {
     );
     if (!sameReadPolicy(policy, currentPolicy)) {
       throw new TaskWorktreeProjectRuntimeCompositionError("VERIFIED_READ_POLICY_CHANGED");
+    }
+    if (writePolicy !== null) {
+      const currentWritePolicy = resolveVerifiedWritePolicy(
+        writePolicyProvider,
+        taskRef,
+        currentTask.manifestDigest
+      );
+      if (!sameWritePolicy(writePolicy, currentWritePolicy)) {
+        throw new TaskWorktreeProjectRuntimeCompositionError("VERIFIED_WRITE_POLICY_CHANGED");
+      }
     }
 
     for (const request of checks) {
@@ -522,10 +692,7 @@ export function createTaskWorktreeProjectRuntimeComposition(options = {}) {
     projectRef,
     repositoryRef,
     runtime,
-    operationIds: Object.freeze([
-      "workspace.list",
-      "workspace.read"
-    ]),
+    operationIds: Object.freeze(Object.keys(operationAdapters)),
     prepareTaskWorkspace,
     removeTaskWorkspace
   });
