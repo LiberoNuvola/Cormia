@@ -317,7 +317,8 @@ export function createProjectSupervisor({
       attempt: task.attempt,
       preparePlan: proposal => runtimeRegistry.prepareTaskPlan({
         taskRef: task.taskRef,
-        proposal
+        proposal,
+        attempt: task.attempt
       }),
       executePlan: (planRef, expectedPlanDigest) => runtimeRegistry.executeTaskPlan({
         taskRef: task.taskRef,

@@ -451,7 +451,9 @@ export function createPlanExecuteCapabilityBroker({
   }
 
   async function preparePlan(command) {
-    if (!exactDataObject(command, ["taskRef", "proposal"])) {
+    if (!exactDataObject(command, ["taskRef", "proposal"], ["attempt"]) ||
+        (Object.hasOwn(command, "attempt") &&
+          (!Number.isSafeInteger(command.attempt) || command.attempt < 1 || command.attempt > 20))) {
       return { accepted: false, state: "BLOCKED", reason: "PLAN_COMMAND_INVALID" };
     }
 
@@ -546,6 +548,7 @@ export function createPlanExecuteCapabilityBroker({
         planRef,
         taskRef: task.taskId,
         manifestDigest: task.manifestDigest,
+        attempt: command.attempt ?? null,
         createdAt,
         steps: preparedSteps.map(step => ({
           stepRef: step.stepRef,
@@ -564,6 +567,7 @@ export function createPlanExecuteCapabilityBroker({
         task,
         session,
         preparedSteps,
+        attempt: command.attempt ?? null,
         createdAt,
         state: "READY"
       };
@@ -672,6 +676,7 @@ export function createPlanExecuteCapabilityBroker({
             planDigest: record.planDigest,
             stepRef: step.stepRef,
             operation: step.operation,
+            ...(record.attempt === null ? {} : { attempt: record.attempt }),
             input: deepFreeze(copyJsonData(step.input)),
             authorization: Object.freeze({
               allowed: true,
@@ -747,6 +752,7 @@ export function createPlanExecuteCapabilityBroker({
       taskRef: record.task.taskId,
       state: record.state,
       stepCount: record.preparedSteps.length,
+      ...(record.attempt === null ? {} : { attempt: record.attempt }),
       createdAt: record.createdAt
     });
   }

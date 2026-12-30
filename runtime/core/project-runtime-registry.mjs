@@ -132,15 +132,17 @@ export function createProjectRuntime({
   });
 
   async function preparePlan(command) {
-    if (!hasExactDataKeys(command, ["taskRef", "proposal"]) ||
-        !isText(command.taskRef, MAX_TASK_REF_LENGTH)) {
+    if (!hasExactDataKeys(command, ["taskRef", "proposal"], ["attempt"]) ||
+        !isText(command.taskRef, MAX_TASK_REF_LENGTH) ||
+        (Object.hasOwn(command, "attempt") &&
+          (!Number.isSafeInteger(command.attempt) || command.attempt < 1 || command.attempt > 20))) {
       return blocked("PROJECT_RUNTIME_PLAN_COMMAND_INVALID", { projectRef });
     }
     return broker.preparePlan(command);
   }
 
   async function executePlan(command) {
-    if (!hasExactDataKeys(command, ["taskRef", "planRef", "expectedPlanDigest"]) ||
+    if (!hasExactDataKeys(command, ["taskRef", "planRef", "expectedPlanDigest"], ["attempt"]) ||
         !isText(command.taskRef, MAX_TASK_REF_LENGTH) ||
         !isText(command.planRef, MAX_TASK_REF_LENGTH) ||
         typeof command.expectedPlanDigest !== "string" ||
@@ -152,7 +154,8 @@ export function createProjectRuntime({
 
     const status = broker.getPlanStatus(command.planRef);
     if (!status || status.taskRef !== command.taskRef ||
-        status.planDigest !== command.expectedPlanDigest) {
+        status.planDigest !== command.expectedPlanDigest ||
+        (Object.hasOwn(command, "attempt") && status.attempt !== command.attempt)) {
       return Object.freeze({
         executed: false, state: "BLOCKED", reason: "PROJECT_RUNTIME_PLAN_BINDING_MISMATCH"
       });
@@ -290,8 +293,10 @@ export function createProjectRuntimeRegistry({
   }
 
   async function prepareTaskPlan(command) {
-    if (!hasExactDataKeys(command, ["taskRef", "proposal"]) ||
-        !isText(command.taskRef, MAX_TASK_REF_LENGTH)) {
+    if (!hasExactDataKeys(command, ["taskRef", "proposal"], ["attempt"]) ||
+        !isText(command.taskRef, MAX_TASK_REF_LENGTH) ||
+        (Object.hasOwn(command, "attempt") &&
+          (!Number.isSafeInteger(command.attempt) || command.attempt < 1 || command.attempt > 20))) {
       return blocked("REGISTRY_PLAN_COMMAND_INVALID");
     }
 
@@ -313,7 +318,8 @@ export function createProjectRuntimeRegistry({
       try {
         prepared = await runtime.preparePlan({
           taskRef: command.taskRef,
-          proposal: command.proposal
+          proposal: command.proposal,
+          ...(Object.hasOwn(command, "attempt") ? { attempt: command.attempt } : {})
         });
       } catch {
         return blocked("PROJECT_RUNTIME_PREPARATION_FAILED", {
@@ -358,7 +364,8 @@ export function createProjectRuntimeRegistry({
         projectRef: initial.route.projectRef,
         manifestDigest: initial.route.manifestDigest,
         routeDigest: initial.route.routeDigest,
-        planDigest: prepared.planDigest
+        planDigest: prepared.planDigest,
+        attempt: command.attempt ?? null
       }));
       pendingPlanBindingReservations -= 1;
       reservationHeld = false;
@@ -462,7 +469,8 @@ export function createProjectRuntimeRegistry({
       result = await runtime.executePlan({
         taskRef: command.taskRef,
         planRef: command.planRef,
-        expectedPlanDigest: command.expectedPlanDigest
+        expectedPlanDigest: command.expectedPlanDigest,
+        ...(binding.attempt === null ? {} : { attempt: binding.attempt })
       });
     } catch {
       return Object.freeze({
@@ -488,7 +496,8 @@ export function createProjectRuntimeRegistry({
       ...status,
       projectRef: binding.projectRef,
       manifestDigest: binding.manifestDigest,
-      routeDigest: binding.routeDigest
+      routeDigest: binding.routeDigest,
+      ...(binding.attempt === null ? {} : { attempt: binding.attempt })
     });
   }
 
