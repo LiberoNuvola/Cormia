@@ -381,24 +381,29 @@ export function createPlanExecuteCapabilityBroker({
   }
 
   function hasPlanRecordCapacity() {
-    if (plans.size < maxPlanRecords) return true;
-    // FIFO retirement is permitted only for terminal records. READY plans
-    // remain one-shot executable; EXECUTING plans are never evicted.
-    for (const [planRef, record] of plans) {
-      if (record.state === "COMPLETED" || record.state === "FAILED") {
-        plans.delete(planRef);
-        if (plans.size < maxPlanRecords) return true;
-      }
-    }
+    // Capacity is reclaimed only through an explicit host retirement after
+    // the Supervisor has durably checkpointed the terminal plan evidence.
     return plans.size < maxPlanRecords;
   }
 
   function retirePlan(command) {
-    if (!exactDataObject(command, ["taskRef", "planRef", "expectedPlanDigest"]) ||
+    if (!exactDataObject(command, [
+      "taskRef", "planRef", "expectedPlanDigest", "checkpointRef",
+      "effectBoundary", "evidenceRefs"
+    ]) ||
         typeof command.taskRef !== "string" ||
         typeof command.planRef !== "string" ||
         typeof command.expectedPlanDigest !== "string" ||
-        !DIGEST_PATTERN.test(command.expectedPlanDigest)) {
+        !DIGEST_PATTERN.test(command.expectedPlanDigest) ||
+        typeof command.checkpointRef !== "string" ||
+        !command.checkpointRef.trim() || command.checkpointRef.length > 512 ||
+        !["no_external_effects", "idempotent_or_reconciled"].includes(command.effectBoundary) ||
+        !Array.isArray(command.evidenceRefs) ||
+        command.evidenceRefs.length < 1 || command.evidenceRefs.length > 256 ||
+        command.evidenceRefs.some(item =>
+          typeof item !== "string" || !item.trim() || item.length > 512
+        ) ||
+        new Set(command.evidenceRefs).size !== command.evidenceRefs.length) {
       return Object.freeze({ retired: false, reason: "RETIRE_COMMAND_INVALID" });
     }
     const record = activePlan(command.planRef);
@@ -416,7 +421,10 @@ export function createPlanExecuteCapabilityBroker({
       planRef: record.planRef,
       taskRef: record.task.taskId,
       planDigest: record.planDigest,
-      state: record.state
+      state: record.state,
+      checkpointRef: command.checkpointRef,
+      effectBoundary: command.effectBoundary,
+      evidenceRefs: Object.freeze([...command.evidenceRefs])
     });
   }
 

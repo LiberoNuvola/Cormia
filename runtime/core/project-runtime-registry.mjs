@@ -164,11 +164,20 @@ export function createProjectRuntime({
   }
 
   function retirePlan(command) {
-    if (!hasExactDataKeys(command, ["taskRef", "planRef", "expectedPlanDigest"]) ||
+    if (!hasExactDataKeys(command, [
+      "taskRef", "planRef", "expectedPlanDigest", "checkpointRef",
+      "effectBoundary", "evidenceRefs"
+    ]) ||
         !isText(command.taskRef, MAX_TASK_REF_LENGTH) ||
         !isText(command.planRef, MAX_TASK_REF_LENGTH) ||
         typeof command.expectedPlanDigest !== "string" ||
-        !DIGEST_PATTERN.test(command.expectedPlanDigest)) {
+        !DIGEST_PATTERN.test(command.expectedPlanDigest) ||
+        !isText(command.checkpointRef, 512) ||
+        !["no_external_effects", "idempotent_or_reconciled"].includes(command.effectBoundary) ||
+        !Array.isArray(command.evidenceRefs) ||
+        command.evidenceRefs.length < 1 || command.evidenceRefs.length > 256 ||
+        command.evidenceRefs.some(item => !isText(item, 512)) ||
+        new Set(command.evidenceRefs).size !== command.evidenceRefs.length) {
       return Object.freeze({ retired: false, reason: "PROJECT_RUNTIME_RETIRE_COMMAND_INVALID" });
     }
     const status = broker.getPlanStatus(command.planRef);
@@ -259,26 +268,13 @@ export function createProjectRuntimeRegistry({
   let pendingPlanBindingReservations = 0;
 
   function makePlanBindingRoom() {
-    if (planBindings.size + pendingPlanBindingReservations < maxPlanBindings) return true;
-    // Registry bindings duplicate the Broker's plan index. Reclaim only
-    // records whose Broker state is already terminal; never evict READY or
-    // EXECUTING plans to make a new slot.
+    // Reconcile bindings whose Broker record was explicitly retired by a
+    // trusted host. Terminal records are kept until that host proves that
+    // their durable checkpoint/evidence was committed.
     for (const [planRef, binding] of planBindings) {
       const runtime = runtimes.get(binding.projectRef);
-      const status = runtime?.getPlanStatus({ taskRef: binding.taskRef, planRef });
-      if (!status) {
-        planBindings.delete(planRef); // Broker already retired this record.
-      } else if (status.taskRef === binding.taskRef &&
-          status.planDigest === binding.planDigest &&
-          (status.state === "COMPLETED" || status.state === "FAILED")) {
-        const retired = runtime.retirePlan({
-          taskRef: binding.taskRef,
-          planRef,
-          expectedPlanDigest: binding.planDigest
-        });
-        if (retired?.retired === true || !runtime.getPlanStatus({ taskRef: binding.taskRef, planRef })) {
-          planBindings.delete(planRef);
-        }
+      if (!runtime?.getPlanStatus({ taskRef: binding.taskRef, planRef })) {
+        planBindings.delete(planRef);
       }
       if (planBindings.size + pendingPlanBindingReservations < maxPlanBindings) return true;
     }
@@ -383,6 +379,37 @@ export function createProjectRuntimeRegistry({
     }
   }
 
+  function releaseTaskPlan(command) {
+    if (!hasExactDataKeys(command, [
+      "taskRef", "planRef", "expectedPlanDigest", "checkpointRef",
+      "effectBoundary", "evidenceRefs"
+    ]) ||
+        !isText(command.taskRef, MAX_TASK_REF_LENGTH) ||
+        !isText(command.planRef, MAX_TASK_REF_LENGTH) ||
+        typeof command.expectedPlanDigest !== "string" ||
+        !DIGEST_PATTERN.test(command.expectedPlanDigest) ||
+        !isText(command.checkpointRef, 512) ||
+        !["no_external_effects", "idempotent_or_reconciled"].includes(command.effectBoundary) ||
+        !Array.isArray(command.evidenceRefs) ||
+        command.evidenceRefs.length < 1 || command.evidenceRefs.length > 256 ||
+        command.evidenceRefs.some(item => !isText(item, 512)) ||
+        new Set(command.evidenceRefs).size !== command.evidenceRefs.length) {
+      return Object.freeze({ retired: false, reason: "REGISTRY_RETIRE_EVIDENCE_INVALID" });
+    }
+    const binding = planBindings.get(command.planRef);
+    if (!binding || binding.taskRef !== command.taskRef ||
+        binding.planDigest !== command.expectedPlanDigest) {
+      return Object.freeze({ retired: false, reason: "REGISTRY_PLAN_BINDING_MISMATCH" });
+    }
+    const runtime = runtimes.get(binding.projectRef);
+    const result = runtime.retirePlan(command);
+    if (result?.retired === true) {
+      planBindings.delete(command.planRef);
+      return Object.freeze({ ...result, projectRef: binding.projectRef });
+    }
+    return result ?? Object.freeze({ retired: false, reason: "REGISTRY_PLAN_RETIRE_FAILED" });
+  }
+
   async function executeTaskPlan(command) {
     if (!hasExactDataKeys(command, ["taskRef", "planRef", "expectedPlanDigest"]) ||
         !isText(command.taskRef, MAX_TASK_REF_LENGTH) ||
@@ -474,6 +501,7 @@ export function createProjectRuntimeRegistry({
     prepareTaskPlan,
     executeTaskPlan,
     getTaskPlanStatus,
+    releaseTaskPlan,
     listRegisteredProjects
   });
 }

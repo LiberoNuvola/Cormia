@@ -438,16 +438,30 @@ test("broker fails closed rather than evicting READY or EXECUTING plan records",
   assert.equal(broker.getPlanStatus(ready.planRef).state, "READY");
 });
 
-test("explicit plan retirement rejects nonterminal plans and accepts terminal plans", async () => {
+test("explicit plan retirement requires durable evidence and refuses nonterminal plans", async () => {
   const { broker } = fixture();
   const prepared = await broker.preparePlan({
     taskRef: "task:broker-test-1",
     proposal: proposal([readStep()])
   });
+  const invalid = broker.retirePlan({
+    taskRef: "task:broker-test-1",
+    planRef: prepared.planRef,
+    expectedPlanDigest: prepared.planDigest,
+    checkpointRef: "checkpoint:unknown",
+    effectBoundary: "unknown",
+    evidenceRefs: ["evidence:unknown"]
+  });
+  assert.equal(invalid.retired, false);
+  assert.equal(invalid.reason, "RETIRE_COMMAND_INVALID");
+
   const before = broker.retirePlan({
     taskRef: "task:broker-test-1",
     planRef: prepared.planRef,
-    expectedPlanDigest: prepared.planDigest
+    expectedPlanDigest: prepared.planDigest,
+    checkpointRef: "checkpoint:broker-test",
+    effectBoundary: "idempotent_or_reconciled",
+    evidenceRefs: ["evidence:broker-test"]
   });
   assert.equal(before.retired, false);
   assert.equal(before.reason, "PLAN_NOT_TERMINAL");
@@ -459,9 +473,14 @@ test("explicit plan retirement rejects nonterminal plans and accepts terminal pl
   const after = broker.retirePlan({
     taskRef: "task:broker-test-1",
     planRef: prepared.planRef,
-    expectedPlanDigest: prepared.planDigest
+    expectedPlanDigest: prepared.planDigest,
+    checkpointRef: "checkpoint:broker-test",
+    effectBoundary: "idempotent_or_reconciled",
+    evidenceRefs: ["evidence:broker-test"]
   });
   assert.equal(after.retired, true);
+  assert.equal(after.checkpointRef, "checkpoint:broker-test");
+  assert.deepEqual(after.evidenceRefs, ["evidence:broker-test"]);
   assert.equal(broker.getPlanStatus(prepared.planRef), null);
 });
 

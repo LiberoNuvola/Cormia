@@ -719,12 +719,22 @@ test("the unified G2 Project Runtime runs under the existing Supervisor and dura
       assert.equal(executed.executed, true, JSON.stringify(executed));
       assert.equal(executed.state, "COMPLETED");
       assert.equal(executed.completedStepCount, 5);
+      const checkpointRef = "checkpoint:g2-unified-task:" + TASK_REF;
+      const evidenceRefs = ["evidence:g2-unified-plan:" + TASK_REF];
       await context.checkpoint({
-        checkpointRef: "checkpoint:g2-unified-task:" + TASK_REF,
+        checkpointRef,
         effectBoundary: "idempotent_or_reconciled",
-        evidenceRefs: ["evidence:g2-unified-plan:" + TASK_REF],
+        evidenceRefs,
         reasonCode: "unified_g2_plan_executed"
       });
+      const retirement = await context.releaseTaskPlan({
+        planRef: prepared.planRef,
+        expectedPlanDigest: prepared.planDigest,
+        checkpointRef,
+        effectBoundary: "idempotent_or_reconciled",
+        evidenceRefs
+      });
+      assert.equal(retirement.retired, true);
       return {
         state: "completed",
         evidenceRefs: ["evidence:g2-unified-verification:" + TASK_REF]

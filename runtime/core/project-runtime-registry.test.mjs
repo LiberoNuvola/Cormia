@@ -196,7 +196,7 @@ test("one registry routes tasks to isolated project runtimes without caller-sele
   ]);
 });
 
-test("registry retires oldest terminal bindings and preserves READY plans at capacity", async () => {
+test("registry retains terminal status until the Supervisor supplies durable evidence", async () => {
   let sequence = 0;
   const dispatches = [];
   const runtime = makeRuntime({
@@ -225,9 +225,34 @@ test("registry retires oldest terminal bindings and preserves READY plans at cap
   assert.equal(firstResult.executed, true);
   assert.equal(registry.getTaskPlanStatus({ taskRef: TASK_A, planRef: first.planRef }).state, "COMPLETED");
 
+  const heldUntilEvidence = await registry.prepareTaskPlan({ taskRef: TASK_A, proposal: proposal() });
+  assert.equal(heldUntilEvidence.accepted, false);
+  assert.equal(heldUntilEvidence.reason, "PROJECT_RUNTIME_PLAN_BINDING_CAPACITY_REACHED");
+  assert.equal(registry.getTaskPlanStatus({ taskRef: TASK_A, planRef: first.planRef }).state, "COMPLETED");
+
+  const deniedRelease = registry.releaseTaskPlan({
+    taskRef: TASK_A,
+    planRef: first.planRef,
+    expectedPlanDigest: first.planDigest,
+    checkpointRef: "checkpoint:missing-evidence",
+    effectBoundary: "unknown",
+    evidenceRefs: ["evidence:missing"]
+  });
+  assert.equal(deniedRelease.retired, false);
+
+  const released = registry.releaseTaskPlan({
+    taskRef: TASK_A,
+    planRef: first.planRef,
+    expectedPlanDigest: first.planDigest,
+    checkpointRef: "checkpoint:registry-capacity:first",
+    effectBoundary: "idempotent_or_reconciled",
+    evidenceRefs: ["evidence:registry-capacity:first"]
+  });
+  assert.equal(released.retired, true);
+  assert.equal(registry.getTaskPlanStatus({ taskRef: TASK_A, planRef: first.planRef }), null);
+
   const third = await registry.prepareTaskPlan({ taskRef: TASK_A, proposal: proposal() });
   assert.equal(third.accepted, true);
-  assert.equal(registry.getTaskPlanStatus({ taskRef: TASK_A, planRef: first.planRef }), null);
   assert.equal(registry.getTaskPlanStatus({ taskRef: TASK_A, planRef: second.planRef }).state, "READY");
 
   const secondResult = await registry.executeTaskPlan({
@@ -238,7 +263,6 @@ test("registry retires oldest terminal bindings and preserves READY plans at cap
   });
   assert.equal(secondResult.executed, true);
   assert.equal(thirdResult.executed, true);
-  assert.equal(registry.getTaskPlanStatus({ taskRef: TASK_A, planRef: first.planRef }), null);
 });
 
 test("concurrent registry prepares reserve one final slot without creating orphan Broker plans", async () => {

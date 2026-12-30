@@ -333,7 +333,46 @@ export function createProjectSupervisor({
           effectBoundary,
           evidenceRefs,
           reasonCode
-        })
+        }),
+      releaseTaskPlan: async ({
+        planRef,
+        expectedPlanDigest,
+        checkpointRef,
+        effectBoundary,
+        evidenceRefs
+      }) => {
+        if (typeof runtimeRegistry.releaseTaskPlan !== "function") {
+          throw new ProjectSupervisorError(
+            "Runtime Registry does not support proof-gated plan retirement.",
+            "PROJECT_SUPERVISOR_PLAN_RETIREMENT_UNAVAILABLE"
+          );
+        }
+        const snapshot = await store.read();
+        const current = snapshot.tasks.find(item => item.taskRef === task.taskRef);
+        const validEvidence = Array.isArray(evidenceRefs) &&
+          evidenceRefs.length > 0 &&
+          evidenceRefs.every(reference => current?.evidenceRefs.includes(reference));
+        if (!current || current.state !== "running" ||
+            current.workerRef !== workerRef || current.attempt !== task.attempt ||
+            current.lastCheckpointRef !== checkpointRef ||
+            current.lastEffectBoundary !== effectBoundary ||
+            !["no_external_effects", "idempotent_or_reconciled"].includes(effectBoundary) ||
+            !current.checkpointRefs.includes(checkpointRef) ||
+            !validEvidence) {
+          throw new ProjectSupervisorError(
+            "Plan retirement requires a durable checkpoint and matching evidence for the active attempt.",
+            "PROJECT_SUPERVISOR_PLAN_RETIREMENT_EVIDENCE_REQUIRED"
+          );
+        }
+        return runtimeRegistry.releaseTaskPlan({
+          taskRef: task.taskRef,
+          planRef,
+          expectedPlanDigest,
+          checkpointRef,
+          effectBoundary,
+          evidenceRefs
+        });
+      }
     });
 
     let outcome;
