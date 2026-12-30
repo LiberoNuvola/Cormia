@@ -221,6 +221,43 @@ async function makeHarness({
   };
 }
 
+test("recovery coordinator factory remains host-only and outside the model-facing operation set", async () => {
+  const h = await makeHarness({
+    writePolicy: {
+      creatableFiles: [],
+      replaceableFiles: ["README.md"]
+    }
+  });
+  try {
+    const taskStore = {
+      projectRef: PROJECT_REF,
+      async read() { throw new Error("Factory construction must not read task state."); },
+      async reconcileInterrupted() { throw new Error("Factory construction must not mutate task state."); }
+    };
+    const executionFenceProvider = {
+      contractVersion: "cormia.task-recovery-execution-fence/0.1",
+      projectRef: PROJECT_REF,
+      async acquireTaskRecoveryFence() {
+        throw new Error("Factory construction must not acquire an execution fence.");
+      }
+    };
+    const coordinator = h.composition.createTaskRecoveryCoordinator({
+      taskStore,
+      executionFenceProvider
+    });
+    assert.equal(
+      coordinator.contractVersion,
+      "cormia.project-task-recovery-coordinator/0.1"
+    );
+    assert.equal(
+      h.composition.operationIds.includes("task.recovery.resolve"),
+      false
+    );
+  } finally {
+    await h.cleanup();
+  }
+});
+
 function readProposal() {
   return {
     contractVersion: PLAN_PROPOSAL_CONTRACT_VERSION,

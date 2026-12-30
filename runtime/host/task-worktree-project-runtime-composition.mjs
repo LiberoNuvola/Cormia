@@ -24,6 +24,7 @@ import {
 import {
   createTaskWorktreeTestOperationAdapter
 } from "../reference-worker/task-worktree-test-operation-adapter.mjs";
+import { createProjectTaskRecoveryCoordinator } from "./project-task-recovery-coordinator.mjs";
 
 const OPTION_KEYS = Object.freeze([
   "projectRef",
@@ -725,6 +726,21 @@ export function createTaskWorktreeProjectRuntimeComposition(options = {}) {
         contractVersion: "cormia.task-worktree-effect-receipt-verifier/0.1",
         projectRef,
         verifyTaskEffectEvidence: command => effectJournal.verifyAppliedEvidence(command)
+      }),
+      // Explicit host-only factory. It is not added to operationAdapters or
+      // exposed through the model-facing Broker.
+      createTaskRecoveryCoordinator: ({
+        taskStore,
+        executionFenceProvider,
+        planCoverageVerifier,
+        taskCompletionVerifier
+      } = {}) => createProjectTaskRecoveryCoordinator({
+        projectRef,
+        taskStore,
+        effectJournal,
+        executionFenceProvider,
+        ...(planCoverageVerifier === undefined ? {} : { planCoverageVerifier }),
+        ...(taskCompletionVerifier === undefined ? {} : { taskCompletionVerifier })
       })
     })
   });

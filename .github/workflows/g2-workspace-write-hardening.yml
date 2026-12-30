@@ -25,6 +25,8 @@ on:
       - "runtime/core/project-task-store.test.mjs"
       - "runtime/core/task-worktree-effect-journal.mjs"
       - "runtime/core/task-worktree-effect-journal.test.mjs"
+      - "runtime/host/project-task-recovery-coordinator.mjs"
+      - "runtime/host/project-task-recovery-coordinator.test.mjs"
       - "runtime/core/task-worktree-test-resource-broker.integration.test.mjs"
       - ".github/workflows/g2-workspace-write-hardening.yml"
   pull_request:
@@ -51,6 +53,8 @@ on:
       - "runtime/core/project-task-store.test.mjs"
       - "runtime/core/task-worktree-effect-journal.mjs"
       - "runtime/core/task-worktree-effect-journal.test.mjs"
+      - "runtime/host/project-task-recovery-coordinator.mjs"
+      - "runtime/host/project-task-recovery-coordinator.test.mjs"
       - "runtime/core/task-worktree-test-resource-broker.integration.test.mjs"
       - ".github/workflows/g2-workspace-write-hardening.yml"
   workflow_dispatch:
@@ -86,6 +90,8 @@ jobs:
           node --check runtime/core/project-supervisor.mjs
           node --check runtime/core/project-task-store.mjs
           node --check runtime/core/task-worktree-effect-journal.mjs
+          node --check runtime/host/project-task-recovery-coordinator.mjs
+          node --check runtime/host/project-task-recovery-coordinator.test.mjs
       - name: Run unified G2 and lifecycle contract tests
         run: |
-          node --test runtime/reference-worker/git-task-worktree-manager.g2.test.mjs runtime/reference-worker/task-worktree-readonly-operation-adapters.test.mjs runtime/reference-worker/task-worktree-workspace-operation-adapters.test.mjs runtime/reference-worker/task-worktree-test-operation-adapter.test.mjs runtime/core/task-worktree-test-resource-broker.integration.test.mjs runtime/host/task-worktree-project-runtime-composition.test.mjs runtime/core/project-runtime-registry.test.mjs runtime/core/plan-execute-capability-broker.test.mjs runtime/core/project-supervisor.test.mjs runtime/core/project-task-store.test.mjs runtime/core/task-worktree-effect-journal.test.mjs
+          node --test runtime/reference-worker/git-task-worktree-manager.g2.test.mjs runtime/reference-worker/task-worktree-readonly-operation-adapters.test.mjs runtime/reference-worker/task-worktree-workspace-operation-adapters.test.mjs runtime/reference-worker/task-worktree-test-operation-adapter.test.mjs runtime/core/task-worktree-test-resource-broker.integration.test.mjs runtime/host/task-worktree-project-runtime-composition.test.mjs runtime/core/project-runtime-registry.test.mjs runtime/core/plan-execute-capability-broker.test.mjs runtime/core/project-supervisor.test.mjs runtime/core/project-task-store.test.mjs runtime/core/task-worktree-effect-journal.test.mjs runtime/host/project-task-recovery-coordinator.test.mjs
