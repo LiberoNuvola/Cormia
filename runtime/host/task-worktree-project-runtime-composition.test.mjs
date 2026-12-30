@@ -615,6 +615,179 @@ test("rejects malformed or expired task authority before creating worktree state
   }
 });
 
+test("the unified G2 Project Runtime runs under the existing Supervisor and durable Task Store", async () => {
+  const h = await makeHarness({
+    requestedOperations: [
+      "workspace.list",
+      "workspace.read",
+      "workspace.create",
+      "workspace.replace",
+      "workspace.test"
+    ],
+    writePolicy: {
+      creatableFiles: ["generated/module.mjs"],
+      replaceableFiles: ["README.md"]
+    },
+    executionProfiles: [TEST_PROFILE],
+    testRunner: {
+      async run({ profile, workspace, assertResourceActive }) {
+        assertResourceActive();
+        assert.equal(profile.executionProfileId, TEST_PROFILE.executionProfileId);
+        assert.equal(workspace.rootPath, workspace.projectRootPath);
+        return {
+          runner: "docker-node-test",
+          imageDigest: TEST_PROFILE.imageDigest,
+          testFiles: [...TEST_PROFILE.testFiles],
+          passed: true,
+          exitCode: 0,
+          signal: null,
+          durationMs: 5,
+          stdout: "synthetic test pass",
+          stderr: ""
+        };
+      }
+    }
+  });
+
+  let application;
+  const store = createProjectTaskStore({
+    journalPath: path.join(h.tempRoot, "supervisor-task-store.ndjson"),
+    projectRef: PROJECT_REF,
+    clock: () => new Date(NOW),
+    idFactory: (() => {
+      let sequence = 0;
+      return () => "event:g2-supervisor-test:" + (++sequence);
+    })()
+  });
+  const routeDigest = "sha256:" + "c".repeat(64);
+  const taskRoutingProvider = {
+    async resolveVerifiedTaskRoute({ taskRef }) {
+      if (taskRef !== TASK_REF) return null;
+      return {
+        schemaVersion: "0.1.0",
+        status: "verified",
+        taskRef,
+        projectRef: PROJECT_REF,
+        manifestDigest: MANIFEST_DIGEST,
+        routeDigest
+      };
+    }
+  };
+  const proposal = {
+    contractVersion: PLAN_PROPOSAL_CONTRACT_VERSION,
+    steps: [
+      { operation: "workspace.list", relativePath: ".", input: { path: "." } },
+      { operation: "workspace.read", relativePath: "README.md", input: { path: "README.md" } },
+      {
+        operation: "workspace.create",
+        relativePath: "generated/module.mjs",
+        input: { path: "generated/module.mjs", content: "export const generated = true;\\n" }
+      },
+      {
+        operation: "workspace.replace",
+        relativePath: "README.md",
+        input: {
+          path: "README.md",
+          expectedSha256: createHash("sha256")
+            .update("# Runtime-bound README\\nRead through Project Runtime and Broker.\\n", "utf8")
+            .digest("hex"),
+          content: "# Runtime-bound README (updated)\\n"
+        }
+      },
+      {
+        operation: "workspace.test",
+        executionProfileId: TEST_PROFILE.executionProfileId,
+        input: { executionProfileId: TEST_PROFILE.executionProfileId }
+      }
+    ]
+  };
+  const executor = {
+    async executeTask(context) {
+      // Workspace provisioning remains a host-only step; it runs inside the
+      // already-existing Supervisor attempt, before the first Broker plan.
+      await h.composition.prepareTaskWorkspace({ taskRef: context.task.taskRef });
+      const prepared = await context.preparePlan(proposal);
+      assert.equal(prepared.accepted, true, JSON.stringify(prepared));
+      assert.equal(prepared.stepCount, 5);
+      const executed = await context.executePlan(prepared.planRef, prepared.planDigest);
+      assert.equal(executed.executed, true, JSON.stringify(executed));
+      assert.equal(executed.state, "COMPLETED");
+      assert.equal(executed.completedStepCount, 5);
+      await context.checkpoint({
+        checkpointRef: "checkpoint:g2-unified-task:" + TASK_REF,
+        effectBoundary: "idempotent_or_reconciled",
+        evidenceRefs: ["evidence:g2-unified-plan:" + TASK_REF],
+        reasonCode: "unified_g2_plan_executed"
+      });
+      return {
+        state: "completed",
+        evidenceRefs: ["evidence:g2-unified-verification:" + TASK_REF]
+      };
+    }
+  };
+
+  try {
+    application = createLocalProjectApplicationComposition({
+      projectRuntimes: [{
+        projectRef: PROJECT_REF,
+        runtime: h.composition.runtime
+      }],
+      projectStores: [{
+        projectRef: PROJECT_REF,
+        taskStore: store,
+        maxConcurrency: 1
+      }],
+      taskRoutingProvider,
+      supervisorLockPath: path.join(h.tempRoot, "supervisor.lock"),
+      modelTaskExecutionRouter: executor,
+      supervisorOptions: {
+        actorRef: "actor:g2-supervisor-test",
+        workerRefFactory: () => "worker:g2-supervisor-test",
+        eventIdFactory: (() => {
+          let sequence = 0;
+          return () => "event:g2-supervisor:" + (++sequence);
+        })(),
+        maxGlobalConcurrency: 1
+      },
+      clock: () => new Date(NOW)
+    });
+
+    assert.deepEqual(application.runtimeRegistry.listRegisteredProjects(), [PROJECT_REF]);
+    const created = await store.enqueue({
+      taskRef: TASK_REF,
+      manifestDigest: MANIFEST_DIGEST,
+      goal: "Read, create, replace and test a bounded project workspace.",
+      sourceRef: "source:operator:g2-unified-test",
+      maxAttempts: 1,
+      dependsOn: [],
+      expectedRevision: 0,
+      actorRef: "actor:operator",
+      reasonCode: "operator_requested"
+    });
+    assert.equal(created.task.state, "queued");
+
+    const started = await application.supervisor.start();
+    assert.equal(started.started, true);
+    const cycle = await application.supervisor.runCycle();
+    assert.equal(cycle.scheduledCount, 1);
+    assert.equal(cycle.results[0].state, "completed");
+
+    const snapshot = await store.read();
+    assert.equal(snapshot.tasks.length, 1);
+    assert.equal(snapshot.tasks[0].state, "completed");
+    assert.ok(snapshot.tasks[0].checkpointRefs.includes(
+      "checkpoint:g2-unified-task:" + TASK_REF
+    ));
+    assert.ok(snapshot.tasks[0].evidenceRefs.includes(
+      "evidence:g2-unified-verification:" + TASK_REF
+    ));
+    assert.equal(h.resourceLeaseCount, 3);
+  } finally {
+    await application?.supervisor.stop().catch(() => {});
+    await h.cleanup();
+  }
+});
+
 test("one Project Runtime composes list/read/create/replace/test behind one Broker and G2 worktree", async () => {
   const originalReadme = "# Runtime-bound README\nRead through Project Runtime and Broker.\n";
   let runnerCalls = 0;
