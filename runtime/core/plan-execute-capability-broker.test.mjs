@@ -375,7 +375,7 @@ test("PLAN validates an inert proposal without dispatch; EXECUTE dispatches only
   assert.equal(broker.getPlanStatus(prepared.planRef).state, "COMPLETED");
 });
 
-test("broker retires only terminal records to keep plan retention bounded", async () => {
+test("broker keeps terminal records until explicit evidence-gated retirement", async () => {
   let sequence = 0;
   const { broker } = fixture({
     maxPlanRecords: 2,
@@ -397,13 +397,33 @@ test("broker retires only terminal records to keep plan retention bounded", asyn
     expectedPlanDigest: first.planDigest
   });
   assert.equal(firstResult.executed, true);
+  assert.equal(broker.getPlanStatus(first.planRef).state, "COMPLETED");
+
+  const held = await broker.preparePlan({
+    taskRef: "task:broker-test-1",
+    proposal: proposal([readStep()])
+  });
+  assert.equal(held.accepted, false);
+  assert.equal(held.reason, "PLAN_RECORD_CAPACITY_REACHED");
+  assert.equal(broker.getPlanStatus(first.planRef).state, "COMPLETED");
+  assert.equal(broker.getPlanStatus(second.planRef).state, "READY");
+
+  const released = broker.retirePlan({
+    taskRef: "task:broker-test-1",
+    planRef: first.planRef,
+    expectedPlanDigest: first.planDigest,
+    checkpointRef: "checkpoint:broker-retention",
+    effectBoundary: "idempotent_or_reconciled",
+    evidenceRefs: ["evidence:broker-retention"]
+  });
+  assert.equal(released.retired, true);
+  assert.equal(broker.getPlanStatus(first.planRef), null);
 
   const third = await broker.preparePlan({
     taskRef: "task:broker-test-1",
     proposal: proposal([readStep()])
   });
   assert.equal(third.accepted, true);
-  assert.equal(broker.getPlanStatus(first.planRef), null);
   assert.equal(broker.getPlanStatus(second.planRef).state, "READY");
 
   const secondResult = await broker.executePlan({
