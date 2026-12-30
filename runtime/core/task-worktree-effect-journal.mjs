@@ -7,6 +7,7 @@
  */
 
 import { createHash, randomUUID } from "node:crypto";
+import { constants } from "node:fs";
 import { mkdir, lstat, open, readFile, unlink } from "node:fs/promises";
 import path from "node:path";
 import { TextDecoder } from "node:util";
@@ -110,7 +111,7 @@ function validateCommonEvent(event, projectRef, expectedSequence, previousDigest
   ];
   const optional = [
     "operation", "relativePath", "beforeSha256", "afterSha256",
-    "observedSha256", "evidenceRef", "classification"
+    "observedSha256", "evidenceRef", "classification", "observationStatus"
   ];
   if (!exactDataObject(event, required, optional) ||
       event.schemaVersion !== SCHEMA_VERSION ||
@@ -152,10 +153,11 @@ function validateCommonEvent(event, projectRef, expectedSequence, previousDigest
       throw new TaskWorktreeEffectJournalCorruptionError("Effect observation payload is invalid.");
     }
   } else if (event.eventType === "effect_reconciled") {
-    if (!exactDataObject(event, required, ["observedSha256", "evidenceRef", "classification"]) ||
+    if (!exactDataObject(event, required, ["observedSha256", "evidenceRef", "classification", "observationStatus"]) ||
         !(event.observedSha256 === null || isFileDigest(event.observedSha256)) ||
         !isText(event.evidenceRef, 512) ||
-        !CLASSIFICATIONS.has(event.classification)) {
+        !CLASSIFICATIONS.has(event.classification) ||
+        !["file", "absent", "unavailable"].includes(event.observationStatus)) {
       throw new TaskWorktreeEffectJournalCorruptionError("Effect reconciliation payload is invalid.");
     }
   } else {
@@ -218,10 +220,13 @@ function replay(events, projectRef) {
       }
       current.terminal = event;
     } else {
-      const confirmed = event.observedSha256 === intent.afterSha256;
-      const safe = intent.beforeSha256 === null
-        ? event.observedSha256 === null
-        : event.observedSha256 === intent.beforeSha256;
+      const confirmed = event.observationStatus === "file" &&
+        event.observedSha256 === intent.afterSha256;
+      const safe = event.observationStatus === "absent"
+        ? intent.beforeSha256 === null
+        : event.observationStatus === "file" &&
+          intent.beforeSha256 !== null &&
+          event.observedSha256 === intent.beforeSha256;
       const expected = confirmed ? "confirmed_complete" : safe ? "safe_to_retry" : "blocked";
       if (event.classification !== expected) {
         throw new TaskWorktreeEffectJournalCorruptionError(
@@ -242,6 +247,20 @@ function replay(events, projectRef) {
 
 async function ensureJournalDirectory(journalPath) {
   await mkdir(path.dirname(journalPath), { recursive: true });
+}
+
+async function syncDirectoryBestEffort(directoryPath) {
+  if (process.platform === "win32") return;
+  let handle;
+  try {
+    handle = await open(directoryPath, constants.O_RDONLY);
+    await handle.sync();
+  } catch {
+    // The record is already fsynced. Directory fsync is best-effort on
+    // platforms/filesystems that do not support opening directory handles.
+  } finally {
+    await handle?.close().catch(() => {});
+  }
 }
 
 async function assertSafeJournalFile(journalPath) {
@@ -373,6 +392,7 @@ function validateReferenceCommand(command, eventType) {
       !isText(command.stepRef, 128) ||
       !(command.observedSha256 === null || isFileDigest(command.observedSha256)) ||
       !isText(command.evidenceRef, 512) ||
+      (eventType === "effect_reconciled" && !["file", "absent", "unavailable"].includes(command.observationStatus)) ||
       !isText(command.actorRef, 512) ||
       !isText(command.reasonCode, 128) ||
       (eventType === "effect_observed" && !isFileDigest(command.observedSha256)) ||
@@ -574,6 +594,9 @@ export function createTaskWorktreeEffectJournal({
     const eventId = command.eventId ?? idFactory();
     if (!isText(eventId, 512)) throw new TypeError("Effect journal idFactory returned an invalid eventId.");
     const occurredAt = command.occurredAt ?? nowIso(clock);
+    if (loaded.events.length >= MAX_EVENTS) {
+      throw new TaskWorktreeEffectJournalError("Effect journal reached its event cap.", "TASK_EFFECT_JOURNAL_CAPACITY_REACHED");
+    }
     const event = {
       schemaVersion: SCHEMA_VERSION,
       recordType: RECORD_TYPE,
@@ -590,11 +613,13 @@ export function createTaskWorktreeEffectJournal({
     const signed = { ...event, recordDigest: digestRecord(event) };
     const all = [...loaded.events, signed];
     replay(all, projectRef);
+    const existed = await assertSafeJournalFile(absolutePath);
     const handle = await open(absolutePath, "a", 0o600);
     try {
       await handle.writeFile(JSON.stringify(signed) + "\n", "utf8");
       await handle.sync();
     } finally { await handle.close(); }
+    if (!existed) await syncDirectoryBestEffort(path.dirname(absolutePath));
     return Object.freeze({
       appended: true,
       duplicate: false,

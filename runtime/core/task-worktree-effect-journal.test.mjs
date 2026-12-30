@@ -147,6 +147,7 @@ test("reconciliation classifies an unchanged target as safe to retry without per
     ...receipt(),
     observedSha256: beforeSha,
     classification: "safe_to_retry",
+    observationStatus: "file",
     evidenceRef: "evidence:filesystem-reread:before"
   });
   assert.equal(result.appended, true);
@@ -163,6 +164,7 @@ test("reconciliation confirms a rename already applied before the receipt was ap
   const result = await f.journal.recordReconciliation({
     ...receipt(),
     classification: "confirmed_complete",
+    observationStatus: "file",
     evidenceRef: "evidence:filesystem-reread:after"
   });
   assert.equal(result.appended, true);
@@ -179,6 +181,7 @@ test("reconciliation blocks an unexpected third digest and rejects false classif
       ...receipt(),
       observedSha256: unknownSha,
       classification: "safe_to_retry",
+      observationStatus: "file",
       evidenceRef: "evidence:filesystem-reread:conflict"
     }),
     error => error.code === "TASK_EFFECT_RECONCILIATION_MISMATCH"
@@ -187,6 +190,7 @@ test("reconciliation blocks an unexpected third digest and rejects false classif
     ...receipt(),
     observedSha256: unknownSha,
     classification: "blocked",
+    observationStatus: "file",
     evidenceRef: "evidence:filesystem-reread:conflict"
   });
   assert.equal(blocked.appended, true);
@@ -211,7 +215,8 @@ test("create intent treats an absent target as safe to retry but a partial file 
       observedSha256: null,
       evidenceRef: "evidence:create-target-absent"
     }),
-    classification: "safe_to_retry"
+    classification: "safe_to_retry",
+    observationStatus: "absent"
   });
   assert.equal(absent.appended, true);
   assert.equal((await f.journal.getEffect(createIntent.effectRef)).state, "safe_to_retry");
@@ -232,7 +237,8 @@ test("create intent treats an absent target as safe to retry but a partial file 
       observedSha256: "d".repeat(64),
       evidenceRef: "evidence:create-partial-file"
     }),
-    classification: "blocked"
+    classification: "blocked",
+    observationStatus: "file"
   });
   assert.equal(partial.appended, true);
   assert.equal((await f.journal.getEffect(partialRef)).state, "blocked");
