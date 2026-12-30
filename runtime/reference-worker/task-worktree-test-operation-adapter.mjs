@@ -106,6 +106,13 @@ function validateProfile(profile) {
   });
 }
 
+function sameCanonicalPath(left, right) {
+  const normalize = value => process.platform === "win32"
+    ? path.win32.normalize(value).toLocaleLowerCase("en-US")
+    : path.resolve(value);
+  return normalize(left) === normalize(right);
+}
+
 function isWithin(root, candidate) {
   const relative = path.relative(root, candidate);
   return relative !== "" &&
@@ -123,7 +130,7 @@ async function verifyTestFiles(workspace, files) {
     throw new TaskWorktreeTestError("TEST_WORKSPACE_ROOT_UNSAFE");
   }
   const root = await realpath(workspace.rootPath);
-  if (root !== workspace.rootPath) {
+  if (!sameCanonicalPath(root, workspace.rootPath)) {
     throw new TaskWorktreeTestError("TEST_WORKSPACE_ROOT_NON_CANONICAL");
   }
   for (const relativePath of files) {
@@ -427,10 +434,10 @@ export function createTaskWorktreeTestOperationAdapter({
       }
       const canonicalWorktreeRoot = await realpath(workspace.rootPath);
       const canonicalProjectRoot = await realpath(workspace.projectRootPath);
-      const projectRootWithinWorktree = canonicalProjectRoot === canonicalWorktreeRoot ||
+      const projectRootWithinWorktree = sameCanonicalPath(canonicalProjectRoot, canonicalWorktreeRoot) ||
         isWithin(canonicalWorktreeRoot, canonicalProjectRoot);
-      if (canonicalWorktreeRoot !== workspace.rootPath ||
-          canonicalProjectRoot !== workspace.projectRootPath ||
+      if (!sameCanonicalPath(canonicalWorktreeRoot, workspace.rootPath) ||
+          !sameCanonicalPath(canonicalProjectRoot, workspace.projectRootPath) ||
           !projectRootWithinWorktree) {
         throw new TaskWorktreeTestError("TEST_WORKSPACE_PROJECT_SCOPE_INVALID");
       }
