@@ -848,7 +848,13 @@ export function createDockerTaskExecutionRecoveryAdapter({
           continue;
         }
 
-        if (execution.cliStarted) {
+        // A terminal receipt is written only after the spawned CLI emits its
+        // close event. A durable CLI-reconciled receipt already proves that
+        // the recorded process no longer owns its identity. Do not make
+        // cleanup depend on re-running the OS helper once either proof exists.
+        // Legacy reconciliations with a CLI PID but no CLI receipt still need
+        // the process identity check before any container action.
+        if (execution.cliStarted && !execution.terminal && !execution.cliReconciled) {
           let processResult;
           try {
             processResult = await processLifecyclePort.terminateDockerCliProcess({
