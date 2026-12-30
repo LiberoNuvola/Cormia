@@ -360,7 +360,8 @@ export function createTaskWorktreeTestOperationAdapter({
 } = {}) {
   if (!worktreeManager ||
       !isText(worktreeManager.projectRef, 512) ||
-      typeof worktreeManager.resolveTaskWorkspace !== "function") {
+      typeof worktreeManager.resolveTaskWorkspace !== "function" ||
+      typeof worktreeManager.withTaskPathLock !== "function") {
     throw new TypeError("A host-owned Task Worktree Manager is required.");
   }
   if (!Array.isArray(executionProfiles) || executionProfiles.length < 1 ||
@@ -416,17 +417,50 @@ export function createTaskWorktreeTestOperationAdapter({
       const workspace = await worktreeManager.resolveTaskWorkspace({ taskRef: context.taskRef });
       if (workspace.projectRef !== worktreeManager.projectRef ||
           workspace.taskRef !== context.taskRef ||
-          workspace.state !== "ready") {
+          workspace.state !== "ready" ||
+          typeof workspace.rootPath !== "string" ||
+          !path.isAbsolute(workspace.rootPath) ||
+          typeof workspace.projectRootPath !== "string" ||
+          !path.isAbsolute(workspace.projectRootPath) ||
+          workspace.projectRootRelativePath !== worktreeManager.projectRootRelativePath) {
         throw new TaskWorktreeTestError("TEST_WORKSPACE_RUNTIME_BINDING_MISMATCH");
+      }
+      const canonicalProjectRoot = await realpath(workspace.projectRootPath);
+      if (canonicalProjectRoot !== workspace.projectRootPath ||
+          !isWithin(workspace.rootPath, canonicalProjectRoot)) {
+        throw new TaskWorktreeTestError("TEST_WORKSPACE_PROJECT_SCOPE_INVALID");
       }
 
       context.assertResourceActive();
-      const result = await testRunner.run({
-        profile,
-        workspace,
+      let result;
+      await worktreeManager.withTaskPathLock({
         taskRef: context.taskRef,
-        manifestDigest: context.manifestDigest,
-        assertResourceActive: context.assertResourceActive
+        // A test is a workspace operation for the full runner lifetime. The
+        // Manager's G2 operation lease therefore fences concurrent removal.
+        relativePath: profile.testFiles[0],
+        run: async lockedWorkspace => {
+          context.assertResourceActive();
+          if (!lockedWorkspace ||
+              lockedWorkspace.rootPath !== workspace.rootPath ||
+              lockedWorkspace.projectRootPath !== workspace.projectRootPath ||
+              lockedWorkspace.projectRootRelativePath !== workspace.projectRootRelativePath) {
+            throw new TaskWorktreeTestError("TEST_WORKSPACE_ROOT_CHANGED");
+          }
+          // The runner's rootPath contract is intentionally narrowed to the
+          // canonical project root, never the enclosing Git worktree root.
+          const projectWorkspace = Object.freeze({
+            ...lockedWorkspace,
+            rootPath: lockedWorkspace.projectRootPath
+          });
+          result = await testRunner.run({
+            profile,
+            workspace: projectWorkspace,
+            taskRef: context.taskRef,
+            manifestDigest: context.manifestDigest,
+            assertResourceActive: context.assertResourceActive
+          });
+          context.assertResourceActive();
+        }
       });
       if (!exactDataObject(result, [
         "runner", "imageDigest", "testFiles", "passed", "exitCode",

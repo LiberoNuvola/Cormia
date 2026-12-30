@@ -90,7 +90,9 @@ test("test adapter accepts only a host-registered execution profile", () => {
   const adapter = createTaskWorktreeTestOperationAdapter({
     worktreeManager: {
       projectRef: "project:test",
-      async resolveTaskWorkspace() { throw new Error("not reached"); }
+      projectRootRelativePath: ".",
+      async resolveTaskWorkspace() { throw new Error("not reached"); },
+      async withTaskPathLock() { throw new Error("not reached"); }
     },
     executionProfiles: [PROFILE],
     testRunner: { async run() { throw new Error("not reached"); } }
@@ -121,8 +123,12 @@ test("test adapter requires a broker-provided active resource lease", async () =
   const adapter = createTaskWorktreeTestOperationAdapter({
     worktreeManager: {
       projectRef: "project:test",
+      projectRootRelativePath: ".",
       async resolveTaskWorkspace({ taskRef }) {
-        return { projectRef: "project:test", taskRef, state: "ready", rootPath: "/tmp/task" };
+        return { projectRef: "project:test", taskRef, state: "ready", rootPath: "/tmp/task", projectRootPath: "/tmp/task", projectRootRelativePath: "." };
+      },
+      async withTaskPathLock({ run, taskRef }) {
+        return run(await this.resolveTaskWorkspace({ taskRef }));
       }
     },
     executionProfiles: [PROFILE],
@@ -140,26 +146,44 @@ test("test adapter requires a broker-provided active resource lease", async () =
   }), error => error.code === "TEST_EXECUTE_CONTEXT_INVALID");
 });
 
-test("test adapter passes only the host profile and task worktree to its fixed runner", async () => {
+test("test adapter mounts the project subroot and holds the G2 operation lease for the full run", async () => {
+  const base = await mkdtemp(path.join(os.tmpdir(), "cormia-test-project-scope-"));
+  const projectRootPath = path.join(base, "packages", "project-a");
+  await mkdir(path.join(projectRootPath, "runtime", "core"), { recursive: true });
+  await writeFile(path.join(projectRootPath, PROFILE.testFiles[0]), "test file", "utf8");
   const workspace = {
     projectRef: "project:test",
     taskRef: "task:test",
     state: "ready",
-    rootPath: "/tmp/task"
+    rootPath: base,
+    projectRootPath,
+    projectRootRelativePath: "packages/project-a"
   };
   let invocation;
+  let leaseHeld = false;
   const adapter = createTaskWorktreeTestOperationAdapter({
     worktreeManager: {
       projectRef: "project:test",
+      projectRootRelativePath: "packages/project-a",
       async resolveTaskWorkspace({ taskRef }) {
         assert.equal(taskRef, "task:test");
         return workspace;
+      },
+      async withTaskPathLock({ taskRef, relativePath, run }) {
+        assert.equal(taskRef, "task:test");
+        assert.equal(relativePath, PROFILE.testFiles[0]);
+        leaseHeld = true;
+        try { return await run(workspace); }
+        finally { leaseHeld = false; }
       }
     },
     executionProfiles: [PROFILE],
     testRunner: {
       async run(input) {
         invocation = input;
+        assert.equal(leaseHeld, true);
+        assert.equal(input.workspace.rootPath, projectRootPath);
+        assert.equal(input.workspace.rootPath === workspace.rootPath, false);
         input.assertResourceActive();
         return {
           runner: "docker-node-test",
@@ -189,9 +213,12 @@ test("test adapter passes only the host profile and task worktree to its fixed r
 
   assert.equal(result.passed, true);
   assert.equal(result.executionProfileId, PROFILE.executionProfileId);
-  assert.equal(invocation.workspace, workspace);
+  assert.notEqual(invocation.workspace, workspace);
+  assert.equal(invocation.workspace.rootPath, projectRootPath);
+  assert.equal(leaseHeld, false);
   assert.deepEqual(invocation.profile, PROFILE);
   assert.ok(leaseChecks >= 2);
+  await rm(base, { recursive: true, force: true });
 });
 
 test("Docker runner uses a fixed no-network sandbox and host-pinned test files", async () => {
