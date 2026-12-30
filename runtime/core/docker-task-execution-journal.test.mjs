@@ -53,6 +53,12 @@ test("durable Docker lifecycle journal records intent, CLI start, terminal obser
     assert.equal(first.appended, true);
     assert.equal(first.event.eventType, "execution_intended");
 
+    await h.journal.recordStartRequested({
+      executionRef: EXECUTION_REF,
+      actorRef: "actor:docker-runner",
+      reasonCode: "docker_cli_start_requested"
+    });
+
     const started = await h.journal.recordCliStarted({
       executionRef: EXECUTION_REF,
       dockerCliPid: 4321,
@@ -92,7 +98,7 @@ test("durable Docker lifecycle journal records intent, CLI start, terminal obser
     assert.equal(removed.appended, true);
 
     const snapshot = await h.journal.read();
-    assert.equal(snapshot.revision, 4);
+    assert.equal(snapshot.revision, 5);
     assert.equal(snapshot.executions.length, 1);
     assert.equal(snapshot.executions[0].state, "closed");
     assert.equal(snapshot.executions[0].quiescent, true);
@@ -226,7 +232,7 @@ test("a journal lock collision is not treated as an empty execution registry", a
     await writeFile(h.journalPath + ".lock", "{\"pid\":123}\n", "utf8");
     await assert.rejects(
       h.journal.listPending(),
-      error => error.code === "DOCKER_TASK_EXECUTION_JOURNAL_LOCKED"
+      error => error.code === "DOCKER_EXECUTION_JOURNAL_LOCKED"
     );
   } finally {
     await h.cleanup();

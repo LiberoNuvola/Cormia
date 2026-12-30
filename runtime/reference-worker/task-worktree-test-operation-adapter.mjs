@@ -1096,8 +1096,13 @@ export function createTaskWorktreeTestOperationAdapter({
           result = await testRunner.run({
             profile,
             workspace: projectWorkspace,
+            projectRef: worktreeManager.projectRef,
             taskRef: context.taskRef,
             manifestDigest: context.manifestDigest,
+            attempt: context.attempt,
+            planRef: context.planRef,
+            planDigest: context.planDigest,
+            stepRef: context.stepRef,
             assertResourceActive: context.assertResourceActive
           });
           context.assertResourceActive();
