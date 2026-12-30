@@ -67,6 +67,15 @@ test("durable Docker lifecycle journal records intent, CLI start, terminal obser
     });
     assert.equal(started.appended, true);
 
+    await assert.rejects(
+      h.journal.recordContainerRemoved({
+        executionRef: EXECUTION_REF,
+        containerId: CONTAINER_ID,
+        removalStatus: "removed"
+      }),
+      error => error.code === "DOCKER_EXECUTION_QUIESCENCE_REQUIRED"
+    );
+
     const terminal = await h.journal.recordTerminal({
       executionRef: EXECUTION_REF,
       containerId: CONTAINER_ID,
@@ -78,15 +87,6 @@ test("durable Docker lifecycle journal records intent, CLI start, terminal obser
       reasonCode: "docker_container_exit_observed"
     });
     assert.equal(terminal.appended, true);
-
-    await assert.rejects(
-      h.journal.recordContainerRemoved({
-        executionRef: EXECUTION_REF,
-        containerId: CONTAINER_ID,
-        removalStatus: "removed"
-      }),
-      error => error.code === "DOCKER_EXECUTION_QUIESCENCE_REQUIRED"
-    );
 
     const removed = await h.journal.recordContainerRemoved({
       executionRef: EXECUTION_REF,
