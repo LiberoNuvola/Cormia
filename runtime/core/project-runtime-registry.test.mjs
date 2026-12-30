@@ -241,6 +241,42 @@ test("registry retires oldest terminal bindings and preserves READY plans at cap
   assert.equal(registry.getTaskPlanStatus({ taskRef: TASK_A, planRef: first.planRef }), null);
 });
 
+test("concurrent registry prepares reserve one final slot without creating orphan Broker plans", async () => {
+  let sequence = 0;
+  const dispatches = [];
+  const runtime = makeRuntime({
+    projectRef: PROJECT_A,
+    taskRef: TASK_A,
+    manifestDigest: DIGEST_A,
+    planRef: "plan:registry-concurrent",
+    dispatches,
+    maxPlanRecords: 4,
+    idFactory: () => "plan:registry-concurrent:" + (++sequence)
+  });
+  const registry = makeRegistry({
+    routeMap: new Map([[TASK_A, route(TASK_A, PROJECT_A, DIGEST_A, ROUTE_A)]]),
+    runtimes: [{ projectRef: PROJECT_A, runtime }],
+    maxPlanBindings: 1
+  });
+
+  const results = await Promise.all([
+    registry.prepareTaskPlan({ taskRef: TASK_A, proposal: proposal() }),
+    registry.prepareTaskPlan({ taskRef: TASK_A, proposal: proposal() })
+  ]);
+  assert.equal(results.filter(result => result.accepted === true).length, 1);
+  assert.equal(results.filter(result =>
+    result.accepted === false &&
+    result.reason === "PROJECT_RUNTIME_PLAN_BINDING_CAPACITY_REACHED"
+  ).length, 1);
+  assert.equal(sequence, 1);
+
+  const accepted = results.find(result => result.accepted === true);
+  assert.equal(runtime.getPlanStatus({
+    taskRef: TASK_A,
+    planRef: accepted.planRef
+  }).state, "READY");
+});
+
 test("registry refuses capacity when no terminal binding can be safely retired", async () => {
   let sequence = 0;
   const dispatches = [];
