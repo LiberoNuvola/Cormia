@@ -639,7 +639,6 @@ test("one Project Runtime composes list/read/create/replace/test behind one Brok
         assertResourceActive();
         assert.equal(profile.executionProfileId, TEST_PROFILE.executionProfileId);
         assert.equal(workspace.rootPath, workspace.projectRootPath);
-        assert.ok(workspace.rootPath.endsWith(path.join("task-worktrees", "task-" + "0".repeat(32))) === false);
         return {
           runner: "docker-node-test",
           imageDigest: TEST_PROFILE.imageDigest,

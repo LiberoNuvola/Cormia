@@ -7,6 +7,15 @@ on:
     paths:
       - "runtime/reference-worker/task-worktree-workspace-operation-adapters.mjs"
       - "runtime/reference-worker/task-worktree-workspace-operation-adapters.test.mjs"
+      - "runtime/reference-worker/task-worktree-test-operation-adapter.mjs"
+      - "runtime/reference-worker/task-worktree-test-operation-adapter.test.mjs"
+      - "runtime/reference-worker/task-worktree-readonly-operation-adapters.mjs"
+      - "runtime/reference-worker/task-worktree-readonly-operation-adapters.test.mjs"
+      - "runtime/reference-worker/git-task-worktree-manager.mjs"
+      - "runtime/reference-worker/git-task-worktree-manager.g2.test.mjs"
+      - "runtime/host/task-worktree-project-runtime-composition.mjs"
+      - "runtime/host/task-worktree-project-runtime-composition.test.mjs"
+      - "runtime/core/task-worktree-test-resource-broker.integration.test.mjs"
       - ".github/workflows/g2-workspace-write-hardening.yml"
   pull_request:
     branches:
@@ -14,6 +23,15 @@ on:
     paths:
       - "runtime/reference-worker/task-worktree-workspace-operation-adapters.mjs"
       - "runtime/reference-worker/task-worktree-workspace-operation-adapters.test.mjs"
+      - "runtime/reference-worker/task-worktree-test-operation-adapter.mjs"
+      - "runtime/reference-worker/task-worktree-test-operation-adapter.test.mjs"
+      - "runtime/reference-worker/task-worktree-readonly-operation-adapters.mjs"
+      - "runtime/reference-worker/task-worktree-readonly-operation-adapters.test.mjs"
+      - "runtime/reference-worker/git-task-worktree-manager.mjs"
+      - "runtime/reference-worker/git-task-worktree-manager.g2.test.mjs"
+      - "runtime/host/task-worktree-project-runtime-composition.mjs"
+      - "runtime/host/task-worktree-project-runtime-composition.test.mjs"
+      - "runtime/core/task-worktree-test-resource-broker.integration.test.mjs"
       - ".github/workflows/g2-workspace-write-hardening.yml"
   workflow_dispatch:
 
@@ -39,7 +57,10 @@ jobs:
       - name: Check syntax
         run: |
           node --check runtime/reference-worker/git-task-worktree-manager.mjs
+          node --check runtime/reference-worker/task-worktree-readonly-operation-adapters.mjs
           node --check runtime/reference-worker/task-worktree-workspace-operation-adapters.mjs
-      - name: Run workspace write contract tests
+          node --check runtime/reference-worker/task-worktree-test-operation-adapter.mjs
+          node --check runtime/host/task-worktree-project-runtime-composition.mjs
+      - name: Run unified G2 workspace contract tests
         run: |
-          node --test runtime/reference-worker/task-worktree-workspace-operation-adapters.test.mjs
+          node --test runtime/reference-worker/git-task-worktree-manager.g2.test.mjs runtime/reference-worker/task-worktree-readonly-operation-adapters.test.mjs runtime/reference-worker/task-worktree-workspace-operation-adapters.test.mjs runtime/reference-worker/task-worktree-test-operation-adapter.test.mjs runtime/core/task-worktree-test-resource-broker.integration.test.mjs runtime/host/task-worktree-project-runtime-composition.test.mjs
