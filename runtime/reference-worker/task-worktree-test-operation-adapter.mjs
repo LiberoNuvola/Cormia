@@ -106,11 +106,21 @@ function validateProfile(profile) {
   });
 }
 
+function normalizeCanonicalPath(value) {
+  let normalized = path.win32.normalize(value);
+  if (normalized.startsWith("\\\\?\\UNC\\")) {
+    normalized = "\\\\" + normalized.slice(8);
+  } else if (normalized.startsWith("\\\\?\\")) {
+    normalized = normalized.slice(4);
+  }
+  return normalized.toLowerCase();
+}
+
 function sameCanonicalPath(left, right) {
-  const normalize = value => process.platform === "win32"
-    ? path.win32.normalize(value).toLocaleLowerCase("en-US")
-    : path.resolve(value);
-  return normalize(left) === normalize(right);
+  if (process.platform !== "win32") {
+    return path.resolve(left) === path.resolve(right);
+  }
+  return normalizeCanonicalPath(left) === normalizeCanonicalPath(right);
 }
 
 function isWithin(root, candidate) {

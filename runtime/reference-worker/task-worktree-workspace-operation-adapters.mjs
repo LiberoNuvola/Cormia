@@ -78,6 +78,23 @@ function normalizeRelativePath(value) {
   return segments.join("/");
 }
 
+function normalizeCanonicalPath(value) {
+  let normalized = path.win32.normalize(value);
+  if (normalized.startsWith("\\\\?\\UNC\\")) {
+    normalized = "\\\\" + normalized.slice(8);
+  } else if (normalized.startsWith("\\\\?\\")) {
+    normalized = normalized.slice(4);
+  }
+  return normalized.toLowerCase();
+}
+
+function sameCanonicalPath(left, right) {
+  if (process.platform !== "win32") {
+    return path.resolve(left) === path.resolve(right);
+  }
+  return normalizeCanonicalPath(left) === normalizeCanonicalPath(right);
+}
+
 function isWithin(root, candidate) {
   const relative = path.relative(root, candidate);
   return relative !== "" &&
@@ -422,7 +439,7 @@ export function createTaskWorktreeWorkspaceOperationAdapters({
             typeof workspace.projectRootPath !== "string" ||
             !path.isAbsolute(workspace.projectRootPath) ||
             workspace.projectRootRelativePath !== worktreeManager.projectRootRelativePath ||
-            await realpath(workspace.projectRootPath) !== workspace.projectRootPath) {
+            !sameCanonicalPath(await realpath(workspace.projectRootPath), workspace.projectRootPath)) {
           throw new TaskWorkspaceOperationError("TASK_WORKSPACE_RUNTIME_BINDING_MISMATCH");
         }
 
