@@ -112,9 +112,10 @@ async function workerMode() {
     "run", "--pull=never",
     "--name", containerName,
     ...Object.entries(expectedLabels).flatMap(([key, value]) => ["--label", key + "=" + value]),
-    "--network", "none",
+    // Windows Engine uses the native HNS/NAT networking model. This
+    // qualification container exposes no ports and runs only a loopback ping.
+    "--network", "nat",
     "--memory", "512m",
-    "--cpus", "1",
     image,
     "cmd.exe", "/S", "/C", "ping -t 127.0.0.1"
   ];
