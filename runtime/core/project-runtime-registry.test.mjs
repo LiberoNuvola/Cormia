@@ -573,7 +573,7 @@ test("task execution fence blocks new Broker calls and drains an operation admit
   assert.equal(dispatches.length, 1);
 });
 
-test("task execution fence times out closed and does not leave a stale registry fence", async () => {
+test("task execution fence quarantines on timeout and can be adopted after admitted operations drain", async () => {
   const dispatches = [];
   const baseRuntime = makeRuntime({
     projectRef: PROJECT_A,
@@ -612,8 +612,17 @@ test("task execution fence times out closed and does not leave a stale registry 
       attempt: 1,
       timeoutMs: 100
     }),
-    error => error.code === "PROJECT_RUNTIME_TASK_FENCE_TIMEOUT"
+    error => error.code === "PROJECT_RUNTIME_TASK_FENCE_QUARANTINED"
   );
+
+  const blockedDuringQuarantine = await registry.prepareTaskPlan({
+    taskRef: TASK_A,
+    proposal: proposal(),
+    attempt: 1
+  });
+  assert.equal(blockedDuringQuarantine.accepted, false);
+  assert.equal(blockedDuringQuarantine.reason, "PROJECT_RUNTIME_TASK_RECOVERY_FENCED");
+
   releasePreparation();
   const prepared = await preparationPromise;
   assert.equal(prepared.accepted, true);
@@ -625,5 +634,22 @@ test("task execution fence times out closed and does not leave a stale registry 
     timeoutMs: 1_000
   });
   assert.equal(lease.quiescent, true);
+  assert.equal(lease.attempt, 1);
+
+  const blockedWhileAdopted = await registry.executeTaskPlan({
+    taskRef: TASK_A,
+    planRef: prepared.planRef,
+    expectedPlanDigest: prepared.planDigest
+  });
+  assert.equal(blockedWhileAdopted.executed, false);
+  assert.equal(blockedWhileAdopted.reason, "PROJECT_RUNTIME_TASK_RECOVERY_FENCED");
+
   await lease.release();
+  const executed = await registry.executeTaskPlan({
+    taskRef: TASK_A,
+    planRef: prepared.planRef,
+    expectedPlanDigest: prepared.planDigest
+  });
+  assert.equal(executed.executed, true);
+  assert.equal(dispatches.length, 1);
 });

@@ -766,6 +766,29 @@ test("Supervisor and Project Runtime Registry hold a task recovery fence until t
     const supervisor = makeSupervisor(env);
     await supervisor.start();
     const provider = supervisor.createTaskRecoveryExecutionFenceProvider(PROJECT_A);
+    const acquireRuntimeFence = env.runtimeRegistry.acquireTaskExecutionFence;
+    let quarantineFirstAttempt = true;
+    env.runtimeRegistry.acquireTaskExecutionFence = async command => {
+      if (quarantineFirstAttempt) {
+        quarantineFirstAttempt = false;
+        const error = new Error("Synthetic in-flight Registry operation did not drain before timeout.");
+        error.code = "PROJECT_RUNTIME_TASK_FENCE_QUARANTINED";
+        throw error;
+      }
+      return acquireRuntimeFence(command);
+    };
+
+    await assert.rejects(
+      provider.acquireTaskRecoveryFence({ projectRef: PROJECT_A, taskRef: TASK_A1 }),
+      error => error.code === "PROJECT_SUPERVISOR_TASK_FENCE_QUARANTINED"
+    );
+    assert.equal(supervisor.getStatus().fencedTaskCount, 1,
+      "Supervisor must retain its scheduling barrier after a Registry quarantine.");
+    await assert.rejects(
+      supervisor.stop(),
+      error => error.code === "PROJECT_SUPERVISOR_BUSY"
+    );
+
     const lease = await provider.acquireTaskRecoveryFence({
       projectRef: PROJECT_A,
       taskRef: TASK_A1

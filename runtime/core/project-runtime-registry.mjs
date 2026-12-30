@@ -556,72 +556,100 @@ export function createProjectRuntimeRegistry({
     }
 
     const key = taskKey(command.projectRef, command.taskRef);
-    if (taskFences.has(key)) {
-      const error = new Error("Task already has an active Project Runtime execution fence.");
-      error.code = "PROJECT_RUNTIME_TASK_FENCE_BUSY";
-      throw error;
-    }
-    const token = Object.freeze({});
-    taskFences.set(key, token);
-    const timeoutMs = command.timeoutMs ?? DEFAULT_EXECUTION_FENCE_TIMEOUT_MS;
-    try {
-      const active = [...(activeTaskOperations.get(key) ?? [])];
-      if (active.length > 0) {
-        let timer;
-        try {
-          await Promise.race([
-            Promise.all(active.map(operation => operation.done)),
-            new Promise((_, reject) => {
-              timer = setTimeout(() => {
-                const error = new Error("Project Runtime operations did not quiesce before the recovery-fence deadline.");
-                error.code = "PROJECT_RUNTIME_TASK_FENCE_TIMEOUT";
-                reject(error);
-              }, timeoutMs);
-            })
-          ]);
-        } finally {
-          clearTimeout(timer);
-        }
-      }
-      if ((activeTaskOperations.get(key)?.size ?? 0) > 0) {
-        const error = new Error("Project Runtime task still has active operations.");
-        error.code = "PROJECT_RUNTIME_TASK_NOT_QUIESCENT";
+    let fence = taskFences.get(key) ?? null;
+    if (fence !== null) {
+      // A timed-out drain leaves a quarantine barrier in place. A later host
+      // request may adopt it only after every previously admitted operation
+      // has actually settled.
+      if (fence.state !== "quarantined" || fence.attempt !== command.attempt) {
+        const error = new Error("Task already has an active Project Runtime execution fence.");
+        error.code = "PROJECT_RUNTIME_TASK_FENCE_BUSY";
         throw error;
       }
-
-      const evidenceRef = "evidence:project-runtime-fence-session:" + randomUUID();
-      let released = false;
-      return Object.freeze({
-        contractVersion: "cormia.project-runtime-task-execution-fence-lease/0.1",
-        projectRef: command.projectRef,
-        taskRef: command.taskRef,
-        attempt: command.attempt,
-        quiescent: true,
-        evidenceRef,
-        async release() {
-          if (released) {
-            const error = new Error("Project Runtime execution fence lease was already released.");
-            error.code = "PROJECT_RUNTIME_TASK_FENCE_ALREADY_RELEASED";
-            throw error;
+      if ((activeTaskOperations.get(key)?.size ?? 0) > 0) {
+        const error = new Error("Quarantined task operations have not drained yet.");
+        error.code = "PROJECT_RUNTIME_TASK_FENCE_QUARANTINED";
+        throw error;
+      }
+      fence.state = "held";
+    } else {
+      fence = { attempt: command.attempt, state: "acquiring" };
+      taskFences.set(key, fence);
+      const timeoutMs = command.timeoutMs ?? DEFAULT_EXECUTION_FENCE_TIMEOUT_MS;
+      try {
+        const active = [...(activeTaskOperations.get(key) ?? [])];
+        if (active.length > 0) {
+          let timer;
+          try {
+            await Promise.race([
+              Promise.all(active.map(operation => operation.done)),
+              new Promise((_, reject) => {
+                timer = setTimeout(() => {
+                  const error = new Error("Project Runtime operations did not quiesce before the recovery-fence deadline.");
+                  error.code = "PROJECT_RUNTIME_TASK_FENCE_TIMEOUT";
+                  reject(error);
+                }, timeoutMs);
+              })
+            ]);
+          } finally {
+            clearTimeout(timer);
           }
-          if (taskFences.get(key) !== token) {
-            const error = new Error("Project Runtime execution fence ownership changed.");
-            error.code = "PROJECT_RUNTIME_TASK_FENCE_OWNERSHIP_CHANGED";
-            throw error;
-          }
-          if ((activeTaskOperations.get(key)?.size ?? 0) > 0) {
-            const error = new Error("Cannot release a Project Runtime fence while task operations remain active.");
-            error.code = "PROJECT_RUNTIME_TASK_FENCE_RELEASE_NOT_QUIESCENT";
-            throw error;
+        }
+        if ((activeTaskOperations.get(key)?.size ?? 0) > 0) {
+          const error = new Error("Project Runtime task still has active operations.");
+          error.code = "PROJECT_RUNTIME_TASK_FENCE_QUARANTINED";
+          throw error;
+        }
+        fence.state = "held";
+      } catch (error) {
+        if (taskFences.get(key) === fence) {
+          if (error?.code === "PROJECT_RUNTIME_TASK_FENCE_TIMEOUT" ||
+              error?.code === "PROJECT_RUNTIME_TASK_FENCE_QUARANTINED") {
+            fence.state = "quarantined";
+            const quarantined = new Error(
+              "Project Runtime task fence remains quarantined until all admitted operations settle."
+            );
+            quarantined.code = "PROJECT_RUNTIME_TASK_FENCE_QUARANTINED";
+            quarantined.causeCode = error.code;
+            throw quarantined;
           }
           taskFences.delete(key);
-          released = true;
         }
-      });
-    } catch (error) {
-      if (taskFences.get(key) === token) taskFences.delete(key);
-      throw error;
+        throw error;
+      }
     }
+
+    const evidenceRef = "evidence:project-runtime-fence-session:" + randomUUID();
+    let released = false;
+    return Object.freeze({
+      contractVersion: "cormia.project-runtime-task-execution-fence-lease/0.1",
+      projectRef: command.projectRef,
+      taskRef: command.taskRef,
+      attempt: command.attempt,
+      quiescent: true,
+      evidenceRef,
+      async release() {
+        if (released) {
+          const error = new Error("Project Runtime execution fence lease was already released.");
+          error.code = "PROJECT_RUNTIME_TASK_FENCE_ALREADY_RELEASED";
+          throw error;
+        }
+        if (taskFences.get(key) !== fence || fence.state !== "held") {
+          const error = new Error("Project Runtime execution fence ownership changed.");
+          error.code = "PROJECT_RUNTIME_TASK_FENCE_OWNERSHIP_CHANGED";
+          throw error;
+        }
+        if ((activeTaskOperations.get(key)?.size ?? 0) > 0) {
+          fence.state = "quarantined";
+          const error = new Error("Cannot release a Project Runtime fence while task operations remain active; the task is quarantined.");
+          error.code = "PROJECT_RUNTIME_TASK_FENCE_QUARANTINED";
+          throw error;
+        }
+        taskFences.delete(key);
+        fence.state = "released";
+        released = true;
+      }
+    });
   }
 
   function getTaskPlanStatus(command) {

@@ -732,16 +732,20 @@ export function createProjectSupervisor({
     }
 
     const key = taskFenceKey(projectRef, taskRef);
-    if (fencedTasks.has(key)) {
+    const priorFence = fencedTasks.get(key) ?? null;
+    const wasQuarantined = priorFence?.state === "quarantined";
+    if (priorFence !== null && !wasQuarantined) {
       throw new ProjectSupervisorError(
         "Task already has an active Supervisor recovery fence.",
         "PROJECT_SUPERVISOR_TASK_FENCE_BUSY"
       );
     }
-    const token = Object.freeze({});
+    const token = priorFence ?? { state: "acquiring" };
+    token.state = "acquiring";
     fencedTasks.set(key, token);
 
     let runtimeLease = null;
+    let keepQuarantine = wasQuarantined;
     try {
       const initial = await registration.taskStore.read();
       const task = initial.tasks.find(item => item.taskRef === taskRef);
@@ -767,6 +771,14 @@ export function createProjectSupervisor({
           timeoutMs: DEFAULT_RECOVERY_FENCE_TIMEOUT_MS
         });
       } catch (error) {
+        if (error?.code === "PROJECT_RUNTIME_TASK_FENCE_QUARANTINED") {
+          token.state = "quarantined";
+          keepQuarantine = true;
+          throw new ProjectSupervisorError(
+            "Project Runtime drain timed out; the task remains quarantined until the in-flight operation settles.",
+            "PROJECT_SUPERVISOR_TASK_FENCE_QUARANTINED"
+          );
+        }
         throw new ProjectSupervisorError(
           "Project Runtime could not establish task execution quiescence: " +
             normalizeErrorCode(error, "PROJECT_RUNTIME_FENCE_FAILED"),
@@ -803,6 +815,7 @@ export function createProjectSupervisor({
         );
       }
 
+      token.state = "held";
       let released = false;
       return Object.freeze({
         contractVersion: "cormia.task-recovery-execution-fence-lease/0.1",
@@ -821,7 +834,15 @@ export function createProjectSupervisor({
           // Keep the scheduling barrier in place if the Runtime Registry
           // refuses release; reopening scheduling without releasing the
           // underlying Broker fence would create split-brain authority.
-          await runtimeLease.release();
+          try {
+            await runtimeLease.release();
+          } catch (error) {
+            token.state = "quarantined";
+            throw new ProjectSupervisorError(
+              "Runtime fence release failed; the Supervisor keeps the task scheduling barrier closed.",
+              "PROJECT_SUPERVISOR_TASK_FENCE_QUARANTINED"
+            );
+          }
           if (fencedTasks.get(key) !== token) {
             throw new ProjectSupervisorError(
               "Supervisor task fence ownership changed.",
@@ -834,9 +855,15 @@ export function createProjectSupervisor({
       });
     } catch (error) {
       if (runtimeLease && typeof runtimeLease.release === "function") {
-        try { await runtimeLease.release(); } catch {}
+        try {
+          await runtimeLease.release();
+        } catch {
+          token.state = "quarantined";
+          keepQuarantine = true;
+        }
       }
-      if (fencedTasks.get(key) === token) fencedTasks.delete(key);
+      if (keepQuarantine) token.state = "quarantined";
+      if (!keepQuarantine && fencedTasks.get(key) === token) fencedTasks.delete(key);
       if (error instanceof ProjectSupervisorError) throw error;
       throw new ProjectSupervisorError(
         "Task recovery fence failed closed: " + normalizeErrorCode(error, "TASK_FENCE_FAILED"),
