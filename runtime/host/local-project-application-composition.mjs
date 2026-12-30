@@ -90,6 +90,45 @@ function assertSameProjectRegistrations(projectRuntimes, projectStores) {
   }
 }
 
+// A Project Runtime composition may carry host-only recovery ports alongside
+// its model-facing runtime. Bind those ports to the matching Task Store by
+// projectRef so callers cannot accidentally omit Docker/filesystem recovery
+// while composing the outer Supervisor.
+function bindProjectRecoveryPorts(projectRuntimes, projectStores) {
+  const portsByProject = new Map(projectRuntimes.map(entry => [
+    entry.projectRef,
+    {
+      effectReceiptVerifier: entry.effectReceiptVerifier,
+      effectRecovery: entry.effectRecovery,
+      dockerExecutionRecovery: entry.dockerExecutionRecovery
+    }
+  ]));
+  const recoveryKeys = [
+    "effectReceiptVerifier",
+    "effectRecovery",
+    "dockerExecutionRecovery"
+  ];
+  return projectStores.map(store => {
+    const inherited = portsByProject.get(store.projectRef);
+    const bound = { ...store };
+    for (const key of recoveryKeys) {
+      const composedPort = inherited?.[key];
+      const explicitPort = store[key];
+      if (composedPort !== undefined && explicitPort !== undefined &&
+          composedPort !== explicitPort) {
+        throw new TypeError(
+          "projectStores[" + store.projectRef + "]." + key +
+          " conflicts with the Project Runtime composition host port."
+        );
+      }
+      if (explicitPort === undefined && composedPort !== undefined) {
+        bound[key] = composedPort;
+      }
+    }
+    return Object.freeze(bound);
+  });
+}
+
 export function createLocalProjectApplicationComposition(options = {}) {
   const config = readOptions(
     options,
@@ -159,7 +198,15 @@ export function createLocalProjectApplicationComposition(options = {}) {
   );
   if (typeof clock !== "function") throw new TypeError("clock must be a trusted host function.");
 
-  const runtimeRegistry = createProjectRuntimeRegistry({ projectRuntimes, taskRoutingProvider });
+  const runtimeRegistrations = projectRuntimes.map(entry => ({
+    projectRef: entry.projectRef,
+    runtime: entry.runtime
+  }));
+  const supervisorProjectStores = bindProjectRecoveryPorts(projectRuntimes, projectStores);
+  const runtimeRegistry = createProjectRuntimeRegistry({
+    projectRuntimes: runtimeRegistrations,
+    taskRoutingProvider
+  });
   if (!usesRouter) {
     const sharedCompositionOptions = {
       localResourceProvider,
@@ -180,7 +227,7 @@ export function createLocalProjectApplicationComposition(options = {}) {
     selectedTaskExecutor = modelTaskComposition.taskExecutor;
   }
   const supervisor = createProjectSupervisor({
-    projectStores,
+    projectStores: supervisorProjectStores,
     runtimeRegistry,
     taskRoutingProvider,
     taskExecutor: selectedTaskExecutor,
