@@ -253,7 +253,8 @@ test("composes the existing Project Runtime Broker with a real task worktree and
     const executed = await h.composition.runtime.executePlan({
       taskRef: TASK_REF,
       planRef: prepared.planRef,
-      expectedPlanDigest: prepared.planDigest
+      expectedPlanDigest: prepared.planDigest,
+      attempt: 1
     });
     assert.equal(executed.executed, true);
     assert.equal(executed.state, "COMPLETED");
@@ -668,6 +669,7 @@ test("the unified G2 Project Runtime runs under the existing Supervisor and dura
   });
 
   let application;
+  let executorDiagnostic = null;
   const store = createProjectTaskStore({
     journalPath: path.join(h.tempRoot, "supervisor-task-store.ndjson"),
     projectRef: PROJECT_REF,
@@ -721,46 +723,50 @@ test("the unified G2 Project Runtime runs under the existing Supervisor and dura
   };
   const executor = {
     async executeTask(context) {
-      // Workspace provisioning remains a host-only step; it runs inside the
-      // already-existing Supervisor attempt, before the first Broker plan.
-      await h.composition.prepareTaskWorkspace({ taskRef: context.task.taskRef });
-      const prepared = await context.preparePlan(proposal);
-      assert.equal(prepared.accepted, true, JSON.stringify(prepared));
-      assert.equal(prepared.stepCount, 5);
-      const executed = await context.executePlan(prepared.planRef, prepared.planDigest);
-      assert.equal(executed.executed, true, JSON.stringify(executed));
-      assert.equal(executed.state, "COMPLETED");
-      assert.equal(executed.completedStepCount, 5);
-      const effectEvidenceRefs = executed.steps
-        .map(step => step.result?.effectEvidenceRef)
-        .filter(reference => typeof reference === "string");
-      assert.equal(effectEvidenceRefs.length, 2);
-      const journalSnapshot = await h.effectJournal.read();
-      assert.equal(journalSnapshot.effects.length, 2);
-      assert.ok(journalSnapshot.effects.every(effect => effect.state === "applied"));
-      const checkpointRef = "checkpoint:g2-unified-task:" + TASK_REF;
-      const evidenceRefs = [
-        "evidence:g2-unified-plan:" + TASK_REF,
-        ...effectEvidenceRefs
-      ];
-      await context.checkpoint({
-        checkpointRef,
-        effectBoundary: "idempotent_or_reconciled",
-        evidenceRefs,
-        reasonCode: "unified_g2_plan_executed"
-      });
-      const retirement = await context.releaseTaskPlan({
-        planRef: prepared.planRef,
-        expectedPlanDigest: prepared.planDigest,
-        checkpointRef,
-        effectBoundary: "idempotent_or_reconciled",
-        evidenceRefs
-      });
-      assert.equal(retirement.retired, true);
-      return {
-        state: "completed",
-        evidenceRefs: ["evidence:g2-unified-verification:" + TASK_REF]
-      };
+      try {
+        await h.composition.prepareTaskWorkspace({ taskRef: context.task.taskRef });
+        const prepared = await context.preparePlan(proposal);
+        assert.equal(prepared.accepted, true, "preparePlan: " + JSON.stringify(prepared));
+        assert.equal(prepared.stepCount, 5, "preparePlan stepCount");
+        const executed = await context.executePlan(prepared.planRef, prepared.planDigest);
+        assert.equal(executed.executed, true, "executePlan: " + JSON.stringify(executed));
+        assert.equal(executed.state, "COMPLETED", "executePlan terminal state");
+        assert.equal(executed.completedStepCount, 5, "executePlan completedStepCount");
+        const effectEvidenceRefs = executed.steps
+          .map(step => step.result?.effectEvidenceRef)
+          .filter(reference => typeof reference === "string");
+        assert.equal(effectEvidenceRefs.length, 2, "create/replace effect receipts: " + JSON.stringify(executed.steps));
+        const journalSnapshot = await h.effectJournal.read();
+        assert.equal(journalSnapshot.effects.length, 2, "effect journal event count");
+        assert.ok(journalSnapshot.effects.every(effect => effect.state === "applied"),
+          "all journaled effects applied: " + JSON.stringify(journalSnapshot.effects));
+        const checkpointRef = "checkpoint:g2-unified-task:" + TASK_REF;
+        const evidenceRefs = [
+          "evidence:g2-unified-plan:" + TASK_REF,
+          ...effectEvidenceRefs
+        ];
+        await context.checkpoint({
+          checkpointRef,
+          effectBoundary: "idempotent_or_reconciled",
+          evidenceRefs,
+          reasonCode: "unified_g2_plan_executed"
+        });
+        const retirement = await context.releaseTaskPlan({
+          planRef: prepared.planRef,
+          expectedPlanDigest: prepared.planDigest,
+          checkpointRef,
+          effectBoundary: "idempotent_or_reconciled",
+          evidenceRefs
+        });
+        assert.equal(retirement.retired, true, "checkpoint-gated retirement: " + JSON.stringify(retirement));
+        return {
+          state: "completed",
+          evidenceRefs: ["evidence:g2-unified-verification:" + TASK_REF]
+        };
+      } catch (error) {
+        executorDiagnostic = error?.stack ?? String(error);
+        throw error;
+      }
     }
   };
 
@@ -811,7 +817,8 @@ test("the unified G2 Project Runtime runs under the existing Supervisor and dura
     const supervisorSnapshot = await store.read();
     assert.equal(cycle.results[0].state, "completed", JSON.stringify({
       cycle,
-      task: supervisorSnapshot.tasks[0]
+      task: supervisorSnapshot.tasks[0],
+      executorDiagnostic
     }));
 
     const snapshot = supervisorSnapshot;
@@ -907,7 +914,7 @@ test("one Project Runtime composes list/read/create/replace/test behind one Brok
         }
       ]
     };
-    const prepared = await h.composition.runtime.preparePlan({ taskRef: TASK_REF, proposal });
+    const prepared = await h.composition.runtime.preparePlan({ taskRef: TASK_REF, proposal, attempt: 1 });
     assert.equal(prepared.accepted, true, JSON.stringify(prepared));
     assert.equal(prepared.stepCount, 5);
     const executed = await h.composition.runtime.executePlan({

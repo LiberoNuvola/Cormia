@@ -204,6 +204,7 @@ test("create intent treats an absent target as safe to retry but a partial file 
     effectRef: "effect:task:attempt-1:plan:create-step",
     operation: "workspace.create",
     relativePath: "generated/new.mjs",
+    stepRef: "step:2",
     beforeSha256: null
   });
   await f.journal.recordIntent(createIntent);
