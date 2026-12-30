@@ -411,80 +411,50 @@ export function createTaskWorktreeEffectJournal({
     return { events, state: replay(events, projectRef) };
   }
 
-  async function append(command, eventType, specific) {
-    const eventId = command.eventId ?? idFactory();
-    if (!isText(eventId, 512)) throw new TypeError("Effect journal idFactory returned an invalid eventId.");
-    const occurredAt = command.occurredAt ?? nowIso(clock);
-
-    return withLock(async () => {
-      const loaded = await loadUnlocked();
-      const prior = loaded.events.find(event => event.eventId === eventId);
-      const intent = specific.intent(command);
-      if (prior) {
-        if (stableJson(prior) !== stableJson({ ...intent, eventId, occurredAt })) {
-          throw new TaskWorktreeEffectJournalError("Effect eventId idempotency conflict.", "TASK_EFFECT_IDEMPOTENCY_CONFLICT");
-        }
-        return Object.freeze({ appended: false, duplicate: true, event: Object.freeze({ ...prior }) });
-      }
-      if (loaded.events.length >= MAX_EVENTS) {
-        throw new TaskWorktreeEffectJournalError("Effect journal reached its event cap.", "TASK_EFFECT_JOURNAL_CAPACITY_REACHED");
-      }
-
-      const event = {
-        schemaVersion: SCHEMA_VERSION,
-        recordType: RECORD_TYPE,
-        eventId,
-        sequence: loaded.events.length + 1,
-        projectRef,
-        eventType,
-        ...intent,
-        occurredAt,
-        actorRef: command.actorRef,
-        reasonCode: command.reasonCode,
-        previousEventDigest: loaded.state.lastEventDigest
-      };
-      const signed = { ...event, recordDigest: digestRecord(event) };
-      const all = [...loaded.events, signed];
-      replay(all, projectRef);
-
-      const existed = await assertSafeJournalFile(absolutePath);
-      const handle = await open(absolutePath, "a", 0o600);
-      try {
-        await handle.writeFile(JSON.stringify(signed) + "\n", "utf8");
-        await handle.sync();
-      } finally {
-        await handle.close();
-      }
-      return Object.freeze({
-        appended: true,
-        duplicate: false,
-        event: Object.freeze({ ...signed }),
-        evidenceRef: "task-effect:" + signed.recordDigest,
-        createdFile: !existed
-      });
-    });
-  }
-
   return Object.freeze({
     contractVersion: "cormia.task-worktree-effect-journal/0.1",
     projectRef,
     journalPath: absolutePath,
     async recordIntent(command) {
       validateIntent(command);
-      return append(command, "effect_intended", {
-        intent: cmd => ({
-          effectRef: cmd.effectRef,
-          taskRef: cmd.taskRef,
-          manifestDigest: cmd.manifestDigest,
-          attempt: cmd.attempt,
-          planRef: cmd.planRef,
-          planDigest: cmd.planDigest,
-          stepRef: cmd.stepRef,
-          operation: cmd.operation,
-          relativePath: cmd.relativePath,
-          beforeSha256: cmd.beforeSha256,
-          afterSha256: cmd.afterSha256
-        })
+      return withLock(async () => {
+        const loaded = await loadUnlocked();
+        const current = loaded.state.effects.get(command.effectRef);
+        if (current) {
+          const prior = current.intent;
+          const fields = [
+            "taskRef", "manifestDigest", "attempt", "planRef", "planDigest",
+            "stepRef", "operation", "relativePath", "beforeSha256", "afterSha256"
+          ];
+          if (fields.some(field => prior[field] !== command[field])) {
+            throw new TaskWorktreeEffectJournalError(
+              "effectRef was already used for a different intent.",
+              "TASK_EFFECT_IDEMPOTENCY_CONFLICT"
+            );
+          }
+          return Object.freeze({
+            appended: false,
+            duplicate: true,
+            event: Object.freeze({ ...prior }),
+            terminal: current.terminal ? Object.freeze({ ...current.terminal }) : null,
+            state: !current.terminal ? "pending" :
+              current.terminal.eventType === "effect_observed" ? "applied" :
+              current.terminal.classification
+          });
+        }
+        return appendWhileLocked(command, loaded, "effect_intended", {
+          effectRef: command.effectRef,
+          taskRef: command.taskRef,
+          manifestDigest: command.manifestDigest,
+          attempt: command.attempt,
+          planRef: command.planRef,
+          planDigest: command.planDigest,
+          stepRef: command.stepRef,
+          operation: command.operation,
+          relativePath: command.relativePath,
+          beforeSha256: command.beforeSha256,
+          afterSha256: command.afterSha256
+        });
       });
     },
     async recordOutcome(command) {
