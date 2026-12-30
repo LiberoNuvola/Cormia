@@ -616,6 +616,7 @@ test("rejects malformed or expired task authority before creating worktree state
 });
 
 test("the unified G2 Project Runtime runs under the existing Supervisor and durable Task Store", async () => {
+  let removalDeniedWhileTestRunning = false;
   const h = await makeHarness({
     requestedOperations: [
       "workspace.list",
@@ -634,6 +635,11 @@ test("the unified G2 Project Runtime runs under the existing Supervisor and dura
         assertResourceActive();
         assert.equal(profile.executionProfileId, TEST_PROFILE.executionProfileId);
         assert.equal(workspace.rootPath, workspace.projectRootPath);
+        await assert.rejects(
+          h.composition.removeTaskWorkspace({ taskRef: TASK_REF }),
+          { code: "TASK_WORKTREE_ACTIVE" }
+        );
+        removalDeniedWhileTestRunning = true;
         return {
           runner: "docker-node-test",
           imageDigest: TEST_PROFILE.imageDigest,
@@ -786,6 +792,7 @@ test("the unified G2 Project Runtime runs under the existing Supervisor and dura
       "evidence:g2-unified-verification:" + TASK_REF
     ));
     assert.equal(h.resourceLeaseCount, 3);
+    assert.equal(removalDeniedWhileTestRunning, true);
   } finally {
     await application?.supervisor.stop().catch(() => {});
     await h.cleanup();
