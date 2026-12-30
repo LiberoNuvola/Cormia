@@ -660,7 +660,7 @@ test("Docker recovery does not classify an absent container as safe after a star
   }
 });
 
-test("Docker recovery recognizes a created but never started container without calling it a completed test", async () => {
+test("Docker recovery blocks a start request that has no durable CLI process receipt", async () => {
   const h = await makeDurableRecoveryJournal();
   const fake = createFakeRecoveryProcessPort({ status: "created" });
   try {
@@ -679,22 +679,22 @@ test("Docker recovery recognizes a created but never started container without c
       attempt: 1
     });
 
-    assert.equal(result.results[0].quiescent, true);
+    assert.equal(result.reconciledCount, 0);
+    assert.equal(result.results[0].quiescent, false);
     assert.equal(result.results[0].outcomeKnown, false);
     assert.equal(result.results[0].classification, "blocked");
-    assert.equal(
-      result.results[0].reasonCode,
-      "DOCKER_CREATED_CONTAINER_CLEANED_BUT_START_OUTCOME_UNPROVEN"
-    );
+    assert.equal(result.results[0].reasonCode, "DOCKER_CLI_PROCESS_RECEIPT_MISSING");
+    assert.equal(fake.calls.some(call => call.args[2] === "ps"), false);
     assert.equal(fake.calls.some(call => call.args[2] === "stop"), false);
-    assert.equal(fake.container, null);
-    assert.equal((await h.journal.listPending()).length, 0);
+    assert.equal(fake.calls.some(call => call.args[2] === "rm"), false);
+    assert.notEqual(fake.container, null);
+    assert.equal((await h.journal.listPending()).length, 1);
   } finally {
     await h.cleanup();
   }
 });
 
-test("Docker recovery keeps a created container blocked when a Docker CLI process receipt exists", async () => {
+test("Docker recovery removes a created container only after the recorded CLI process is verified gone", async () => {
   const h = await makeDurableRecoveryJournal();
   const fake = createFakeRecoveryProcessPort({ status: "created" });
   try {
@@ -707,16 +707,17 @@ test("Docker recovery keeps a created container blocked when a Docker CLI proces
       taskRef: RECOVERY_TASK,
       attempt: 1
     });
-    assert.equal(result.reconciledCount, 0);
-    assert.equal(result.results[0].quiescent, false);
+    assert.equal(result.reconciledCount, 1);
+    assert.equal(result.results[0].quiescent, true);
+    assert.equal(result.results[0].outcomeKnown, false);
     assert.equal(result.results[0].classification, "blocked");
     assert.equal(
       result.results[0].reasonCode,
-      "DOCKER_CREATED_CONTAINER_WITH_UNVERIFIED_CLI_PROCESS"
+      "DOCKER_CREATED_CONTAINER_CLEANED_BUT_START_OUTCOME_UNPROVEN"
     );
-    assert.equal(fake.container.State.Status, "created");
-    assert.equal(fake.calls.some(call => call.args[2] === "rm"), false);
-    assert.equal((await h.journal.listPending()).length, 1);
+    assert.equal(fake.container, null);
+    assert.equal(fake.calls.some(call => call.args[2] === "rm"), true);
+    assert.equal((await h.journal.listPending()).length, 0);
   } finally {
     await h.cleanup();
   }
@@ -741,6 +742,43 @@ test("Docker recovery refuses to stop a container whose task/plan labels do not 
     assert.equal(fake.container.State.Running, true);
     assert.equal((await h.journal.listPending()).length, 1);
     assert.equal(fake.calls.some(call => call.args[2] === "stop"), false);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+
+test("Docker recovery does not touch containers when the recorded CLI process cannot be verified", async () => {
+  const h = await makeDurableRecoveryJournal();
+  const fake = createFakeRecoveryProcessPort({ status: "running" });
+  try {
+    await h.markStartAttempted();
+    const recovery = createDockerTaskExecutionRecoveryAdapter({
+      processPort: fake.processPort,
+      executionJournal: h.journal,
+      processLifecycle: {
+        async terminateDockerCliProcess() {
+          return {
+            status: "blocked",
+            reasonCode: "DOCKER_CLI_PROCESS_IDENTITY_MISMATCH"
+          };
+        }
+      }
+    });
+    const result = await recovery.reconcileTaskExecutions({
+      taskRef: RECOVERY_TASK,
+      attempt: 1
+    });
+
+    assert.equal(result.reconciledCount, 0);
+    assert.equal(result.results[0].quiescent, false);
+    assert.equal(result.results[0].classification, "blocked");
+    assert.equal(result.results[0].reasonCode, "DOCKER_CLI_PROCESS_IDENTITY_MISMATCH");
+    assert.equal(fake.calls.some(call => call.args[2] === "ps"), false);
+    assert.equal(fake.calls.some(call => call.args[2] === "stop"), false);
+    assert.equal(fake.calls.some(call => call.args[2] === "rm"), false);
+    assert.equal(fake.container.State.Running, true);
+    assert.equal((await h.journal.listPending()).length, 1);
   } finally {
     await h.cleanup();
   }
