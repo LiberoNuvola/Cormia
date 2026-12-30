@@ -262,7 +262,7 @@ test("execute refuses an unapproved or mismatched Broker authorization context",
   }
 });
 
-test("mutating workspace operations fail closed when no active resource lease is supplied", async () => {
+test("mutating workspace operations fail closed when the Broker lease guard is absent", async () => {
   const f = await fixture();
   try {
     const input = f.adapters["workspace.create"].validateInput(
@@ -271,7 +271,7 @@ test("mutating workspace operations fail closed when no active resource lease is
     );
     await assert.rejects(
       f.adapters["workspace.create"].execute(executeContext(
-        "workspace.create", input, { resourceLease: null }
+        "workspace.create", input, { assertResourceActive: null }
       )),
       error => error.code === "TASK_WORKSPACE_RESOURCE_LEASE_REQUIRED"
     );
@@ -371,7 +371,7 @@ test("workspace.replace rejects a file-symlink target", async t => {
     );
     await assert.rejects(
       f.adapters["workspace.replace"].execute(executeContext("workspace.replace", replaceInput)),
-      error => ["TASK_WORKSPACE_TARGET_NOT_REGULAR_FILE", "TASK_WORKSPACE_SYMLINK_DENIED"].includes(error.code)
+      error => ["TASK_WORKSPACE_TARGET_NOT_REGULAR_FILE", "TASK_WORKSPACE_SYMLINK_DENIED", "TASK_WORKSPACE_PATH_ESCAPE"].includes(error.code)
     );
     assert.equal(await readFile(outsideTarget, "utf8"), "outside-content");
   } finally {

@@ -197,12 +197,20 @@ async function readCurrentFile(targetPath, rootPath) {
 }
 
 function requireActiveResourceLease(context) {
-  if (!context?.resourceLease || context.resourceLease.leaseState !== "active" ||
-      typeof context.assertResourceActive !== "function") {
+  // The Broker owns the admission policy and supplies a guard even when the
+  // host has declared that this operation needs no scarce Resource Lease.
+  // The adapter must enforce that guard at every effect boundary, not infer
+  // admission policy independently.
+  if (typeof context?.assertResourceActive !== "function") {
     throw new TaskWorkspaceOperationError("TASK_WORKSPACE_RESOURCE_LEASE_REQUIRED");
   }
+  if (context.resourceLease !== null &&
+      (!context.resourceLease || context.resourceLease.leaseState !== "active")) {
+    throw new TaskWorkspaceOperationError("TASK_WORKSPACE_RESOURCE_LEASE_LOST");
+  }
   return () => {
-    if (context.resourceLease?.leaseState !== "active") {
+    if (context.resourceLease !== null &&
+        (!context.resourceLease || context.resourceLease.leaseState !== "active")) {
       throw new TaskWorkspaceOperationError("TASK_WORKSPACE_RESOURCE_LEASE_LOST");
     }
     try { context.assertResourceActive(); }
