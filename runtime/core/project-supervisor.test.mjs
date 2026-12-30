@@ -175,7 +175,7 @@ test("Supervisor composes one durable store per project and runs tasks to eviden
       method: call.method,
       keys: Object.keys(call.command).sort()
     })), [
-      { method: "prepare", keys: ["proposal", "taskRef"] },
+      { method: "prepare", keys: ["attempt", "proposal", "taskRef"] },
       { method: "execute", keys: ["expectedPlanDigest", "planRef", "taskRef"] }
     ]);
     await supervisor.stop();

@@ -150,7 +150,7 @@ async function makeHarness({
   };
   const effectJournal = writePolicyProvider === undefined ? undefined :
     createTaskWorktreeEffectJournal({
-      journalPath: path.join(directory, "effects", "task-worktree-effects.ndjson"),
+      journalPath: path.join(tempRoot, "effects", "task-worktree-effects.ndjson"),
       projectRef: PROJECT_REF,
       clock: () => new Date(NOW),
       idFactory: (() => {

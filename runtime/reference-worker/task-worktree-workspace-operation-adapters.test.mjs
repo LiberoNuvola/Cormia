@@ -435,8 +435,10 @@ test("unknown task cannot access another task worktree", async () => {
 test("workspace create and replace journal intent before mutation and record independently reread bytes", async () => {
   const f = await fixture({ withEffectJournal: true });
   try {
+    const newline = String.fromCharCode(10);
+    const createdContent = "export const durable = true;" + newline;
     const createInput = f.adapters["workspace.create"].validateInput(
-      { path: "src/journalled.mjs", content: "export const durable = true;\\n" },
+      { path: "src/journalled.mjs", content: createdContent },
       planContext("workspace.create", "src/journalled.mjs")
     );
     const createResult = await f.adapters["workspace.create"].execute(executeContext(
@@ -453,12 +455,13 @@ test("workspace create and replace journal intent before mutation and record ind
     assert.ok(createResult.effectRef.startsWith("effect:"));
     assert.ok(createResult.effectEvidenceRef.startsWith("task-effect:sha256:"));
 
-    const initial = "export const version = 1;\\n";
+    const initial = await readFile(path.join(f.workspace.rootPath, "src", "main.mjs"), "utf8");
+    const replacementContent = "export const version = 2;" + newline;
     const replaceInput = f.adapters["workspace.replace"].validateInput(
       {
         path: "src/main.mjs",
         expectedSha256: digest(initial),
-        content: "export const version = 2;\\n"
+        content: replacementContent
       },
       planContext("workspace.replace", "src/main.mjs")
     );
@@ -480,9 +483,9 @@ test("workspace create and replace journal intent before mutation and record ind
     assert.equal(snapshot.effects.length, 2);
     assert.deepEqual(snapshot.effects.map(effect => effect.state), ["applied", "applied"]);
     assert.equal(await readFile(path.join(f.workspace.rootPath, "src", "journalled.mjs"), "utf8"),
-      "export const durable = true;\\n");
+      createdContent);
     assert.equal(await readFile(path.join(f.workspace.rootPath, "src", "main.mjs"), "utf8"),
-      "export const version = 2;\\n");
+      replacementContent);
   } finally {
     await f.cleanup();
   }
