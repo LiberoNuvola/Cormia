@@ -192,6 +192,17 @@ test("a started execution can be reconciled only to a quiescent observed state",
       reasonCode: "orphan_container_stopped"
     });
     assert.equal(result.appended, true);
+    const repeatedProcessCheck = await h.journal.recordCliReconciled({
+      executionRef: EXECUTION_REF,
+      dockerCliPid: 5001,
+      processStatus: "already_exited",
+      evidenceRef: "evidence:docker-cli-process:already-exited-on-restart",
+      actorRef: "actor:recovery-restart",
+      reasonCode: "docker_cli_process_already_exited_on_restart"
+    });
+    assert.equal(repeatedProcessCheck.appended, false);
+    assert.equal(repeatedProcessCheck.duplicate, true);
+    assert.equal(repeatedProcessCheck.event.processStatus, "terminated");
     const pending = await h.journal.listPending();
     assert.equal(pending[0].state, "quiescent_cleanup_pending");
     assert.equal(pending[0].quiescent, true);
