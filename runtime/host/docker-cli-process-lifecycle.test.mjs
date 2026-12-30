@@ -33,6 +33,9 @@ function argumentsForDocker() {
 }
 
 function waitForClose(child, timeoutMs = 10000) {
+  if (child.exitCode !== null || child.signalCode !== null) {
+    return Promise.resolve({ code: child.exitCode, signal: child.signalCode });
+  }
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error("Docker CLI fixture process did not exit.")), timeoutMs);
     child.once("close", (code, signal) => {
@@ -94,7 +97,7 @@ test("Docker CLI lifecycle terminates only the process carrying the exact execut
       graceMs: 500
     });
 
-    assert.equal(result.status, "terminated");
+    assert.equal(result.status, "terminated", result.reasonCode);
     assert.equal(result.reasonCode, "DOCKER_CLI_PROCESS_TERMINATED");
     await waitForClose(child);
     child = null;
