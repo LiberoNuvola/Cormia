@@ -674,6 +674,248 @@ test("Docker recovery cleans a terminal container without re-probing the already
   }
 });
 
+test("Docker recovery stays blocked when stop fails and the container remains running, then resumes after restart", async () => {
+  const h = await makeDurableRecoveryJournal();
+  const fake = createFakeRecoveryProcessPort({ status: "running", faults: { stop: ["before"] } });
+  let processChecks = 0;
+  const processLifecycle = {
+    async terminateDockerCliProcess() {
+      processChecks += 1;
+      return { status: "terminated", reasonCode: "DOCKER_CLI_PROCESS_TERMINATED" };
+    }
+  };
+  try {
+    await h.markStartAttempted();
+    const first = createDockerTaskExecutionRecoveryAdapter({
+      processPort: fake.processPort,
+      processLifecycle,
+      executionJournal: h.journal,
+      stopGraceMs: 100
+    });
+    const blocked = await first.reconcileTaskExecutions({
+      taskRef: RECOVERY_TASK,
+      attempt: 1
+    });
+
+    assert.equal(blocked.results[0].quiescent, false);
+    assert.equal(blocked.results[0].classification, "blocked");
+    assert.equal(blocked.results[0].reasonCode, "DOCKER_CONTAINER_STOP_NOT_CONFIRMED");
+    assert.equal(fake.container.State.Running, true);
+    const afterFailure = await h.journal.listPending();
+    assert.ok(afterFailure[0].cliReconciled);
+    assert.equal(afterFailure[0].reconciled, null);
+    assert.equal(afterFailure[0].removed, null);
+
+    const restarted = createDockerTaskExecutionRecoveryAdapter({
+      processPort: fake.processPort,
+      processLifecycle,
+      executionJournal: h.journal,
+      stopGraceMs: 100
+    });
+    const resumed = await restarted.reconcileTaskExecutions({
+      taskRef: RECOVERY_TASK,
+      attempt: 1
+    });
+
+    assert.equal(processChecks, 1, "durable CLI-exit evidence survives the restart");
+    assert.equal(resumed.results[0].quiescent, true);
+    assert.equal(resumed.results[0].outcomeKnown, false);
+    assert.equal(fake.container, null);
+    assert.equal((await h.journal.listPending()).length, 0);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("Docker recovery trusts re-inspection, not a lost stop response, when stop actually exited the container", async () => {
+  const h = await makeDurableRecoveryJournal();
+  const fake = createFakeRecoveryProcessPort({ status: "running", faults: { stop: ["after"] } });
+  let processChecks = 0;
+  try {
+    await h.markStartAttempted();
+    const recovery = createDockerTaskExecutionRecoveryAdapter({
+      processPort: fake.processPort,
+      executionJournal: h.journal,
+      processLifecycle: {
+        async terminateDockerCliProcess() {
+          processChecks += 1;
+          return { status: "terminated", reasonCode: "DOCKER_CLI_PROCESS_TERMINATED" };
+        }
+      },
+      stopGraceMs: 100
+    });
+
+    const result = await recovery.reconcileTaskExecutions({
+      taskRef: RECOVERY_TASK,
+      attempt: 1
+    });
+    const pending = await h.journal.listPending();
+
+    assert.equal(processChecks, 1);
+    assert.equal(result.results[0].quiescent, true);
+    assert.equal(result.results[0].reasonCode, "DOCKER_EXECUTION_STOPPED_WITHOUT_TEST_RESULT");
+    assert.equal(fake.container, null);
+    assert.equal(pending.length, 0);
+    assert.ok(fake.calls.filter(call => call.args[2] === "inspect").length >= 2,
+      "the adapter inspects again after the stop command reports an error");
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("Docker recovery resumes after a transient inspect failure without re-probing a durably reconciled CLI", async () => {
+  const h = await makeDurableRecoveryJournal();
+  const fake = createFakeRecoveryProcessPort({ status: "running", faults: { inspect: ["before"] } });
+  let processChecks = 0;
+  const processLifecycle = {
+    async terminateDockerCliProcess() {
+      processChecks += 1;
+      return { status: "terminated", reasonCode: "DOCKER_CLI_PROCESS_TERMINATED" };
+    }
+  };
+  try {
+    await h.markStartAttempted();
+    const first = createDockerTaskExecutionRecoveryAdapter({
+      processPort: fake.processPort,
+      processLifecycle,
+      executionJournal: h.journal,
+      stopGraceMs: 100
+    });
+    await assert.rejects(
+      first.reconcileTaskExecutions({ taskRef: RECOVERY_TASK, attempt: 1 }),
+      error => error.code === "DOCKER_RECOVERY_INSPECT_FAILED"
+    );
+
+    const afterInspectFailure = await h.journal.listPending();
+    assert.ok(afterInspectFailure[0].cliReconciled,
+      "the CLI exit receipt is durable before container inspection");
+    assert.equal(afterInspectFailure[0].reconciled, null);
+    assert.equal(fake.container.State.Running, true);
+
+    const restarted = createDockerTaskExecutionRecoveryAdapter({
+      processPort: fake.processPort,
+      processLifecycle,
+      executionJournal: h.journal,
+      stopGraceMs: 100
+    });
+    const resumed = await restarted.reconcileTaskExecutions({
+      taskRef: RECOVERY_TASK,
+      attempt: 1
+    });
+
+    assert.equal(processChecks, 1, "restart must reuse the durable CLI-exit receipt");
+    assert.equal(resumed.results[0].quiescent, true);
+    assert.equal(resumed.results[0].outcomeKnown, false);
+    assert.equal(fake.container, null);
+    assert.equal((await h.journal.listPending()).length, 0);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("Docker recovery resumes cleanup after rm fails before removing the container", async () => {
+  const h = await makeDurableRecoveryJournal();
+  const fake = createFakeRecoveryProcessPort({ status: "running", faults: { rm: ["before"] } });
+  let processChecks = 0;
+  const processLifecycle = {
+    async terminateDockerCliProcess() {
+      processChecks += 1;
+      return { status: "terminated", reasonCode: "DOCKER_CLI_PROCESS_TERMINATED" };
+    }
+  };
+  try {
+    await h.markStartAttempted();
+    const first = createDockerTaskExecutionRecoveryAdapter({
+      processPort: fake.processPort,
+      processLifecycle,
+      executionJournal: h.journal,
+      stopGraceMs: 100
+    });
+    await assert.rejects(
+      first.reconcileTaskExecutions({ taskRef: RECOVERY_TASK, attempt: 1 }),
+      error => error.code === "DOCKER_RECOVERY_CONTAINER_CLEANUP_UNVERIFIED"
+    );
+
+    const afterRemoveFailure = await h.journal.listPending();
+    assert.equal(afterRemoveFailure[0].quiescent, true);
+    assert.ok(afterRemoveFailure[0].reconciled);
+    assert.equal(afterRemoveFailure[0].removed, null);
+    assert.notEqual(fake.container, null);
+
+    const restarted = createDockerTaskExecutionRecoveryAdapter({
+      processPort: fake.processPort,
+      processLifecycle,
+      executionJournal: h.journal,
+      stopGraceMs: 100
+    });
+    const resumed = await restarted.reconcileTaskExecutions({
+      taskRef: RECOVERY_TASK,
+      attempt: 1
+    });
+
+    assert.equal(processChecks, 1);
+    assert.equal(resumed.results[0].quiescent, true);
+    assert.equal(fake.container, null);
+    assert.equal((await h.journal.listPending()).length, 0);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("Docker recovery repairs the lost rm acknowledgement after a daemon query failure and restart", async () => {
+  const h = await makeDurableRecoveryJournal();
+  const fake = createFakeRecoveryProcessPort({
+    status: "running",
+    faults: { rm: ["after"], ps: ["pass", "before"] }
+  });
+  let processChecks = 0;
+  const processLifecycle = {
+    async terminateDockerCliProcess() {
+      processChecks += 1;
+      return { status: "terminated", reasonCode: "DOCKER_CLI_PROCESS_TERMINATED" };
+    }
+  };
+  try {
+    await h.markStartAttempted();
+    const first = createDockerTaskExecutionRecoveryAdapter({
+      processPort: fake.processPort,
+      processLifecycle,
+      executionJournal: h.journal,
+      stopGraceMs: 100
+    });
+    await assert.rejects(
+      first.reconcileTaskExecutions({ taskRef: RECOVERY_TASK, attempt: 1 }),
+      error => error.code === "DOCKER_RECOVERY_DAEMON_UNAVAILABLE"
+    );
+
+    const afterLostAcknowledgement = await h.journal.listPending();
+    assert.equal(afterLostAcknowledgement[0].quiescent, true);
+    assert.ok(afterLostAcknowledgement[0].reconciled);
+    assert.equal(afterLostAcknowledgement[0].removed, null);
+    assert.equal(fake.container, null,
+      "the fake daemon applied rm even though the client lost its response");
+
+    const restarted = createDockerTaskExecutionRecoveryAdapter({
+      processPort: fake.processPort,
+      processLifecycle,
+      executionJournal: h.journal,
+      stopGraceMs: 100
+    });
+    const resumed = await restarted.reconcileTaskExecutions({
+      taskRef: RECOVERY_TASK,
+      attempt: 1
+    });
+
+    assert.equal(processChecks, 1);
+    assert.equal(resumed.results[0].quiescent, true);
+    assert.equal(resumed.results[0].outcomeKnown, false);
+    assert.equal((await h.journal.listPending()).length, 0,
+      "restart records container_removed only after absence is observed");
+  } finally {
+    await h.cleanup();
+  }
+});
+
 test("Docker recovery stops an orphan container, verifies exit, and records blocked unknown outcome", async () => {
   const h = await makeDurableRecoveryJournal();
   const fake = createFakeRecoveryProcessPort({ status: "running" });
