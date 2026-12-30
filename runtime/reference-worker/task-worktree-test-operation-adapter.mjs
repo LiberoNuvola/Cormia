@@ -415,7 +415,7 @@ export function createTaskWorktreeTestOperationAdapter({
       if (!exactDataObject(context, [
         "taskRef", "manifestDigest", "operation", "input", "authorization",
         "resourceLease", "assertResourceActive"
-      ], ["planRef", "planDigest", "stepRef"]) ||
+      ], ["planRef", "planDigest", "stepRef", "attempt"]) ||
           context.operation !== "workspace.test" ||
           context.authorization?.allowed !== true ||
           context.authorization?.operation !== "workspace.test" ||
@@ -423,6 +423,8 @@ export function createTaskWorktreeTestOperationAdapter({
           !isText(context.taskRef, 256) ||
           !exactDataObject(context.input, ["executionProfileId"]) ||
           !isText(context.input.executionProfileId, 128) ||
+          (Object.hasOwn(context, "attempt") &&
+            (!Number.isSafeInteger(context.attempt) || context.attempt < 1 || context.attempt > 20)) ||
           !context.resourceLease ||
           context.resourceLease.leaseState !== "active" ||
           typeof context.assertResourceActive !== "function") {

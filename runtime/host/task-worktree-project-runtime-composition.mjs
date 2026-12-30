@@ -18,7 +18,8 @@ import {
   createTaskWorktreeReadOnlyOperationAdapters
 } from "../reference-worker/task-worktree-readonly-operation-adapters.mjs";
 import {
-  createTaskWorktreeWorkspaceOperationAdapters
+  createTaskWorktreeWorkspaceOperationAdapters,
+  createTaskWorktreeEffectReconciler
 } from "../reference-worker/task-worktree-workspace-operation-adapters.mjs";
 import {
   createTaskWorktreeTestOperationAdapter
@@ -458,7 +459,10 @@ export function createTaskWorktreeProjectRuntimeComposition(options = {}) {
       effectJournal,
       ...(maxWriteFileBytes === undefined ? {} : { maxFileBytes: maxWriteFileBytes })
     });
-    reconcilePendingTaskEffects = writeAdapters.reconcilePendingTaskEffects;
+    reconcilePendingTaskEffects = createTaskWorktreeEffectReconciler({
+      worktreeManager,
+      effectJournal
+    });
     operationAdapters["workspace.create"] = bindWritePolicy(
       writeAdapters["workspace.create"], writePolicyProvider, "workspace.create"
     );
