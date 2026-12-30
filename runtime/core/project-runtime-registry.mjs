@@ -10,6 +10,7 @@
  * Task Engine, Project Descriptor registry or production Task Router.
  */
 
+import { randomUUID } from "node:crypto";
 import {
   createPlanExecuteCapabilityBroker
 } from "./plan-execute-capability-broker.mjs";
@@ -21,6 +22,7 @@ export const TASK_ROUTE_SCHEMA_VERSION = "0.1.0";
 const DIGEST_PATTERN = /^sha256:[a-f0-9]{64}$/;
 const MAX_PROJECT_REF_LENGTH = 512;
 const MAX_TASK_REF_LENGTH = 256;
+const DEFAULT_EXECUTION_FENCE_TIMEOUT_MS = 30_000;
 
 function isPlainObject(value) {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
@@ -255,6 +257,32 @@ export function createProjectRuntimeRegistry({
   }
 
   const planBindings = new Map();
+  const taskFences = new Map();
+  const activeTaskOperations = new Map();
+ 
+
+  function taskKey(projectRef, taskRef) {
+    return JSON.stringify([projectRef, taskRef]);
+  }
+
+  function enterTaskOperation(projectRef, taskRef) {
+    const key = taskKey(projectRef, taskRef);
+    if (taskFences.has(key)) return null;
+    const active = activeTaskOperations.get(key) ?? new Set();
+    let settle;
+    const done = new Promise(resolve => { settle = resolve; });
+    const operation = { done, settle };
+    active.add(operation);
+    activeTaskOperations.set(key, active);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      operation.settle();
+      active.delete(operation);
+      if (active.size === 0) activeTaskOperations.delete(key);
+    };
+  }
 
   async function resolveRoute(taskRef) {
     let raw;
@@ -302,18 +330,26 @@ export function createProjectRuntimeRegistry({
 
     const initial = await resolveRoute(command.taskRef);
     if (!initial.ok) return blocked(initial.reason);
-    const runtime = runtimes.get(initial.route.projectRef);
-    if (!runtime) return blocked("PROJECT_RUNTIME_NOT_REGISTERED", {
-      projectRef: initial.route.projectRef
-    });
-    if (!reservePlanBindingSlot()) {
-      return blocked("PROJECT_RUNTIME_PLAN_BINDING_CAPACITY_REACHED", {
+    const leaveTaskOperation = enterTaskOperation(initial.route.projectRef, command.taskRef);
+    if (!leaveTaskOperation) {
+      return blocked("PROJECT_RUNTIME_TASK_RECOVERY_FENCED", {
         projectRef: initial.route.projectRef
       });
     }
 
-    let reservationHeld = true;
     try {
+      const runtime = runtimes.get(initial.route.projectRef);
+      if (!runtime) return blocked("PROJECT_RUNTIME_NOT_REGISTERED", {
+        projectRef: initial.route.projectRef
+      });
+      if (!reservePlanBindingSlot()) {
+        return blocked("PROJECT_RUNTIME_PLAN_BINDING_CAPACITY_REACHED", {
+          projectRef: initial.route.projectRef
+        });
+      }
+
+      let reservationHeld = true;
+      try {
       let prepared;
       try {
         prepared = await runtime.preparePlan({
@@ -381,8 +417,11 @@ export function createProjectRuntimeRegistry({
         planDigest: prepared.planDigest,
         stepCount: prepared.stepCount
       });
+      } finally {
+        if (reservationHeld) pendingPlanBindingReservations -= 1;
+      }
     } finally {
-      if (reservationHeld) pendingPlanBindingReservations -= 1;
+      leaveTaskOperation();
     }
   }
 
@@ -407,6 +446,9 @@ export function createProjectRuntimeRegistry({
     if (!binding || binding.taskRef !== command.taskRef ||
         binding.planDigest !== command.expectedPlanDigest) {
       return Object.freeze({ retired: false, reason: "REGISTRY_PLAN_BINDING_MISMATCH" });
+    }
+    if (taskFences.has(taskKey(binding.projectRef, command.taskRef))) {
+      return Object.freeze({ retired: false, reason: "PROJECT_RUNTIME_TASK_RECOVERY_FENCED" });
     }
     const runtime = runtimes.get(binding.projectRef);
     const result = runtime.retirePlan(command);
@@ -436,6 +478,17 @@ export function createProjectRuntimeRegistry({
       });
     }
 
+    const leaveTaskOperation = enterTaskOperation(binding.projectRef, command.taskRef);
+    if (!leaveTaskOperation) {
+      return Object.freeze({
+        executed: false,
+        state: "BLOCKED",
+        reason: "PROJECT_RUNTIME_TASK_RECOVERY_FENCED",
+        projectRef: binding.projectRef
+      });
+    }
+
+    try {
     const current = await resolveRoute(command.taskRef);
     if (!current.ok || current.route.projectRef !== binding.projectRef ||
         current.route.manifestDigest !== binding.manifestDigest ||
@@ -481,6 +534,94 @@ export function createProjectRuntimeRegistry({
       });
     }
     return Object.freeze({ ...result, projectRef: binding.projectRef });
+    } finally {
+      leaveTaskOperation();
+    }
+  }
+
+  async function acquireTaskExecutionFence(command) {
+    if (!hasExactDataKeys(command, [
+      "projectRef", "taskRef", "attempt"
+    ], ["timeoutMs"]) ||
+        !isText(command.projectRef, MAX_PROJECT_REF_LENGTH) ||
+        !isText(command.taskRef, MAX_TASK_REF_LENGTH) ||
+        !Number.isSafeInteger(command.attempt) || command.attempt < 1 || command.attempt > 20 ||
+        (Object.hasOwn(command, "timeoutMs") &&
+          (!Number.isSafeInteger(command.timeoutMs) ||
+           command.timeoutMs < 100 || command.timeoutMs > 300_000))) {
+      throw new TypeError("Task execution fence command is invalid.");
+    }
+    if (!runtimes.has(command.projectRef)) {
+      throw new Error("Project Runtime is not registered for this task execution fence.");
+    }
+
+    const key = taskKey(command.projectRef, command.taskRef);
+    if (taskFences.has(key)) {
+      const error = new Error("Task already has an active Project Runtime execution fence.");
+      error.code = "PROJECT_RUNTIME_TASK_FENCE_BUSY";
+      throw error;
+    }
+    const token = Object.freeze({});
+    taskFences.set(key, token);
+    const timeoutMs = command.timeoutMs ?? DEFAULT_EXECUTION_FENCE_TIMEOUT_MS;
+    try {
+      const active = [...(activeTaskOperations.get(key) ?? [])];
+      if (active.length > 0) {
+        let timer;
+        try {
+          await Promise.race([
+            Promise.all(active.map(operation => operation.done)),
+            new Promise((_, reject) => {
+              timer = setTimeout(() => {
+                const error = new Error("Project Runtime operations did not quiesce before the recovery-fence deadline.");
+                error.code = "PROJECT_RUNTIME_TASK_FENCE_TIMEOUT";
+                reject(error);
+              }, timeoutMs);
+            })
+          ]);
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+      if ((activeTaskOperations.get(key)?.size ?? 0) > 0) {
+        const error = new Error("Project Runtime task still has active operations.");
+        error.code = "PROJECT_RUNTIME_TASK_NOT_QUIESCENT";
+        throw error;
+      }
+
+      const evidenceRef = "evidence:project-runtime-fence-session:" + randomUUID();
+      let released = false;
+      return Object.freeze({
+        contractVersion: "cormia.project-runtime-task-execution-fence-lease/0.1",
+        projectRef: command.projectRef,
+        taskRef: command.taskRef,
+        attempt: command.attempt,
+        quiescent: true,
+        evidenceRef,
+        async release() {
+          if (released) {
+            const error = new Error("Project Runtime execution fence lease was already released.");
+            error.code = "PROJECT_RUNTIME_TASK_FENCE_ALREADY_RELEASED";
+            throw error;
+          }
+          if (taskFences.get(key) !== token) {
+            const error = new Error("Project Runtime execution fence ownership changed.");
+            error.code = "PROJECT_RUNTIME_TASK_FENCE_OWNERSHIP_CHANGED";
+            throw error;
+          }
+          if ((activeTaskOperations.get(key)?.size ?? 0) > 0) {
+            const error = new Error("Cannot release a Project Runtime fence while task operations remain active.");
+            error.code = "PROJECT_RUNTIME_TASK_FENCE_RELEASE_NOT_QUIESCENT";
+            throw error;
+          }
+          taskFences.delete(key);
+          released = true;
+        }
+      });
+    } catch (error) {
+      if (taskFences.get(key) === token) taskFences.delete(key);
+      throw error;
+    }
   }
 
   function getTaskPlanStatus(command) {
@@ -511,6 +652,7 @@ export function createProjectRuntimeRegistry({
     executeTaskPlan,
     getTaskPlanStatus,
     releaseTaskPlan,
+    acquireTaskExecutionFence,
     listRegisteredProjects
   });
 }

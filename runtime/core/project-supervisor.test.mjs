@@ -49,10 +49,23 @@ async function makeEnvironment() {
   }
 
   const registryCalls = [];
+  const runtimeFences = new Map();
+  let runtimeFenceSequence = 0;
+  function runtimeFenceKey(projectRef, taskRef) {
+    return JSON.stringify([projectRef, taskRef]);
+  }
   const runtimeRegistry = {
     listRegisteredProjects() { return [PROJECT_B, PROJECT_A]; },
     async prepareTaskPlan(command) {
       registryCalls.push({ method: "prepare", command });
+      const projectRef = routeMap.get(command.taskRef)?.projectRef;
+      if (projectRef && runtimeFences.has(runtimeFenceKey(projectRef, command.taskRef))) {
+        return {
+          accepted: false,
+          state: "BLOCKED",
+          reason: "PROJECT_RUNTIME_TASK_RECOVERY_FENCED"
+        };
+      }
       return {
         accepted: true,
         state: "READY",
@@ -64,11 +77,47 @@ async function makeEnvironment() {
     },
     async executeTaskPlan(command) {
       registryCalls.push({ method: "execute", command });
+      const projectRef = routeMap.get(command.taskRef)?.projectRef;
+      if (projectRef && runtimeFences.has(runtimeFenceKey(projectRef, command.taskRef))) {
+        return {
+          executed: false,
+          state: "BLOCKED",
+          reason: "PROJECT_RUNTIME_TASK_RECOVERY_FENCED"
+        };
+      }
       return { executed: true, state: "COMPLETED", completedStepCount: 1 };
     },
     async releaseTaskPlan(command) {
       registryCalls.push({ method: "release", command });
       return { retired: true };
+    },
+    async acquireTaskExecutionFence(command) {
+      const key = runtimeFenceKey(command.projectRef, command.taskRef);
+      if (runtimeFences.has(key)) {
+        const error = new Error("Runtime task already fenced.");
+        error.code = "PROJECT_RUNTIME_TASK_FENCE_BUSY";
+        throw error;
+      }
+      const token = {};
+      runtimeFences.set(key, token);
+      let released = false;
+      return Object.freeze({
+        contractVersion: "cormia.project-runtime-task-execution-fence-lease/0.1",
+        projectRef: command.projectRef,
+        taskRef: command.taskRef,
+        attempt: command.attempt,
+        quiescent: true,
+        evidenceRef: "evidence:runtime-fence:" + (++runtimeFenceSequence),
+        async release() {
+          if (released || runtimeFences.get(key) !== token) {
+            const error = new Error("Runtime fence lease ownership mismatch.");
+            error.code = "PROJECT_RUNTIME_TASK_FENCE_OWNERSHIP_CHANGED";
+            throw error;
+          }
+          runtimeFences.delete(key);
+          released = true;
+        }
+      });
     }
   };
 
@@ -690,6 +739,114 @@ test("Supervisor rejects a receipt verifier without its matching startup effect 
         async verifyTaskEffectEvidence() { return { verified: true, effectCount: 0 }; }
       }
     }), /requires startup effect recovery/);
+  } finally {
+    await env.cleanup();
+  }
+});
+
+
+test("Supervisor and Project Runtime Registry hold a task recovery fence until the decision is committed", async () => {
+  const env = await makeEnvironment();
+  try {
+    const store = env.stores.get(PROJECT_A);
+    await enqueue(store, TASK_A1, MANIFEST_A, 0);
+    await store.claim({
+      taskRef: TASK_A1,
+      workerRef: "worker:interrupted-before-fence",
+      expectedRevision: 1,
+      actorRef: "actor:old-supervisor",
+      reasonCode: "claim_before_interruption"
+    });
+    await store.recoverInterruptedTasks({
+      expectedRevision: 2,
+      actorRef: "actor:supervisor-recovery",
+      reasonCode: "interrupted_attempt_detected"
+    });
+
+    const supervisor = makeSupervisor(env);
+    await supervisor.start();
+    const provider = supervisor.createTaskRecoveryExecutionFenceProvider(PROJECT_A);
+    const lease = await provider.acquireTaskRecoveryFence({
+      projectRef: PROJECT_A,
+      taskRef: TASK_A1
+    });
+
+    assert.equal(lease.contractVersion, "cormia.task-recovery-execution-fence-lease/0.1");
+    assert.equal(lease.projectRef, PROJECT_A);
+    assert.equal(lease.taskRef, TASK_A1);
+    assert.equal(lease.attempt, 1);
+    assert.equal(lease.quiescent, true);
+    assert.equal(supervisor.getStatus().fencedTaskCount, 1);
+
+    const reconciled = await store.reconcileInterrupted({
+      taskRef: TASK_A1,
+      decision: "safe_to_retry",
+      expectedRevision: 3,
+      actorRef: "actor:operator",
+      reasonCode: "operator_decided_retry_after_fence",
+      evidenceRefs: [lease.evidenceRef]
+    });
+    assert.equal(reconciled.task.state, "queued");
+
+    const whileFenced = await supervisor.runCycle();
+    assert.equal(whileFenced.scheduledCount, 0);
+    assert.equal(whileFenced.skipped[0].reason, "SUPERVISOR_TASK_RECOVERY_FENCED");
+    assert.equal((await store.read()).tasks[0].state, "queued");
+    await assert.rejects(
+      supervisor.stop(),
+      error => error.code === "PROJECT_SUPERVISOR_BUSY"
+    );
+
+    await lease.release();
+    assert.equal(supervisor.getStatus().fencedTaskCount, 0);
+    const afterRelease = await supervisor.runCycle();
+    assert.equal(afterRelease.scheduledCount, 1);
+    assert.equal((await store.read()).tasks[0].state, "completed");
+    await supervisor.stop();
+  } finally {
+    await env.cleanup();
+  }
+});
+
+test("Supervisor refuses recovery fencing while a task is still running", async () => {
+  const env = await makeEnvironment();
+  try {
+    await enqueue(env.stores.get(PROJECT_A), TASK_A1, MANIFEST_A, 0);
+    let releaseWorker;
+    let workerStarted;
+    const started = new Promise(resolve => { workerStarted = resolve; });
+    const workerGate = new Promise(resolve => { releaseWorker = resolve; });
+    const supervisor = makeSupervisor(env, {
+      taskExecutor: {
+        async executeTask() {
+          workerStarted();
+          await workerGate;
+          throw new Error("interrupted worker");
+        }
+      }
+    });
+    await supervisor.start();
+    const cyclePromise = supervisor.runCycle();
+    await started;
+
+    await assert.rejects(
+      supervisor.acquireTaskRecoveryFence({
+        projectRef: PROJECT_A,
+        taskRef: TASK_A1
+      }),
+      error => error.code === "PROJECT_SUPERVISOR_TASK_NOT_RECOVERY_REQUIRED"
+    );
+
+    releaseWorker();
+    const cycle = await cyclePromise;
+    assert.equal(cycle.results[0].state, "recovery_required");
+    const lease = await supervisor.acquireTaskRecoveryFence({
+      projectRef: PROJECT_A,
+      taskRef: TASK_A1
+    });
+    assert.equal(lease.quiescent, true);
+    await lease.release();
+    await supervisor.stop();
   } finally {
     await env.cleanup();
   }

@@ -20,6 +20,7 @@ const MAX_PROJECTS = 256;
 const MAX_CONCURRENCY = 64;
 const TASK_REF_MAX = 256;
 const PROJECT_REF_MAX = 512;
+const DEFAULT_RECOVERY_FENCE_TIMEOUT_MS = 30_000;
 
 export class ProjectSupervisorError extends Error {
   constructor(message, code = "PROJECT_SUPERVISOR_ERROR") {
@@ -348,6 +349,15 @@ export function createProjectSupervisor({
   let stopped = false;
   let startPromise = null;
   let cyclePromise = null;
+  const fencedTasks = new Map();
+
+  function taskFenceKey(projectRef, taskRef) {
+    return JSON.stringify([projectRef, taskRef]);
+  }
+
+  function isTaskFenced(projectRef, taskRef) {
+    return fencedTasks.has(taskFenceKey(projectRef, taskRef));
+  }
 
   function nowIso() {
     const value = clock();
@@ -592,8 +602,14 @@ export function createProjectSupervisor({
   }
 
   async function pickAndClaim(registration, task) {
+    if (isTaskFenced(registration.projectRef, task.taskRef)) {
+      return { claimed: false, reason: "SUPERVISOR_TASK_RECOVERY_FENCED" };
+    }
     const route = await verifyTaskRoute(registration, task);
     if (!route.ok) return { claimed: false, reason: route.reason };
+    if (isTaskFenced(registration.projectRef, task.taskRef)) {
+      return { claimed: false, reason: "SUPERVISOR_TASK_RECOVERY_FENCED" };
+    }
 
     try {
       const claim = await mutateWithRevision(registration, "claim", {
@@ -688,6 +704,167 @@ export function createProjectSupervisor({
     }
   }
 
+  async function acquireTaskRecoveryFence(command = {}) {
+    if (!hasOnlyDataKeys(command, ["projectRef", "taskRef"]) ||
+        !isText(command.projectRef, PROJECT_REF_MAX) ||
+        !isText(command.taskRef, TASK_REF_MAX)) {
+      throw new TypeError("Task recovery fence identity is invalid.");
+    }
+    const { projectRef, taskRef } = command;
+    if (!started || stopped || !lock) {
+      throw new ProjectSupervisorError(
+        "Supervisor must be started and own its host lock before fencing task execution.",
+        "PROJECT_SUPERVISOR_NOT_STARTED"
+      );
+    }
+    const registration = byProject.get(projectRef);
+    if (!registration) {
+      throw new ProjectSupervisorError(
+        "Task recovery fence project is not registered.",
+        "PROJECT_SUPERVISOR_PROJECT_NOT_REGISTERED"
+      );
+    }
+    if (typeof runtimeRegistry.acquireTaskExecutionFence !== "function") {
+      throw new ProjectSupervisorError(
+        "Project Runtime Registry does not implement host task execution fencing.",
+        "PROJECT_SUPERVISOR_RUNTIME_FENCE_UNAVAILABLE"
+      );
+    }
+
+    const key = taskFenceKey(projectRef, taskRef);
+    if (fencedTasks.has(key)) {
+      throw new ProjectSupervisorError(
+        "Task already has an active Supervisor recovery fence.",
+        "PROJECT_SUPERVISOR_TASK_FENCE_BUSY"
+      );
+    }
+    const token = Object.freeze({});
+    fencedTasks.set(key, token);
+
+    let runtimeLease = null;
+    try {
+      const initial = await registration.taskStore.read();
+      const task = initial.tasks.find(item => item.taskRef === taskRef);
+      if (running.has(taskRef)) {
+        throw new ProjectSupervisorError(
+          "Task still has an active Supervisor worker; it must settle before recovery fencing.",
+          "PROJECT_SUPERVISOR_TASK_STILL_RUNNING"
+        );
+      }
+      if (!task || task.state !== "recovery_required" ||
+          !Number.isSafeInteger(task.attempt) || task.attempt < 1) {
+        throw new ProjectSupervisorError(
+          "Only a recovery_required task can be fenced for a recovery decision.",
+          "PROJECT_SUPERVISOR_TASK_NOT_RECOVERY_REQUIRED"
+        );
+      }
+
+      try {
+        runtimeLease = await runtimeRegistry.acquireTaskExecutionFence({
+          projectRef,
+          taskRef,
+          attempt: task.attempt,
+          timeoutMs: DEFAULT_RECOVERY_FENCE_TIMEOUT_MS
+        });
+      } catch (error) {
+        throw new ProjectSupervisorError(
+          "Project Runtime could not establish task execution quiescence: " +
+            normalizeErrorCode(error, "PROJECT_RUNTIME_FENCE_FAILED"),
+          "PROJECT_SUPERVISOR_RUNTIME_FENCE_FAILED"
+        );
+      }
+
+      if (!hasOnlyDataKeys(runtimeLease, [
+        "contractVersion", "projectRef", "taskRef", "attempt",
+        "quiescent", "evidenceRef", "release"
+      ]) ||
+          runtimeLease.contractVersion !== "cormia.project-runtime-task-execution-fence-lease/0.1" ||
+          runtimeLease.projectRef !== projectRef ||
+          runtimeLease.taskRef !== taskRef ||
+          runtimeLease.attempt !== task.attempt ||
+          runtimeLease.quiescent !== true ||
+          !isText(runtimeLease.evidenceRef, 512) ||
+          typeof runtimeLease.release !== "function") {
+        throw new ProjectSupervisorError(
+          "Project Runtime returned an invalid or mismatched task fence lease.",
+          "PROJECT_SUPERVISOR_RUNTIME_FENCE_INVALID"
+        );
+      }
+
+      const finalSnapshot = await registration.taskStore.read();
+      const finalTask = finalSnapshot.tasks.find(item => item.taskRef === taskRef);
+      if (!finalTask || finalTask.state !== "recovery_required" ||
+          finalTask.attempt !== task.attempt ||
+          running.has(taskRef) ||
+          !fencedTasks.has(key) || fencedTasks.get(key) !== token) {
+        throw new ProjectSupervisorError(
+          "Task state changed while the recovery fence was being established.",
+          "PROJECT_SUPERVISOR_TASK_FENCE_RACE"
+        );
+      }
+
+      let released = false;
+      return Object.freeze({
+        contractVersion: "cormia.task-recovery-execution-fence-lease/0.1",
+        projectRef,
+        taskRef,
+        attempt: task.attempt,
+        quiescent: true,
+        evidenceRef: runtimeLease.evidenceRef,
+        async release() {
+          if (released) {
+            throw new ProjectSupervisorError(
+              "Task recovery fence lease was already released.",
+              "PROJECT_SUPERVISOR_TASK_FENCE_ALREADY_RELEASED"
+            );
+          }
+          // Keep the scheduling barrier in place if the Runtime Registry
+          // refuses release; reopening scheduling without releasing the
+          // underlying Broker fence would create split-brain authority.
+          await runtimeLease.release();
+          if (fencedTasks.get(key) !== token) {
+            throw new ProjectSupervisorError(
+              "Supervisor task fence ownership changed.",
+              "PROJECT_SUPERVISOR_TASK_FENCE_OWNERSHIP_CHANGED"
+            );
+          }
+          fencedTasks.delete(key);
+          released = true;
+        }
+      });
+    } catch (error) {
+      if (runtimeLease && typeof runtimeLease.release === "function") {
+        try { await runtimeLease.release(); } catch {}
+      }
+      if (fencedTasks.get(key) === token) fencedTasks.delete(key);
+      if (error instanceof ProjectSupervisorError) throw error;
+      throw new ProjectSupervisorError(
+        "Task recovery fence failed closed: " + normalizeErrorCode(error, "TASK_FENCE_FAILED"),
+        "PROJECT_SUPERVISOR_TASK_FENCE_FAILED"
+      );
+    }
+  }
+
+  function createTaskRecoveryExecutionFenceProvider(projectRef) {
+    if (!isText(projectRef, PROJECT_REF_MAX) || !byProject.has(projectRef)) {
+      throw new TypeError("A registered projectRef is required for a task recovery fence provider.");
+    }
+    return Object.freeze({
+      contractVersion: "cormia.task-recovery-execution-fence/0.1",
+      projectRef,
+      acquireTaskRecoveryFence: command => {
+        if (!hasOnlyDataKeys(command, ["projectRef", "taskRef"]) ||
+            command.projectRef !== projectRef) {
+          throw new ProjectSupervisorError(
+            "Task recovery fence request has a cross-project or invalid identity.",
+            "PROJECT_SUPERVISOR_TASK_FENCE_PROJECT_MISMATCH"
+          );
+        }
+        return acquireTaskRecoveryFence(command);
+      }
+    });
+  }
+
   async function runCycleInternal() {
     if (!started || stopped || !lock) {
       throw new ProjectSupervisorError("Call start() before scheduling tasks.", "PROJECT_SUPERVISOR_NOT_STARTED");
@@ -720,6 +897,16 @@ export function createProjectSupervisor({
       }
 
       const task = queue.shift();
+      if (isTaskFenced(registration.projectRef, task.taskRef)) {
+        queue.unshift(task);
+        skipped.push(Object.freeze({
+          projectRef: registration.projectRef,
+          taskRef: task.taskRef,
+          reason: "SUPERVISOR_TASK_RECOVERY_FENCED"
+        }));
+        inspectedWithoutProgress += 1;
+        continue;
+      }
       const route = await verifyTaskRoute(registration, task);
       if (!route.ok) {
         skipped.push(Object.freeze({
@@ -739,6 +926,28 @@ export function createProjectSupervisor({
           reason: claim.reason
         }));
         inspectedWithoutProgress = 0;
+        continue;
+      }
+
+      if (isTaskFenced(registration.projectRef, task.taskRef)) {
+        try {
+          await mutateWithRevision(registration, "interrupt", {
+            taskRef: claim.task.taskRef,
+            workerRef: claim.workerRef,
+            attempt: claim.task.attempt,
+            reasonCode: "SUPERVISOR_RECOVERY_FENCE_PREVENTED_WORKER_START",
+            evidenceRefs: []
+          });
+        } catch {
+          // The task remains running and is handled by startup recovery if the
+          // interruption cannot be durably appended. No worker is launched.
+        }
+        skipped.push(Object.freeze({
+          projectRef: registration.projectRef,
+          taskRef: task.taskRef,
+          reason: "SUPERVISOR_RECOVERY_FENCE_PREVENTED_WORKER_START"
+        }));
+        inspectedWithoutProgress += 1;
         continue;
       }
 
@@ -806,7 +1015,7 @@ export function createProjectSupervisor({
   }
 
   async function stop() {
-    if (cyclePromise || running.size > 0 || startPromise) {
+    if (cyclePromise || running.size > 0 || startPromise || fencedTasks.size > 0) {
       throw new ProjectSupervisorError(
         "Supervisor cannot release its lock while a scheduling/startup cycle is active.",
         "PROJECT_SUPERVISOR_BUSY"
@@ -829,6 +1038,7 @@ export function createProjectSupervisor({
       projectCount: registrations.length,
       globalConcurrency: maxGlobalConcurrency,
       activeCount: running.size,
+      fencedTaskCount: fencedTasks.size,
       activeByProject: Object.freeze(Object.fromEntries(activePerProject)),
       cursor
     });
@@ -839,6 +1049,8 @@ export function createProjectSupervisor({
     start,
     runCycle,
     runUntilIdle,
+    acquireTaskRecoveryFence,
+    createTaskRecoveryExecutionFenceProvider,
     stop,
     getStatus
   });

@@ -488,3 +488,142 @@ test("project runtime refuses cross-task and malformed execution commands", asyn
   assert.equal(extraField.reason, "PROJECT_RUNTIME_EXECUTE_COMMAND_INVALID");
   assert.deepEqual(dispatches, []);
 });
+
+
+test("task execution fence blocks new Broker calls and drains an operation admitted before the fence", async () => {
+  const dispatches = [];
+  const baseRuntime = makeRuntime({
+    projectRef: PROJECT_A,
+    taskRef: TASK_A,
+    manifestDigest: DIGEST_A,
+    planRef: "plan:runtime-fence",
+    dispatches
+  });
+  let releasePreparation;
+  let preparationStarted;
+  const started = new Promise(resolve => { preparationStarted = resolve; });
+  const preparationGate = new Promise(resolve => { releasePreparation = resolve; });
+  const runtime = {
+    ...baseRuntime,
+    async preparePlan(command) {
+      preparationStarted();
+      await preparationGate;
+      return baseRuntime.preparePlan(command);
+    }
+  };
+  const registry = makeRegistry({
+    routeMap: new Map([[TASK_A, route(TASK_A, PROJECT_A, DIGEST_A, ROUTE_A)]]),
+    runtimes: [{ projectRef: PROJECT_A, runtime }]
+  });
+
+  const preparationPromise = registry.prepareTaskPlan({
+    taskRef: TASK_A,
+    proposal: proposal(),
+    attempt: 1
+  });
+  await started;
+  let fenceSettled = false;
+  const fencePromise = registry.acquireTaskExecutionFence({
+    projectRef: PROJECT_A,
+    taskRef: TASK_A,
+    attempt: 1,
+    timeoutMs: 5_000
+  }).then(lease => {
+    fenceSettled = true;
+    return lease;
+  });
+
+  await Promise.resolve();
+  assert.equal(fenceSettled, false,
+    "fence waits until a previously admitted prepare call drains");
+  releasePreparation();
+
+  const prepared = await preparationPromise;
+  const lease = await fencePromise;
+  assert.equal(prepared.accepted, true);
+  assert.equal(lease.quiescent, true);
+  assert.equal(lease.projectRef, PROJECT_A);
+  assert.equal(lease.taskRef, TASK_A);
+  assert.equal(lease.attempt, 1);
+
+  const blockedPrepare = await registry.prepareTaskPlan({
+    taskRef: TASK_A,
+    proposal: proposal(),
+    attempt: 1
+  });
+  assert.equal(blockedPrepare.accepted, false);
+  assert.equal(blockedPrepare.reason, "PROJECT_RUNTIME_TASK_RECOVERY_FENCED");
+
+  const blockedExecute = await registry.executeTaskPlan({
+    taskRef: TASK_A,
+    planRef: prepared.planRef,
+    expectedPlanDigest: prepared.planDigest
+  });
+  assert.equal(blockedExecute.executed, false);
+  assert.equal(blockedExecute.reason, "PROJECT_RUNTIME_TASK_RECOVERY_FENCED");
+  assert.deepEqual(dispatches, []);
+
+  await lease.release();
+  const executed = await registry.executeTaskPlan({
+    taskRef: TASK_A,
+    planRef: prepared.planRef,
+    expectedPlanDigest: prepared.planDigest
+  });
+  assert.equal(executed.executed, true);
+  assert.equal(dispatches.length, 1);
+});
+
+test("task execution fence times out closed and does not leave a stale registry fence", async () => {
+  const dispatches = [];
+  const baseRuntime = makeRuntime({
+    projectRef: PROJECT_A,
+    taskRef: TASK_A,
+    manifestDigest: DIGEST_A,
+    planRef: "plan:runtime-fence-timeout",
+    dispatches
+  });
+  let releasePreparation;
+  let preparationStarted;
+  const started = new Promise(resolve => { preparationStarted = resolve; });
+  const preparationGate = new Promise(resolve => { releasePreparation = resolve; });
+  const runtime = {
+    ...baseRuntime,
+    async preparePlan(command) {
+      preparationStarted();
+      await preparationGate;
+      return baseRuntime.preparePlan(command);
+    }
+  };
+  const registry = makeRegistry({
+    routeMap: new Map([[TASK_A, route(TASK_A, PROJECT_A, DIGEST_A, ROUTE_A)]]),
+    runtimes: [{ projectRef: PROJECT_A, runtime }]
+  });
+
+  const preparationPromise = registry.prepareTaskPlan({
+    taskRef: TASK_A,
+    proposal: proposal(),
+    attempt: 1
+  });
+  await started;
+  await assert.rejects(
+    registry.acquireTaskExecutionFence({
+      projectRef: PROJECT_A,
+      taskRef: TASK_A,
+      attempt: 1,
+      timeoutMs: 100
+    }),
+    error => error.code === "PROJECT_RUNTIME_TASK_FENCE_TIMEOUT"
+  );
+  releasePreparation();
+  const prepared = await preparationPromise;
+  assert.equal(prepared.accepted, true);
+
+  const lease = await registry.acquireTaskExecutionFence({
+    projectRef: PROJECT_A,
+    taskRef: TASK_A,
+    attempt: 1,
+    timeoutMs: 1_000
+  });
+  assert.equal(lease.quiescent, true);
+  await lease.release();
+});
