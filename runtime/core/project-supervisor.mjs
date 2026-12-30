@@ -224,6 +224,67 @@ function validateEffectRecoveryOutcome(value, registration, task) {
   });
 }
 
+function validateDockerExecutionRecoveryOutcome(value, registration, task) {
+  if (!hasOnlyDataKeys(value, [
+    "projectRef", "taskRef", "attempt", "reconciledCount", "results"
+  ]) ||
+      value.projectRef !== registration.projectRef ||
+      value.taskRef !== task.taskRef ||
+      value.attempt !== task.attempt ||
+      !Number.isSafeInteger(value.reconciledCount) ||
+      value.reconciledCount < 0 ||
+      value.reconciledCount > 250_000 ||
+      !Array.isArray(value.results) ||
+      value.results.length > 250_000) {
+    throw new ProjectSupervisorError(
+      "Docker execution recovery returned an invalid or cross-project result.",
+      "PROJECT_SUPERVISOR_DOCKER_RECOVERY_OUTCOME_INVALID"
+    );
+  }
+
+  const executionRefs = new Set();
+  const results = value.results.map(item => {
+    if (!hasOnlyDataKeys(item, [
+      "executionRef", "quiescent", "outcomeKnown", "classification", "reasonCode"
+    ], ["exitCode"]) ||
+        !isText(item.executionRef, 128) ||
+        typeof item.quiescent !== "boolean" ||
+        typeof item.outcomeKnown !== "boolean" ||
+        !["terminal_result_recorded", "blocked"].includes(item.classification) ||
+        !isText(item.reasonCode, 128) ||
+        (Object.hasOwn(item, "exitCode") &&
+          (!Number.isSafeInteger(item.exitCode) || item.exitCode < 0)) ||
+        (item.outcomeKnown && item.classification !== "terminal_result_recorded") ||
+        (item.classification === "terminal_result_recorded" &&
+          (!item.quiescent || !item.outcomeKnown || !Object.hasOwn(item, "exitCode"))) ||
+        (item.classification === "blocked" && item.outcomeKnown) ||
+        executionRefs.has(item.executionRef)) {
+      throw new ProjectSupervisorError(
+        "Docker execution recovery returned an invalid lifecycle classification.",
+        "PROJECT_SUPERVISOR_DOCKER_RECOVERY_OUTCOME_INVALID"
+      );
+    }
+    executionRefs.add(item.executionRef);
+    return Object.freeze({ ...item });
+  });
+
+  const reconciledCount = results.filter(item => item.quiescent).length;
+  if (value.reconciledCount !== reconciledCount) {
+    throw new ProjectSupervisorError(
+      "Docker execution recovery count does not match the quiescent result set.",
+      "PROJECT_SUPERVISOR_DOCKER_RECOVERY_OUTCOME_INVALID"
+    );
+  }
+
+  return Object.freeze({
+    projectRef: value.projectRef,
+    taskRef: value.taskRef,
+    attempt: value.attempt,
+    reconciledCount,
+    results: Object.freeze(results)
+  });
+}
+
 export function createProjectSupervisor({
   projectStores,
   runtimeRegistry,
@@ -270,7 +331,7 @@ export function createProjectSupervisor({
   const byProject = new Map();
   const journalPaths = new Set();
   for (const entry of projectStores) {
-    if (!hasOnlyDataKeys(entry, ["projectRef", "taskStore"], ["maxConcurrency", "effectReceiptVerifier", "effectRecovery"]) ||
+    if (!hasOnlyDataKeys(entry, ["projectRef", "taskStore"], ["maxConcurrency", "effectReceiptVerifier", "effectRecovery", "dockerExecutionRecovery"]) ||
         !isText(entry.projectRef, PROJECT_REF_MAX) ||
         !entry.taskStore ||
         entry.taskStore.projectRef !== entry.projectRef ||
@@ -305,6 +366,15 @@ export function createProjectSupervisor({
          typeof entry.effectRecovery.reconcileTaskEffects !== "function")) {
       throw new TypeError("Each effect recovery port must be a host-owned port bound to its project.");
     }
+    if (entry.dockerExecutionRecovery !== undefined &&
+        (!hasOnlyDataKeys(entry.dockerExecutionRecovery, [
+          "contractVersion", "projectRef", "reconcileTaskExecutions"
+        ]) ||
+         entry.dockerExecutionRecovery.contractVersion !== "cormia.docker-task-execution-recovery/0.1" ||
+         entry.dockerExecutionRecovery.projectRef !== entry.projectRef ||
+         typeof entry.dockerExecutionRecovery.reconcileTaskExecutions !== "function")) {
+      throw new TypeError("Each Docker execution recovery port must be a host-owned port bound to its project.");
+    }
     if (entry.effectReceiptVerifier !== undefined && entry.effectRecovery === undefined) {
       throw new TypeError("A project effect receipt verifier requires startup effect recovery.");
     }
@@ -325,7 +395,10 @@ export function createProjectSupervisor({
         : Object.freeze({ ...entry.effectReceiptVerifier }),
       effectRecovery: entry.effectRecovery === undefined
         ? null
-        : Object.freeze({ ...entry.effectRecovery })
+        : Object.freeze({ ...entry.effectRecovery }),
+      dockerExecutionRecovery: entry.dockerExecutionRecovery === undefined
+        ? null
+        : Object.freeze({ ...entry.dockerExecutionRecovery })
     });
     registrations.push(registration);
     byProject.set(entry.projectRef, registration);
@@ -643,11 +716,40 @@ export function createProjectSupervisor({
             task.state === "running" || task.state === "recovery_required"
           );
           const effectRecoveryResults = [];
+          const dockerExecutionRecoveryResults = [];
 
-          // Reconcile host-journaled filesystem effects before changing task
-          // state or allowing the Supervisor to schedule new work. This is a
-          // classification-only phase: it never chooses a Task Store recovery
-          // decision and never replays a task automatically.
+          // External Docker executions must be quiescent before filesystem
+          // effect reconciliation: a still-running test container can write
+          // into the same task worktree and invalidate a filesystem observation.
+          // Both phases are evidence-only and never choose a retry/completion
+          // decision or replay a task automatically.
+          if (registration.dockerExecutionRecovery) {
+            for (const task of interruptedTasks) {
+              let rawDockerRecovery;
+              try {
+                rawDockerRecovery = await registration.dockerExecutionRecovery.reconcileTaskExecutions({
+                  taskRef: task.taskRef,
+                  attempt: task.attempt
+                });
+              } catch {
+                throw new ProjectSupervisorError(
+                  "Host Docker execution reconciliation failed before Task Store recovery.",
+                  "PROJECT_SUPERVISOR_DOCKER_RECOVERY_FAILED"
+                );
+              }
+              const dockerRecovery = validateDockerExecutionRecoveryOutcome(
+                rawDockerRecovery, registration, task
+              );
+              if (dockerRecovery.results.some(item => !item.quiescent)) {
+                throw new ProjectSupervisorError(
+                  "Docker execution quiescence is unproven; filesystem effect recovery must not proceed.",
+                  "PROJECT_SUPERVISOR_DOCKER_RECOVERY_NOT_QUIESCENT"
+                );
+              }
+              dockerExecutionRecoveryResults.push(dockerRecovery);
+            }
+          }
+
           if (registration.effectRecovery) {
             for (const task of interruptedTasks) {
               let rawRecovery;
@@ -683,6 +785,9 @@ export function createProjectSupervisor({
             taskRefs: result.recovered,
             ...(registration.effectRecovery === null ? {} : {
               effectRecovery: Object.freeze(effectRecoveryResults)
+            }),
+            ...(registration.dockerExecutionRecovery === null ? {} : {
+              dockerExecutionRecovery: Object.freeze(dockerExecutionRecoveryResults)
             })
           }));
         }

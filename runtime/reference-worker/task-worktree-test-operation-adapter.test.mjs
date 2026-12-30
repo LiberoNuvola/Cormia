@@ -6,8 +6,10 @@ import { mkdtemp, mkdir, writeFile, realpath, symlink, rm } from "node:fs/promis
 import os from "node:os";
 import path from "node:path";
 
+import { createDockerTaskExecutionJournal } from "../core/docker-task-execution-journal.mjs";
 import {
   createDockerTaskWorktreeTestRunner,
+  createDockerTaskExecutionRecoveryAdapter,
   createTaskWorktreeTestOperationAdapter
 } from "./task-worktree-test-operation-adapter.mjs";
 
@@ -33,6 +35,40 @@ async function temporaryWorkspace() {
   return { rootPath, file };
 }
 
+function makeFakeExecutionJournal(projectRef = "project:docker-test") {
+  const records = [];
+  const append = (eventType, command) => {
+    records.push({ eventType, ...command });
+    return { appended: true };
+  };
+  return Object.freeze({
+    contractVersion: "cormia.docker-task-execution-journal/0.1",
+    projectRef,
+    records,
+    async recordIntent(command) { return append("execution_intended", command); },
+    async recordStartRequested(command) { return append("docker_cli_start_requested", command); },
+    async recordCliStarted(command) { return append("docker_cli_started", command); },
+    async recordTerminal(command) { return append("execution_terminal", command); },
+    async recordReconciliation(command) { return append("execution_reconciled", command); },
+    async recordContainerRemoved(command) { return append("container_removed", command); }
+  });
+}
+
+function dockerRunContext(workspace, projectRef = "project:docker-test") {
+  return {
+    profile: PROFILE,
+    workspace: { rootPath: workspace.rootPath },
+    projectRef,
+    taskRef: "task:docker-test",
+    manifestDigest: "sha256:" + "b".repeat(64),
+    attempt: 1,
+    planRef: "plan:docker-test",
+    planDigest: "sha256:" + "c".repeat(64),
+    stepRef: "step:workspace-test",
+    assertResourceActive() { return true; }
+  };
+}
+
 function createFakeDockerProcessPort({
   host = process.platform === "win32"
     ? "npipe:////./pipe/docker_engine"
@@ -41,6 +77,7 @@ function createFakeDockerProcessPort({
   runBehavior = "success"
 } = {}) {
   const calls = [];
+  let container = null;
   const processPort = {
     async execFile(executable, args, options) {
       calls.push({ kind: "execFile", executable, args: [...args], options });
@@ -51,13 +88,54 @@ function createFakeDockerProcessPort({
         if (!imageAvailable) throw new Error("image is not preloaded");
         return { stdout: "", stderr: "" };
       }
-      throw new Error("unexpected fake Docker preflight call");
+      if (args[0] === "--context" && args[2] === "inspect") {
+        if (!container) throw new Error("container not found");
+        return { stdout: JSON.stringify(container), stderr: "" };
+      }
+      if (args[0] === "--context" && args[2] === "stop") {
+        if (!container) throw new Error("container not found");
+        container.State.Running = false;
+        container.State.Status = "exited";
+        container.State.ExitCode = 137;
+        return { stdout: container.Name.slice(1), stderr: "" };
+      }
+      if (args[0] === "--context" && args[2] === "rm") {
+        if (!container) throw new Error("container not found");
+        const removedName = container.Name.slice(1);
+        container = null;
+        return { stdout: removedName, stderr: "" };
+      }
+      if (args[0] === "--context" && args[2] === "ps") {
+        const labelFilter = args.find(value => value.startsWith("label=cormia.execution-ref="));
+        const executionRef = labelFilter?.slice("label=cormia.execution-ref=".length);
+        if (!container || container.Config.Labels["cormia.execution-ref"] !== executionRef) {
+          return { stdout: "", stderr: "" };
+        }
+        return { stdout: container.Id, stderr: "" };
+      }
+      throw new Error("unexpected fake Docker command: " + args.join(" "));
     },
     spawn(executable, args, options) {
       calls.push({ kind: "spawn", executable, args: [...args], options });
+      const nameIndex = args.indexOf("--name");
+      const labels = {};
+      for (let index = 0; index < args.length - 1; index += 1) {
+        if (args[index] === "--label") {
+          const [key, ...valueParts] = args[index + 1].split("=");
+          labels[key] = valueParts.join("=");
+        }
+      }
+      const containerName = args[nameIndex + 1];
+      container = {
+        Id: "e".repeat(64),
+        Name: "/" + containerName,
+        Config: { Labels: labels },
+        State: { Running: true, Status: "running", ExitCode: 0 }
+      };
       const child = new EventEmitter();
       child.stdout = new PassThrough();
       child.stderr = new PassThrough();
+      child.pid = 5678;
       child.closed = false;
       child.kill = signal => {
         if (!child.closed) {
@@ -76,6 +154,9 @@ function createFakeDockerProcessPort({
           child.stdout.write(JSON.stringify(args));
           child.stdout.end();
           child.stderr.end();
+          container.State.Running = false;
+          container.State.Status = "exited";
+          container.State.ExitCode = 0;
           child.closed = true;
           child.emit("close", 0, null);
         });
@@ -83,7 +164,117 @@ function createFakeDockerProcessPort({
       return child;
     }
   };
-  return { processPort, calls };
+  return { processPort, calls, get container() { return container; } };
+}
+
+const RECOVERY_PROJECT = "project:docker-recovery";
+const RECOVERY_TASK = "task:docker-recovery:1";
+const RECOVERY_MANIFEST = "sha256:" + "d".repeat(64);
+const RECOVERY_PLAN = "plan:docker-recovery";
+const RECOVERY_PLAN_DIGEST = "sha256:" + "e".repeat(64);
+const RECOVERY_STEP = "step:workspace-test";
+const RECOVERY_EXECUTION = "execution:docker-recovery:1";
+const RECOVERY_CONTAINER_ID = "f".repeat(64);
+const RECOVERY_CONTAINER_NAME = "cormia-test-12345678-1234-4234-8234-123456789abc";
+const RECOVERY_IMAGE = "ghcr.io/cormia/node-test@sha256:" + "a".repeat(64);
+
+async function makeDurableRecoveryJournal() {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "cormia-docker-recovery-"));
+  const journal = createDockerTaskExecutionJournal({
+    journalPath: path.join(directory, "docker-executions.ndjson"),
+    projectRef: RECOVERY_PROJECT,
+    clock: () => new Date("2026-12-30T00:00:00.000Z")
+  });
+  const identity = {
+    executionRef: RECOVERY_EXECUTION,
+    taskRef: RECOVERY_TASK,
+    manifestDigest: RECOVERY_MANIFEST,
+    attempt: 1,
+    planRef: RECOVERY_PLAN,
+    planDigest: RECOVERY_PLAN_DIGEST,
+    stepRef: RECOVERY_STEP,
+    containerName: RECOVERY_CONTAINER_NAME,
+    imageDigest: RECOVERY_IMAGE
+  };
+  return {
+    directory,
+    journal,
+    identity,
+    async markStartAttempted() {
+      await journal.recordIntent(identity);
+      await journal.recordStartRequested({
+        executionRef: RECOVERY_EXECUTION,
+        actorRef: "actor:test",
+        reasonCode: "start_requested"
+      });
+      await journal.recordCliStarted({
+        executionRef: RECOVERY_EXECUTION,
+        dockerCliPid: 9876,
+        actorRef: "actor:test",
+        reasonCode: "cli_process_observed"
+      });
+    },
+    async cleanup() { await rm(directory, { recursive: true, force: true }); }
+  };
+}
+
+function createFakeRecoveryProcessPort({ containerPresent = true, status = "running", labelOverride = {} } = {}) {
+  const calls = [];
+  let container = containerPresent ? {
+    Id: RECOVERY_CONTAINER_ID,
+    Name: "/" + RECOVERY_CONTAINER_NAME,
+    Config: {
+      Labels: {
+        "cormia.execution-ref": RECOVERY_EXECUTION,
+        "cormia.project-ref": RECOVERY_PROJECT,
+        "cormia.task-ref": RECOVERY_TASK,
+        "cormia.manifest-digest": RECOVERY_MANIFEST,
+        "cormia.attempt": "1",
+        "cormia.plan-ref": RECOVERY_PLAN,
+        "cormia.plan-digest": RECOVERY_PLAN_DIGEST,
+        "cormia.step-ref": RECOVERY_STEP,
+        "cormia.image-digest": RECOVERY_IMAGE,
+        ...labelOverride
+      }
+    },
+    State: {
+      Running: status === "running",
+      Status: status,
+      ExitCode: status === "exited" ? 137 : 0
+    }
+  } : null;
+  const host = process.platform === "win32"
+    ? "npipe:////./pipe/docker_engine"
+    : "unix:///var/run/docker.sock";
+  const processPort = {
+    async execFile(executable, args, options) {
+      calls.push({ executable, args: [...args], options });
+      if (args[0] === "context" && args[1] === "inspect") {
+        return { stdout: JSON.stringify(host), stderr: "" };
+      }
+      if (args[0] === "--context" && args[2] === "ps") {
+        return { stdout: container ? container.Id : "", stderr: "" };
+      }
+      if (args[0] === "--context" && args[2] === "inspect") {
+        if (!container) throw new Error("not found");
+        return { stdout: JSON.stringify(container), stderr: "" };
+      }
+      if (args[0] === "--context" && args[2] === "stop") {
+        if (!container) throw new Error("not found");
+        container.State.Running = false;
+        container.State.Status = "exited";
+        container.State.ExitCode = 137;
+        return { stdout: container.Id, stderr: "" };
+      }
+      if (args[0] === "--context" && args[2] === "rm") {
+        if (!container) throw new Error("not found");
+        container = null;
+        return { stdout: RECOVERY_CONTAINER_ID, stderr: "" };
+      }
+      throw new Error("unexpected recovery Docker command: " + args.join(" "));
+    }
+  };
+  return { processPort, calls, get container() { return container; } };
 }
 
 test("test adapter accepts only a host-registered execution profile", () => {
@@ -208,6 +399,10 @@ test("test adapter mounts the project subroot and holds the G2 operation lease f
     input: { executionProfileId: PROFILE.executionProfileId },
     authorization: { allowed: true, operation: "workspace.test" },
     resourceLease: { leaseState: "active" },
+    attempt: 2,
+    planRef: "plan:adapter-forwarding",
+    planDigest: "sha256:" + "c".repeat(64),
+    stepRef: "step:workspace-test",
     assertResourceActive() { leaseChecks += 1; return true; }
   });
 
@@ -217,6 +412,12 @@ test("test adapter mounts the project subroot and holds the G2 operation lease f
   assert.equal(invocation.workspace.rootPath, await realpath(projectRootPath));
   assert.equal(leaseHeld, false);
   assert.deepEqual(invocation.profile, PROFILE);
+  assert.equal(invocation.projectRef, "project:test");
+  assert.equal(invocation.taskRef, "task:test");
+  assert.equal(invocation.attempt, 2);
+  assert.equal(invocation.planRef, "plan:adapter-forwarding");
+  assert.equal(invocation.planDigest, "sha256:" + "c".repeat(64));
+  assert.equal(invocation.stepRef, "step:workspace-test");
   assert.ok(leaseChecks >= 2);
   await rm(base, { recursive: true, force: true });
 });
@@ -225,12 +426,12 @@ test("Docker runner uses a fixed no-network sandbox and host-pinned test files",
   const workspace = await temporaryWorkspace();
   const fake = createFakeDockerProcessPort();
   try {
-    const runner = createDockerTaskWorktreeTestRunner({ processPort: fake.processPort });
-    const result = await runner.run({
-      profile: PROFILE,
-      workspace: { rootPath: workspace.rootPath },
-      assertResourceActive() { return true; }
+    const journal = makeFakeExecutionJournal();
+    const runner = createDockerTaskWorktreeTestRunner({
+      processPort: fake.processPort,
+      executionJournal: journal
     });
+    const result = await runner.run(dockerRunContext(workspace));
     assert.equal(result.passed, true);
     const spawnCall = fake.calls.find(call => call.kind === "spawn");
     assert.ok(spawnCall);
@@ -250,10 +451,19 @@ test("Docker runner uses a fixed no-network sandbox and host-pinned test files",
     assert.match(args[userIndex + 1], /^[1-9][0-9]*:[1-9][0-9]*$/);
     assert.ok(args.includes("--cpus"));
     assert.ok(args.includes("--pids-limit"));
+    assert.ok(args.includes("--name"));
+    assert.equal(args.includes("--rm"), false);
+    assert.ok(args.includes("--label"));
+    assert.ok(args.some(value => value.startsWith("cormia.execution-ref=")));
     assert.ok(args.includes(IMAGE));
     assert.deepEqual(args.slice(-3), ["node", "--test", PROFILE.testFiles[0]]);
     assert.equal(args.includes("sh"), false);
     assert.equal(args.includes("-c"), false);
+    assert.equal(fake.container, null, "container is explicitly removed after terminal observation");
+    assert.deepEqual(journal.records.map(record => record.eventType), [
+      "execution_intended", "docker_cli_start_requested", "docker_cli_started",
+      "execution_terminal", "container_removed"
+    ]);
   } finally {
     await rm(workspace.rootPath, { recursive: true, force: true });
   }
@@ -263,12 +473,12 @@ test("Docker runner rejects missing files before process launch", async () => {
   const workspace = await temporaryWorkspace();
   await rm(workspace.file);
   try {
-    const runner = createDockerTaskWorktreeTestRunner({ dockerExecutable: "must-not-launch" });
-    await assert.rejects(runner.run({
-      profile: PROFILE,
-      workspace: { rootPath: workspace.rootPath },
-      assertResourceActive() { return true; }
-    }), error => error.code === "TEST_PROFILE_FILE_MISSING");
+    const runner = createDockerTaskWorktreeTestRunner({
+      dockerExecutable: "must-not-launch",
+      executionJournal: makeFakeExecutionJournal()
+    });
+    await assert.rejects(runner.run(dockerRunContext(workspace)),
+      error => error.code === "TEST_PROFILE_FILE_MISSING");
   } finally {
     await rm(workspace.rootPath, { recursive: true, force: true });
   }
@@ -289,12 +499,12 @@ test("Docker runner rejects file symlink escapes before process launch", async t
       }
       throw error;
     }
-    const runner = createDockerTaskWorktreeTestRunner({ dockerExecutable: "must-not-launch" });
-    await assert.rejects(runner.run({
-      profile: PROFILE,
-      workspace: { rootPath: workspace.rootPath },
-      assertResourceActive() { return true; }
-    }), error => error.code === "TEST_PROFILE_SYMLINK_DENIED");
+    const runner = createDockerTaskWorktreeTestRunner({
+      dockerExecutable: "must-not-launch",
+      executionJournal: makeFakeExecutionJournal()
+    });
+    await assert.rejects(runner.run(dockerRunContext(workspace)),
+      error => error.code === "TEST_PROFILE_SYMLINK_DENIED");
   } finally {
     await rm(workspace.rootPath, { recursive: true, force: true });
     await rm(outside, { force: true });
@@ -306,13 +516,15 @@ test("Docker runner terminates when the task resource lease is revoked", async (
   const fake = createFakeDockerProcessPort({ runBehavior: "hold" });
   let checks = 0;
   try {
+    const journal = makeFakeExecutionJournal();
     const runner = createDockerTaskWorktreeTestRunner({
       stopGraceMs: 100,
-      processPort: fake.processPort
+      processPort: fake.processPort,
+      executionJournal: journal
     });
     await assert.rejects(runner.run({
+      ...dockerRunContext(workspace),
       profile: { ...PROFILE, maxRuntimeMs: 8_000 },
-      workspace: { rootPath: workspace.rootPath },
       assertResourceActive() {
         checks += 1;
         if (checks >= 3) throw new Error("revoked");
@@ -320,6 +532,13 @@ test("Docker runner terminates when the task resource lease is revoked", async (
       }
     }), error => error.code === "TEST_RESOURCE_LEASE_LOST");
     assert.ok(fake.calls.some(call => call.kind === "spawn"));
+    assert.ok(fake.calls.some(call => call.kind === "execFile" && call.args[2] === "stop"),
+      "lease loss stops the Docker container itself, not only the Docker CLI child");
+    assert.equal(fake.container, null);
+    assert.deepEqual(journal.records.map(record => record.eventType), [
+      "execution_intended", "docker_cli_start_requested", "docker_cli_started",
+      "execution_terminal", "container_removed"
+    ]);
   } finally {
     await rm(workspace.rootPath, { recursive: true, force: true });
   }
@@ -331,12 +550,12 @@ test("Docker runner refuses a remote Docker context", async () => {
   const workspace = await temporaryWorkspace();
   const fake = createFakeDockerProcessPort({ host: "tcp://192.0.2.10:2376" });
   try {
-    const runner = createDockerTaskWorktreeTestRunner({ processPort: fake.processPort });
-    await assert.rejects(runner.run({
-      profile: PROFILE,
-      workspace: { rootPath: workspace.rootPath },
-      assertResourceActive() { return true; }
-    }), error => error.code === "DOCKER_CONTEXT_NOT_LOCAL");
+    const runner = createDockerTaskWorktreeTestRunner({
+      processPort: fake.processPort,
+      executionJournal: makeFakeExecutionJournal()
+    });
+    await assert.rejects(runner.run(dockerRunContext(workspace)),
+      error => error.code === "DOCKER_CONTEXT_NOT_LOCAL");
     assert.equal(fake.calls.some(call => call.kind === "spawn"), false);
   } finally {
     await rm(workspace.rootPath, { recursive: true, force: true });
@@ -347,14 +566,182 @@ test("Docker runner refuses to pull a missing image", async () => {
   const workspace = await temporaryWorkspace();
   const fake = createFakeDockerProcessPort({ imageAvailable: false });
   try {
-    const runner = createDockerTaskWorktreeTestRunner({ processPort: fake.processPort });
-    await assert.rejects(runner.run({
-      profile: PROFILE,
-      workspace: { rootPath: workspace.rootPath },
-      assertResourceActive() { return true; }
-    }), error => error.code === "TEST_IMAGE_NOT_PRELOADED");
+    const runner = createDockerTaskWorktreeTestRunner({
+      processPort: fake.processPort,
+      executionJournal: makeFakeExecutionJournal()
+    });
+    await assert.rejects(runner.run(dockerRunContext(workspace)),
+      error => error.code === "TEST_IMAGE_NOT_PRELOADED");
     assert.equal(fake.calls.some(call => call.kind === "spawn"), false);
   } finally {
     await rm(workspace.rootPath, { recursive: true, force: true });
+  }
+});
+
+
+test("Docker recovery does not require a daemon when the journal has no pending container executions", async () => {
+  const h = await makeDurableRecoveryJournal();
+  const calls = [];
+  try {
+    const recovery = createDockerTaskExecutionRecoveryAdapter({
+      processPort: {
+        async execFile(executable, args) {
+          calls.push(args);
+          throw new Error("Docker daemon must not be queried for an empty execution journal.");
+        }
+      },
+      executionJournal: h.journal
+    });
+    const result = await recovery.reconcileTaskExecutions({
+      taskRef: RECOVERY_TASK,
+      attempt: 1
+    });
+    assert.equal(result.projectRef, RECOVERY_PROJECT);
+    assert.equal(result.reconciledCount, 0);
+    assert.deepEqual(result.results, []);
+    assert.deepEqual(calls, []);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("Docker recovery stops an orphan container, verifies exit, and records blocked unknown outcome", async () => {
+  const h = await makeDurableRecoveryJournal();
+  const fake = createFakeRecoveryProcessPort({ status: "running" });
+  try {
+    await h.markStartAttempted();
+    const recovery = createDockerTaskExecutionRecoveryAdapter({
+      processPort: fake.processPort,
+      executionJournal: h.journal,
+      stopGraceMs: 100
+    });
+    const result = await recovery.reconcileTaskExecutions({
+      taskRef: RECOVERY_TASK,
+      attempt: 1
+    });
+
+    assert.equal(result.projectRef, RECOVERY_PROJECT);
+    assert.equal(result.reconciledCount, 1);
+    assert.equal(result.results[0].quiescent, true);
+    assert.equal(result.results[0].outcomeKnown, false);
+    assert.equal(result.results[0].classification, "blocked");
+    assert.equal(result.results[0].reasonCode, "DOCKER_EXECUTION_STOPPED_WITHOUT_TEST_RESULT");
+    assert.ok(fake.calls.some(call => call.args[2] === "stop"));
+    assert.ok(fake.calls.some(call => call.args[2] === "rm"));
+    assert.equal(fake.container, null);
+    assert.equal((await h.journal.listPending()).length, 0);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("Docker recovery does not classify an absent container as safe after a start request", async () => {
+  const h = await makeDurableRecoveryJournal();
+  const fake = createFakeRecoveryProcessPort({ containerPresent: false });
+  try {
+    await h.markStartAttempted();
+    const recovery = createDockerTaskExecutionRecoveryAdapter({
+      processPort: fake.processPort,
+      executionJournal: h.journal
+    });
+    const result = await recovery.reconcileTaskExecutions({
+      taskRef: RECOVERY_TASK,
+      attempt: 1
+    });
+
+    assert.equal(result.reconciledCount, 0);
+    assert.equal(result.results[0].quiescent, false);
+    assert.equal(result.results[0].classification, "blocked");
+    assert.equal(result.results[0].reasonCode, "DOCKER_CONTAINER_ABSENT_DURING_UNCERTAIN_START");
+    assert.equal((await h.journal.listPending()).length, 1);
+    assert.equal(fake.calls.some(call => call.args[2] === "stop"), false);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("Docker recovery recognizes a created but never started container without calling it a completed test", async () => {
+  const h = await makeDurableRecoveryJournal();
+  const fake = createFakeRecoveryProcessPort({ status: "created" });
+  try {
+    await h.journal.recordIntent(h.identity);
+    await h.journal.recordStartRequested({
+      executionRef: RECOVERY_EXECUTION,
+      actorRef: "actor:test",
+      reasonCode: "start_requested_without_process_receipt"
+    });
+    const recovery = createDockerTaskExecutionRecoveryAdapter({
+      processPort: fake.processPort,
+      executionJournal: h.journal
+    });
+    const result = await recovery.reconcileTaskExecutions({
+      taskRef: RECOVERY_TASK,
+      attempt: 1
+    });
+
+    assert.equal(result.results[0].quiescent, true);
+    assert.equal(result.results[0].outcomeKnown, false);
+    assert.equal(result.results[0].classification, "blocked");
+    assert.equal(
+      result.results[0].reasonCode,
+      "DOCKER_CREATED_CONTAINER_CLEANED_BUT_START_OUTCOME_UNPROVEN"
+    );
+    assert.equal(fake.calls.some(call => call.args[2] === "stop"), false);
+    assert.equal(fake.container, null);
+    assert.equal((await h.journal.listPending()).length, 0);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("Docker recovery keeps a created container blocked when a Docker CLI process receipt exists", async () => {
+  const h = await makeDurableRecoveryJournal();
+  const fake = createFakeRecoveryProcessPort({ status: "created" });
+  try {
+    await h.markStartAttempted();
+    const recovery = createDockerTaskExecutionRecoveryAdapter({
+      processPort: fake.processPort,
+      executionJournal: h.journal
+    });
+    const result = await recovery.reconcileTaskExecutions({
+      taskRef: RECOVERY_TASK,
+      attempt: 1
+    });
+    assert.equal(result.reconciledCount, 0);
+    assert.equal(result.results[0].quiescent, false);
+    assert.equal(result.results[0].classification, "blocked");
+    assert.equal(
+      result.results[0].reasonCode,
+      "DOCKER_CREATED_CONTAINER_WITH_UNVERIFIED_CLI_PROCESS"
+    );
+    assert.equal(fake.container.State.Status, "created");
+    assert.equal(fake.calls.some(call => call.args[2] === "rm"), false);
+    assert.equal((await h.journal.listPending()).length, 1);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("Docker recovery refuses to stop a container whose task/plan labels do not match the journal", async () => {
+  const h = await makeDurableRecoveryJournal();
+  const fake = createFakeRecoveryProcessPort({
+    status: "running",
+    labelOverride: { "cormia.task-ref": "task:another-task" }
+  });
+  try {
+    await h.markStartAttempted();
+    const recovery = createDockerTaskExecutionRecoveryAdapter({
+      processPort: fake.processPort,
+      executionJournal: h.journal
+    });
+    await assert.rejects(
+      recovery.reconcileTaskExecutions({ taskRef: RECOVERY_TASK, attempt: 1 }),
+      error => error.code === "DOCKER_RECOVERY_CONTAINER_IDENTITY_MISMATCH"
+    );
+    assert.equal(fake.container.State.Running, true);
+    assert.equal((await h.journal.listPending()).length, 1);
+    assert.equal(fake.calls.some(call => call.args[2] === "stop"), false);
+  } finally {
+    await h.cleanup();
   }
 });

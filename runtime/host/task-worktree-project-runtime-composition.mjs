@@ -22,6 +22,8 @@ import {
   createTaskWorktreeEffectReconciler
 } from "../reference-worker/task-worktree-workspace-operation-adapters.mjs";
 import {
+  createDockerTaskExecutionRecoveryAdapter,
+  createDockerTaskWorktreeTestRunner,
   createTaskWorktreeTestOperationAdapter
 } from "../reference-worker/task-worktree-test-operation-adapter.mjs";
 import { createProjectTaskRecoveryCoordinator } from "./project-task-recovery-coordinator.mjs";
@@ -43,6 +45,7 @@ const OPTION_KEYS = Object.freeze([
   "readPolicyProvider",
   "writePolicyProvider",
   "effectJournal",
+  "dockerExecutionJournal",
   "executionProfiles",
   "testRunner",
   "maxWriteFileBytes",
@@ -386,6 +389,7 @@ export function createTaskWorktreeProjectRuntimeComposition(options = {}) {
     readPolicyProvider,
     writePolicyProvider,
     effectJournal,
+    dockerExecutionJournal,
     executionProfiles,
     testRunner,
     clock = () => new Date(),
@@ -427,8 +431,22 @@ export function createTaskWorktreeProjectRuntimeComposition(options = {}) {
          typeof effectJournal.listPending !== "function" ||
          typeof effectJournal.read !== "function" ||
          typeof effectJournal.verifyAppliedEvidence !== "function")) ||
+      (dockerExecutionJournal !== undefined &&
+        (dockerExecutionJournal.contractVersion !== "cormia.docker-task-execution-journal/0.1" ||
+         dockerExecutionJournal.projectRef !== projectRef ||
+         typeof dockerExecutionJournal.recordIntent !== "function" ||
+         typeof dockerExecutionJournal.recordStartRequested !== "function" ||
+         typeof dockerExecutionJournal.recordCliStarted !== "function" ||
+         typeof dockerExecutionJournal.recordTerminal !== "function" ||
+         typeof dockerExecutionJournal.recordReconciliation !== "function" ||
+         typeof dockerExecutionJournal.recordContainerRemoved !== "function" ||
+         typeof dockerExecutionJournal.listPending !== "function")) ||
       ((executionProfiles !== undefined || testRunner !== undefined) &&
-        (!Array.isArray(executionProfiles) || typeof testRunner?.run !== "function")) ||
+        (!Array.isArray(executionProfiles) ||
+         (typeof testRunner?.run !== "function" && dockerExecutionJournal === undefined))) ||
+      (testRunner !== undefined && typeof testRunner?.run !== "function") ||
+      (dockerExecutionJournal !== undefined && testRunner !== undefined &&
+        testRunner.executionJournal !== dockerExecutionJournal) ||
       ((writePolicyProvider !== undefined || executionProfiles !== undefined) &&
         typeof resourceProvider?.withLease !== "function")) {
     throw new TypeError("Trusted Project Runtime authority, policy, resource and test ports are required.");
@@ -473,13 +491,24 @@ export function createTaskWorktreeProjectRuntimeComposition(options = {}) {
     );
   }
 
+  const selectedTestRunner = testRunner ??
+    (dockerExecutionJournal === undefined
+      ? null
+      : createDockerTaskWorktreeTestRunner({ executionJournal: dockerExecutionJournal }));
+
   if (executionProfiles !== undefined) {
     operationAdapters["workspace.test"] = createTaskWorktreeTestOperationAdapter({
       worktreeManager,
       executionProfiles,
-      testRunner
+      testRunner: selectedTestRunner
     });
   }
+
+  const dockerExecutionRecovery = dockerExecutionJournal === undefined
+    ? null
+    : createDockerTaskExecutionRecoveryAdapter({
+        executionJournal: dockerExecutionJournal
+      });
 
   const composedResourceAdmissionProvider = {
     async resolveRequirement(request) {
@@ -720,6 +749,10 @@ export function createTaskWorktreeProjectRuntimeComposition(options = {}) {
         projectRef,
         reconcileTaskEffects: command => reconcilePendingTaskEffects(command)
       })
+    }),
+    ...(dockerExecutionRecovery === null ? {} : {
+      dockerExecutionJournal,
+      dockerExecutionRecovery
     }),
     ...(effectJournal === undefined ? {} : {
       effectReceiptVerifier: Object.freeze({

@@ -20,6 +20,7 @@ import { pathToFileURL } from "node:url";
 import path from "node:path";
 
 import { createProjectRuntime } from "../runtime/core/project-runtime-registry.mjs";
+import { createDockerTaskExecutionJournal } from "../runtime/core/docker-task-execution-journal.mjs";
 import { PLAN_PROPOSAL_CONTRACT_VERSION } from "../runtime/core/plan-execute-capability-broker.mjs";
 import { createTaskWorktreeManager } from "../runtime/reference-worker/git-task-worktree-manager.mjs";
 import { createTaskWorktreeTestOperationAdapter } from "../runtime/reference-worker/task-worktree-test-operation-adapter.mjs";
@@ -130,6 +131,10 @@ async function main() {
   const tempRoot = await mkdtemp(path.join(process.cwd(), ".cormia-broker-docker-smoke-"));
   const sourcePath = path.join(tempRoot, "source");
   const worktreeBasePath = path.join(tempRoot, "worktrees");
+  const executionJournal = createDockerTaskExecutionJournal({
+    journalPath: path.join(tempRoot, "state", "docker-executions.ndjson"),
+    projectRef
+  });
   let runtime;
   let prepared;
   let executed;
@@ -170,7 +175,7 @@ async function main() {
     const operationAdapter = createTaskWorktreeTestOperationAdapter({
       worktreeManager,
       executionProfiles: [profile],
-      testRunner: createDockerTaskWorktreeTestRunner()
+      testRunner: createDockerTaskWorktreeTestRunner({ executionJournal })
     });
 
     const providerRef = "provider:existing-immortal-resource-manager";
@@ -321,7 +326,21 @@ async function main() {
 
     console.log("[Cormia Broker→ResourceManager→Docker smoke] PASS");
   } finally {
-    await rm(tempRoot, { recursive: true, force: true });
+    let cleanupSafe = false;
+    try {
+      const snapshot = await executionJournal.read();
+      cleanupSafe = snapshot.executions.every(item => item.state === "closed");
+    } catch {
+      cleanupSafe = false;
+    }
+    if (cleanupSafe) {
+      await rm(tempRoot, { recursive: true, force: true });
+    } else {
+      console.error(
+        "[Cormia Broker→ResourceManager→Docker smoke] unresolved Docker lifecycle; preserving temporary root for host recovery:",
+        tempRoot
+      );
+    }
   }
 }
 

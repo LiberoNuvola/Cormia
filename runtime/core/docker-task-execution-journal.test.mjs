@@ -1,0 +1,234 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+
+import { createDockerTaskExecutionJournal } from "./docker-task-execution-journal.mjs";
+
+const PROJECT_REF = "project:docker-journal";
+const TASK_REF = "task:docker-journal:1";
+const MANIFEST_DIGEST = "sha256:" + "a".repeat(64);
+const PLAN_DIGEST = "sha256:" + "b".repeat(64);
+const IMAGE_DIGEST = "ghcr.io/cormia/node-test@sha256:" + "c".repeat(64);
+const CONTAINER_ID = "d".repeat(64);
+const EXECUTION_REF = "execution:docker-journal:1";
+const CONTAINER_NAME = "cormia-test-12345678-1234-4234-8234-123456789abc";
+
+async function makeJournal() {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "cormia-docker-execution-journal-"));
+  const journalPath = path.join(directory, "executions.ndjson");
+  let nextId = 0;
+  const journal = createDockerTaskExecutionJournal({
+    journalPath,
+    projectRef: PROJECT_REF,
+    clock: () => new Date("2026-12-30T00:00:00.000Z"),
+    idFactory: () => "event:docker-journal:" + (++nextId)
+  });
+  return { directory, journal, journalPath, async cleanup() {
+    await rm(directory, { recursive: true, force: true });
+  } };
+}
+
+function intent() {
+  return {
+    executionRef: EXECUTION_REF,
+    taskRef: TASK_REF,
+    manifestDigest: MANIFEST_DIGEST,
+    attempt: 2,
+    planRef: "plan:docker-journal",
+    planDigest: PLAN_DIGEST,
+    stepRef: "step:workspace-test",
+    containerName: CONTAINER_NAME,
+    imageDigest: IMAGE_DIGEST,
+    actorRef: "actor:docker-runner",
+    reasonCode: "docker_execution_requested"
+  };
+}
+
+test("durable Docker lifecycle journal records intent, CLI start, terminal observation and removal", async () => {
+  const h = await makeJournal();
+  try {
+    const first = await h.journal.recordIntent(intent());
+    assert.equal(first.appended, true);
+    assert.equal(first.event.eventType, "execution_intended");
+
+    const started = await h.journal.recordCliStarted({
+      executionRef: EXECUTION_REF,
+      dockerCliPid: 4321,
+      actorRef: "actor:docker-runner",
+      reasonCode: "docker_cli_spawned"
+    });
+    assert.equal(started.appended, true);
+
+    const terminal = await h.journal.recordTerminal({
+      executionRef: EXECUTION_REF,
+      containerId: CONTAINER_ID,
+      containerStatus: "exited",
+      exitCode: 0,
+      signal: null,
+      terminalReason: null,
+      actorRef: "actor:docker-runner",
+      reasonCode: "docker_container_exit_observed"
+    });
+    assert.equal(terminal.appended, true);
+
+    await assert.rejects(
+      h.journal.recordContainerRemoved({
+        executionRef: EXECUTION_REF,
+        containerId: CONTAINER_ID,
+        removalStatus: "removed"
+      }),
+      error => error.code === "DOCKER_EXECUTION_QUIESCENCE_REQUIRED"
+    );
+
+    const removed = await h.journal.recordContainerRemoved({
+      executionRef: EXECUTION_REF,
+      containerId: CONTAINER_ID,
+      removalStatus: "removed",
+      actorRef: "actor:docker-runner",
+      reasonCode: "docker_container_removed"
+    });
+    assert.equal(removed.appended, true);
+
+    const snapshot = await h.journal.read();
+    assert.equal(snapshot.revision, 4);
+    assert.equal(snapshot.executions.length, 1);
+    assert.equal(snapshot.executions[0].state, "closed");
+    assert.equal(snapshot.executions[0].quiescent, true);
+    assert.equal(snapshot.executions[0].terminal.exitCode, 0);
+    assert.equal((await h.journal.listPending({ taskRef: TASK_REF })).length, 0);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("reopening a journal replays the hash chain and retains pending external execution identity", async () => {
+  const h = await makeJournal();
+  try {
+    await h.journal.recordIntent(intent());
+    await h.journal.recordStartRequested({
+      executionRef: EXECUTION_REF,
+      actorRef: "actor:docker-runner",
+      reasonCode: "docker_cli_start_requested"
+    });
+    await h.journal.recordCliStarted({
+      executionRef: EXECUTION_REF,
+      dockerCliPid: 4322
+    });
+
+    const reopened = createDockerTaskExecutionJournal({
+      journalPath: h.journalPath,
+      projectRef: PROJECT_REF,
+      clock: () => new Date("2026-12-30T00:00:01.000Z")
+    });
+    const pending = await reopened.listPending({ taskRef: TASK_REF, attempt: 2 });
+    assert.equal(pending.length, 1);
+    assert.equal(pending[0].state, "start_attempted");
+    assert.equal(pending[0].intent.containerName, CONTAINER_NAME);
+    assert.equal(pending[0].intent.planDigest, PLAN_DIGEST);
+    assert.equal(pending[0].cliStarted.dockerCliPid, 4322);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("an absent container is not silently reconciled from an intent-only execution", async () => {
+  const h = await makeJournal();
+  try {
+    await h.journal.recordIntent(intent());
+    await assert.rejects(
+      h.journal.recordReconciliation({
+        executionRef: EXECUTION_REF,
+        containerId: null,
+        containerStatus: "created",
+        resolution: "not_started",
+        evidenceRef: "evidence:docker-recovery",
+        actorRef: "actor:recovery",
+        reasonCode: "container_not_started"
+      }),
+      error => error.code === "DOCKER_EXECUTION_START_NOT_RECORDED"
+    );
+    assert.equal((await h.journal.listPending()).length, 1);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("a started execution can be reconciled only to a quiescent observed state", async () => {
+  const h = await makeJournal();
+  try {
+    await h.journal.recordIntent(intent());
+    await h.journal.recordStartRequested({
+      executionRef: EXECUTION_REF,
+      actorRef: "actor:docker-runner",
+      reasonCode: "docker_cli_start_requested"
+    });
+    await h.journal.recordCliStarted({
+      executionRef: EXECUTION_REF,
+      dockerCliPid: 5001
+    });
+    const result = await h.journal.recordReconciliation({
+      executionRef: EXECUTION_REF,
+      containerId: CONTAINER_ID,
+      containerStatus: "exited",
+      resolution: "stopped_after_crash",
+      evidenceRef: "evidence:docker-recovery:stopped",
+      actorRef: "actor:recovery",
+      reasonCode: "orphan_container_stopped"
+    });
+    assert.equal(result.appended, true);
+    const pending = await h.journal.listPending();
+    assert.equal(pending[0].state, "quiescent_cleanup_pending");
+    assert.equal(pending[0].quiescent, true);
+    assert.equal(pending[0].reconciled.resolution, "stopped_after_crash");
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("a task cannot reuse an execution reference with a different plan or container name", async () => {
+  const h = await makeJournal();
+  try {
+    await h.journal.recordIntent(intent());
+    await assert.rejects(
+      h.journal.recordIntent({ ...intent(), containerName: "cormia-test-12345678-1234-4234-8234-abcdefabcdef" }),
+      error => error.code === "DOCKER_EXECUTION_IDEMPOTENCY_CONFLICT"
+    );
+    await assert.rejects(
+      h.journal.recordCliStarted({ executionRef: "execution:unknown", dockerCliPid: 1 }),
+      error => error.code === "DOCKER_EXECUTION_NOT_FOUND"
+    );
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("tampered Docker execution journal fails closed before it can return a pending snapshot", async () => {
+  const h = await makeJournal();
+  try {
+    await h.journal.recordIntent(intent());
+    const bytes = await readFile(h.journalPath, "utf8");
+    await writeFile(h.journalPath, bytes.replace("docker_execution_requested", "docker_execution_tampered"), "utf8");
+    await assert.rejects(
+      h.journal.read(),
+      error => error.code === "DOCKER_TASK_EXECUTION_JOURNAL_CORRUPT"
+    );
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("a journal lock collision is not treated as an empty execution registry", async () => {
+  const h = await makeJournal();
+  try {
+    await h.journal.recordIntent(intent());
+    await writeFile(h.journalPath + ".lock", "{\"pid\":123}\n", "utf8");
+    await assert.rejects(
+      h.journal.listPending(),
+      error => error.code === "DOCKER_TASK_EXECUTION_JOURNAL_LOCKED"
+    );
+  } finally {
+    await h.cleanup();
+  }
+});

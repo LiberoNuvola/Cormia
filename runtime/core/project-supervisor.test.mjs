@@ -148,7 +148,8 @@ function makeSupervisor(env, {
   routeOverride,
   lockPath = env.supervisorLockPath,
   effectReceiptVerifier,
-  effectRecovery
+  effectRecovery,
+  dockerExecutionRecovery
 } = {}) {
   return createProjectSupervisor({
     projectStores: [
@@ -157,7 +158,8 @@ function makeSupervisor(env, {
         taskStore: env.stores.get(PROJECT_A),
         maxConcurrency: perProjectConcurrency[PROJECT_A] ?? 1,
         ...(effectReceiptVerifier === undefined ? {} : { effectReceiptVerifier }),
-        ...(effectRecovery === undefined ? {} : { effectRecovery })
+        ...(effectRecovery === undefined ? {} : { effectRecovery }),
+        ...(dockerExecutionRecovery === undefined ? {} : { dockerExecutionRecovery })
       },
       {
         projectRef: PROJECT_B,
@@ -724,6 +726,180 @@ test("Supervisor startup fails closed when host effect reconciliation cannot ins
     assert.equal((await store.read()).tasks[0].state, "recovery_required");
     assert.equal((await recovered.runCycle()).scheduledCount, 0);
     await recovered.stop();
+  } finally {
+    await env.cleanup();
+  }
+});
+
+test("Supervisor startup reconciles Docker executions before Task Store recovery and never retries unknown outcomes", async () => {
+  const env = await makeEnvironment();
+  try {
+    const store = env.stores.get(PROJECT_A);
+    await enqueue(store, TASK_A1, MANIFEST_A, 0);
+    await store.claim({
+      taskRef: TASK_A1,
+      workerRef: "worker:docker-interrupted",
+      expectedRevision: 1,
+      actorRef: "actor:previous-supervisor",
+      reasonCode: "docker_task_interrupted"
+    });
+
+    let dockerCalls = 0;
+    const supervisor = makeSupervisor(env, {
+      effectRecovery: {
+        contractVersion: "cormia.task-worktree-effect-recovery/0.1",
+        projectRef: PROJECT_A,
+        async reconcileTaskEffects({ taskRef }) {
+          assert.equal(dockerCalls, 1,
+            "Docker containers are reconciled before workspace filesystem effects.");
+          assert.equal(taskRef, TASK_A1);
+          const beforeRecovery = await store.read();
+          assert.equal(beforeRecovery.tasks[0].state, "running");
+          return { projectRef: PROJECT_A, taskRef, reconciledCount: 0, results: [] };
+        }
+      },
+      dockerExecutionRecovery: {
+        contractVersion: "cormia.docker-task-execution-recovery/0.1",
+        projectRef: PROJECT_A,
+        async reconcileTaskExecutions({ taskRef, attempt }) {
+          dockerCalls += 1;
+          assert.equal(taskRef, TASK_A1);
+          assert.equal(attempt, 1);
+          const beforeRecovery = await store.read();
+          assert.equal(beforeRecovery.tasks[0].state, "running",
+            "Docker recovery runs before the Supervisor changes Task Store state");
+          return {
+            projectRef: PROJECT_A,
+            taskRef,
+            attempt,
+            reconciledCount: 1,
+            results: [{
+              executionRef: "execution:docker-interrupted",
+              quiescent: true,
+              outcomeKnown: false,
+              classification: "blocked",
+              reasonCode: "DOCKER_EXECUTION_STOPPED_WITHOUT_TEST_RESULT"
+            }]
+          };
+        }
+      },
+      taskExecutor: {
+        async executeTask() {
+          throw new Error("An interrupted Docker task must not be replayed automatically.");
+        }
+      }
+    });
+
+    const started = await supervisor.start();
+    assert.equal(dockerCalls, 1);
+    assert.deepEqual(started.recovered[0].taskRefs, [TASK_A1]);
+    assert.deepEqual(
+      started.recovered[0].dockerExecutionRecovery[0].results.map(item => ({
+        classification: item.classification,
+        outcomeKnown: item.outcomeKnown,
+        quiescent: item.quiescent
+      })),
+      [{ classification: "blocked", outcomeKnown: false, quiescent: true }]
+    );
+    assert.equal((await store.read()).tasks[0].state, "recovery_required");
+    const cycle = await supervisor.runCycle();
+    assert.equal(cycle.scheduledCount, 0);
+    await supervisor.stop();
+  } finally {
+    await env.cleanup();
+  }
+});
+
+test("Supervisor does not reconcile filesystem effects when a Docker container is not proven quiescent", async () => {
+  const env = await makeEnvironment();
+  try {
+    const store = env.stores.get(PROJECT_A);
+    await enqueue(store, TASK_A1, MANIFEST_A, 0);
+    await store.claim({
+      taskRef: TASK_A1,
+      workerRef: "worker:docker-still-active",
+      expectedRevision: 1,
+      actorRef: "actor:previous-supervisor",
+      reasonCode: "docker_execution_may_still_be_active"
+    });
+    let filesystemRecoveryCalls = 0;
+    const supervisor = makeSupervisor(env, {
+      dockerExecutionRecovery: {
+        contractVersion: "cormia.docker-task-execution-recovery/0.1",
+        projectRef: PROJECT_A,
+        async reconcileTaskExecutions({ taskRef, attempt }) {
+          return {
+            projectRef: PROJECT_A,
+            taskRef,
+            attempt,
+            reconciledCount: 0,
+            results: [{
+              executionRef: "execution:docker-not-quiescent",
+              quiescent: false,
+              outcomeKnown: false,
+              classification: "blocked",
+              reasonCode: "DOCKER_CONTAINER_STOP_NOT_CONFIRMED"
+            }]
+          };
+        }
+      },
+      effectRecovery: {
+        contractVersion: "cormia.task-worktree-effect-recovery/0.1",
+        projectRef: PROJECT_A,
+        async reconcileTaskEffects() {
+          filesystemRecoveryCalls += 1;
+          return {
+            projectRef: PROJECT_A,
+            taskRef: TASK_A1,
+            reconciledCount: 0,
+            results: []
+          };
+        }
+      }
+    });
+
+    await assert.rejects(
+      supervisor.start(),
+      error => error.code === "PROJECT_SUPERVISOR_STARTUP_RECOVERY_FAILED"
+    );
+    assert.equal(filesystemRecoveryCalls, 0,
+      "filesystem effect inspection must not race an unquiescent Docker execution");
+    assert.equal((await store.read()).tasks[0].state, "running");
+  } finally {
+    await env.cleanup();
+  }
+});
+
+test("Supervisor startup fails closed when Docker execution recovery cannot establish daemon state", async () => {
+  const env = await makeEnvironment();
+  try {
+    const store = env.stores.get(PROJECT_A);
+    await enqueue(store, TASK_A1, MANIFEST_A, 0);
+    await store.claim({
+      taskRef: TASK_A1,
+      workerRef: "worker:docker-daemon-unavailable",
+      expectedRevision: 1,
+      actorRef: "actor:previous-supervisor",
+      reasonCode: "docker_daemon_unavailable_after_interruption"
+    });
+    const supervisor = makeSupervisor(env, {
+      dockerExecutionRecovery: {
+        contractVersion: "cormia.docker-task-execution-recovery/0.1",
+        projectRef: PROJECT_A,
+        async reconcileTaskExecutions() {
+          throw Object.assign(new Error("daemon state unavailable"), {
+            code: "DOCKER_RECOVERY_DAEMON_UNAVAILABLE"
+          });
+        }
+      }
+    });
+
+    await assert.rejects(
+      supervisor.start(),
+      error => error.code === "PROJECT_SUPERVISOR_STARTUP_RECOVERY_FAILED"
+    );
+    assert.equal((await store.read()).tasks[0].state, "running",
+      "Task Store transition is not written when Docker state cannot be reconciled.");
   } finally {
     await env.cleanup();
   }

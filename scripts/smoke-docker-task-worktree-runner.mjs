@@ -9,12 +9,14 @@
  */
 
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
 import { existsSync } from "node:fs";
 import path from "node:path";
 
 import {
   createDockerTaskWorktreeTestRunner
 } from "../runtime/reference-worker/task-worktree-test-operation-adapter.mjs";
+import { createDockerTaskExecutionJournal } from "../runtime/core/docker-task-execution-journal.mjs";
 
 const IMAGE_DIGEST = /^[A-Za-z0-9._/-]+@sha256:[a-f0-9]{64}$/;
 
@@ -67,6 +69,19 @@ async function main() {
   }
 
   const workspaceRoot = await mkdtemp(path.join(root, ".cormia-docker-runner-smoke-"));
+  // Keep the durable journal outside the writable bind mount exposed to Docker.
+  const stateRoot = await mkdtemp(path.join(os.tmpdir(), "cormia-docker-runner-state-"));
+  const projectRef = "project:cormia-docker-runner-smoke";
+  const taskRef = "task:cormia-docker-runner-smoke";
+  const manifestDigest = "sha256:" + "b".repeat(64);
+  const planRef = "plan:cormia-docker-runner-smoke";
+  const planDigest = "sha256:" + "c".repeat(64);
+  const stepRef = "step:workspace-test";
+  const executionJournal = createDockerTaskExecutionJournal({
+    journalPath: path.join(stateRoot, "docker-executions.ndjson"),
+    projectRef
+  });
+  let cleanupSafe = false;
   try {
     await writeFile(path.join(workspaceRoot, "docker-runner-smoke.test.mjs"), smokeTestSource, "utf8");
 
@@ -85,10 +100,17 @@ async function main() {
 
     console.log("[Cormia Docker smoke] image:", imageDigest);
     console.log("[Cormia Docker smoke] workspace:", workspaceRoot);
-    const runner = createDockerTaskWorktreeTestRunner();
+    const runner = createDockerTaskWorktreeTestRunner({ executionJournal });
     const result = await runner.run({
       profile,
       workspace: { rootPath: workspaceRoot },
+      projectRef,
+      taskRef,
+      manifestDigest,
+      attempt: 1,
+      planRef,
+      planDigest,
+      stepRef,
       // This smoke test exercises the real runner boundary only. It does not
       // claim a production Broker or ResourceManager lease.
       assertResourceActive() { return true; }
@@ -107,7 +129,22 @@ async function main() {
       throw new Error("The real Docker test runner returned a non-zero test result.");
     }
   } finally {
-    await rm(workspaceRoot, { recursive: true, force: true });
+    try {
+      const snapshot = await executionJournal.read();
+      cleanupSafe = snapshot.executions.every(item => item.state === "closed");
+    } catch {
+      cleanupSafe = false;
+    }
+    if (cleanupSafe) {
+      await rm(workspaceRoot, { recursive: true, force: true });
+      await rm(stateRoot, { recursive: true, force: true });
+    } else {
+      console.error(
+        "[Cormia Docker smoke] unresolved Docker lifecycle; preserving workspace and journal for host recovery:",
+        workspaceRoot,
+        stateRoot
+      );
+    }
   }
 }
 

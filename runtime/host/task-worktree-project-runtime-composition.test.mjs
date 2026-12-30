@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { createTaskWorktreeEffectJournal } from "../core/task-worktree-effect-journal.mjs";
+import { createDockerTaskExecutionJournal } from "../core/docker-task-execution-journal.mjs";
 import {
   access,
   mkdtemp,
@@ -58,7 +59,8 @@ async function makeHarness({
   expiresAt = null,
   writePolicy = null,
   executionProfiles = undefined,
-  testRunner = undefined
+  testRunner = undefined,
+  enableDockerExecutionJournal = false
 } = {}) {
   const tempRoot = await mkdtemp(path.join(os.tmpdir(), "cormia-host-task-runtime-"));
   const repositoryPath = path.join(tempRoot, "repository");
@@ -158,6 +160,17 @@ async function makeHarness({
         return () => "event:effect-journal:" + (++sequence);
       })()
     });
+  const dockerExecutionJournal = enableDockerExecutionJournal
+    ? createDockerTaskExecutionJournal({
+        journalPath: path.join(tempRoot, "docker-state", "executions.ndjson"),
+        projectRef: PROJECT_REF,
+        clock: () => new Date(NOW),
+        idFactory: (() => {
+          let sequence = 0;
+          return () => "event:docker-journal:" + (++sequence);
+        })()
+      })
+    : undefined;
   let resourceLeaseCount = 0;
   const requiresLease = writePolicyProvider !== undefined || executionProfiles !== undefined;
   const resourceProvider = requiresLease ? {
@@ -198,7 +211,11 @@ async function makeHarness({
     ...(resourceProvider === undefined ? {} : { resourceProvider }),
     readPolicyProvider,
     ...(writePolicyProvider === undefined ? {} : { writePolicyProvider, effectJournal }),
-    ...(executionProfiles === undefined ? {} : { executionProfiles, testRunner }),
+    ...(executionProfiles === undefined ? {} : {
+      executionProfiles,
+      ...(testRunner === undefined ? {} : { testRunner })
+    }),
+    ...(dockerExecutionJournal === undefined ? {} : { dockerExecutionJournal }),
     clock: () => new Date(NOW),
     idFactory: () => "plan:task-worktree-runtime-test"
   });
@@ -214,12 +231,40 @@ async function makeHarness({
     get policyReadCount() { return policyReadCount; },
     get resourceLeaseCount() { return resourceLeaseCount; },
     effectJournal,
+    dockerExecutionJournal,
     composition,
     async cleanup() {
       await rm(tempRoot, { recursive: true, force: true });
     }
   };
 }
+
+test("host composition exposes a project-bound Docker recovery port and a journal-backed default test runner", async () => {
+  const h = await makeHarness({
+    requestedOperations: ["workspace.list", "workspace.test"],
+    executionProfiles: [TEST_PROFILE],
+    enableDockerExecutionJournal: true
+  });
+  try {
+    assert.equal(
+      h.composition.dockerExecutionJournal.contractVersion,
+      "cormia.docker-task-execution-journal/0.1"
+    );
+    assert.equal(h.composition.dockerExecutionJournal.projectRef, PROJECT_REF);
+    assert.equal(
+      h.composition.dockerExecutionRecovery.contractVersion,
+      "cormia.docker-task-execution-recovery/0.1"
+    );
+    assert.equal(h.composition.dockerExecutionRecovery.projectRef, PROJECT_REF);
+    assert.equal(typeof h.composition.dockerExecutionRecovery.reconcileTaskExecutions, "function");
+    assert.equal(h.composition.operationIds.includes("workspace.test"), true);
+    assert.equal(h.composition.operationIds.includes("task.docker.recover"), false);
+    assert.equal((await h.dockerExecutionJournal.read()).executions.length, 0,
+      "construction creates no Docker container or lifecycle record");
+  } finally {
+    await h.cleanup();
+  }
+});
 
 test("recovery coordinator factory remains host-only and outside the model-facing operation set", async () => {
   const h = await makeHarness({
