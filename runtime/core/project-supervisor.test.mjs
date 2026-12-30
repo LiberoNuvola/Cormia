@@ -65,6 +65,10 @@ async function makeEnvironment() {
     async executeTaskPlan(command) {
       registryCalls.push({ method: "execute", command });
       return { executed: true, state: "COMPLETED", completedStepCount: 1 };
+    },
+    async releaseTaskPlan(command) {
+      registryCalls.push({ method: "release", command });
+      return { retired: true };
     }
   };
 
@@ -93,14 +97,16 @@ function makeSupervisor(env, {
   maxGlobalConcurrency = 2,
   perProjectConcurrency = { [PROJECT_A]: 1, [PROJECT_B]: 1 },
   routeOverride,
-  lockPath = env.supervisorLockPath
+  lockPath = env.supervisorLockPath,
+  effectReceiptVerifier
 } = {}) {
   return createProjectSupervisor({
     projectStores: [
       {
         projectRef: PROJECT_A,
         taskStore: env.stores.get(PROJECT_A),
-        maxConcurrency: perProjectConcurrency[PROJECT_A] ?? 1
+        maxConcurrency: perProjectConcurrency[PROJECT_A] ?? 1,
+        ...(effectReceiptVerifier === undefined ? {} : { effectReceiptVerifier })
       },
       {
         projectRef: PROJECT_B,
@@ -442,6 +448,123 @@ test("invalid runner outcomes cannot falsely complete tasks", async () => {
     const cycle = await supervisor.runCycle();
     assert.equal(cycle.results[0].state, "recovery_required");
     assert.equal((await env.stores.get(PROJECT_A).read()).tasks[0].state, "recovery_required");
+    await supervisor.stop();
+  } finally {
+    await env.cleanup();
+  }
+});
+
+test("Supervisor refuses plan retirement when Task Store evidence is not backed by the matching journal receipt", async () => {
+  const env = await makeEnvironment();
+  try {
+    await enqueue(env.stores.get(PROJECT_A), TASK_A1, MANIFEST_A, 0);
+    const receiptRef = "task-effect:sha256:" + "e".repeat(64);
+    let verifierCalls = 0;
+    let registryReleaseCalls = 0;
+    env.runtimeRegistry.releaseTaskPlan = async command => {
+      registryReleaseCalls += 1;
+      env.registryCalls.push({ method: "release", command });
+      return { retired: true };
+    };
+    const effectReceiptVerifier = {
+      contractVersion: "cormia.task-worktree-effect-receipt-verifier/0.1",
+      projectRef: PROJECT_A,
+      async verifyTaskEffectEvidence(command) {
+        verifierCalls += 1;
+        assert.equal(command.taskRef, TASK_A1);
+        assert.equal(command.attempt, 1);
+        assert.equal(command.planRef, "plan:" + TASK_A1);
+        assert.equal(command.planDigest, "sha256:" + "9".repeat(64));
+        assert.equal(command.effectBoundary, "idempotent_or_reconciled");
+        assert.deepEqual(command.evidenceRefs, [receiptRef]);
+        return { verified: false, reason: "TASK_EFFECT_RECEIPT_SET_MISMATCH" };
+      }
+    };
+    const supervisor = makeSupervisor(env, {
+      effectReceiptVerifier,
+      taskExecutor: {
+        async executeTask(context) {
+          const prepared = await context.preparePlan({ contractVersion: "fixture", steps: [] });
+          assert.equal(prepared.accepted, true);
+          const checkpointRef = "checkpoint:receipt-check:" + TASK_A1;
+          const evidenceRefs = [receiptRef];
+          await context.checkpoint({
+            checkpointRef,
+            effectBoundary: "idempotent_or_reconciled",
+            evidenceRefs,
+            reasonCode: "receipt_verification_fixture"
+          });
+          await assert.rejects(
+            context.releaseTaskPlan({
+              planRef: prepared.planRef,
+              expectedPlanDigest: prepared.planDigest,
+              checkpointRef,
+              effectBoundary: "idempotent_or_reconciled",
+              evidenceRefs
+            }),
+            { code: "PROJECT_SUPERVISOR_EFFECT_RECEIPT_INVALID" }
+          );
+          return { state: "completed", evidenceRefs: ["evidence:task-complete"] };
+        }
+      }
+    });
+    await supervisor.start();
+    const cycle = await supervisor.runCycle();
+    assert.equal(cycle.results[0].state, "completed");
+    assert.equal(verifierCalls, 1);
+    assert.equal(registryReleaseCalls, 0);
+    assert.equal(env.registryCalls.some(call => call.method === "release"), false);
+    await supervisor.stop();
+  } finally {
+    await env.cleanup();
+  }
+});
+
+test("Supervisor preserves read-only plan retirement through a no_external_effects checkpoint", async () => {
+  const env = await makeEnvironment();
+  try {
+    await enqueue(env.stores.get(PROJECT_A), TASK_A1, MANIFEST_A, 0);
+    const verificationCalls = [];
+    const effectReceiptVerifier = {
+      contractVersion: "cormia.task-worktree-effect-receipt-verifier/0.1",
+      projectRef: PROJECT_A,
+      async verifyTaskEffectEvidence(command) {
+        verificationCalls.push(command);
+        return { verified: command.effectBoundary === "no_external_effects" };
+      }
+    };
+    const supervisor = makeSupervisor(env, {
+      effectReceiptVerifier,
+      taskExecutor: {
+        async executeTask(context) {
+          const prepared = await context.preparePlan({ contractVersion: "fixture", steps: [] });
+          const checkpointRef = "checkpoint:readonly:" + TASK_A1;
+          const evidenceRefs = ["evidence:read-only-plan:" + TASK_A1];
+          await context.checkpoint({
+            checkpointRef,
+            effectBoundary: "no_external_effects",
+            evidenceRefs,
+            reasonCode: "read_only_plan_checkpointed"
+          });
+          const retired = await context.releaseTaskPlan({
+            planRef: prepared.planRef,
+            expectedPlanDigest: prepared.planDigest,
+            checkpointRef,
+            effectBoundary: "no_external_effects",
+            evidenceRefs
+          });
+          assert.equal(retired.retired, true);
+          return { state: "completed", evidenceRefs: ["evidence:read-only-task-complete"] };
+        }
+      }
+    });
+    await supervisor.start();
+    const cycle = await supervisor.runCycle();
+    assert.equal(cycle.results[0].state, "completed");
+    assert.equal(verificationCalls.length, 1);
+    assert.equal(verificationCalls[0].effectBoundary, "no_external_effects");
+    assert.deepEqual(verificationCalls[0].evidenceRefs, ["evidence:read-only-plan:" + TASK_A1]);
+    assert.equal(env.registryCalls.some(call => call.method === "release"), true);
     await supervisor.stop();
   } finally {
     await env.cleanup();

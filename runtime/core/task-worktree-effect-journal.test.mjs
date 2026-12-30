@@ -263,3 +263,82 @@ test("a torn or modified journal fails closed instead of silently replaying", as
     error => error.code === "TASK_WORKTREE_EFFECT_JOURNAL_CORRUPT"
   );
 });
+
+test("verifies plan effect evidence against exact journal receipt digests and identity", async t => {
+  const f = await fixture();
+  t.after(f.cleanup);
+
+  const started = await f.journal.recordIntent(intent());
+  assert.equal(started.appended, true);
+  const observed = await f.journal.recordOutcome(receipt());
+  assert.equal(observed.appended, true);
+
+  const command = {
+    taskRef: TASK,
+    attempt: 1,
+    planRef: PLAN,
+    planDigest: PLAN_DIGEST,
+    effectBoundary: "idempotent_or_reconciled",
+    evidenceRefs: [observed.evidenceRef]
+  };
+  assert.deepEqual(await f.journal.verifyAppliedEvidence(command), {
+    verified: true,
+    effectCount: 1
+  });
+
+  assert.equal((await f.journal.verifyAppliedEvidence({
+    ...command,
+    evidenceRefs: []
+  })).verified, false);
+  assert.equal((await f.journal.verifyAppliedEvidence({
+    ...command,
+    evidenceRefs: ["task-effect:sha256:" + "0".repeat(64)]
+  })).verified, false);
+  assert.equal((await f.journal.verifyAppliedEvidence({
+    ...command,
+    attempt: 2
+  })).verified, false);
+  assert.equal((await f.journal.verifyAppliedEvidence({
+    ...command,
+    planRef: "plan:another-task-plan"
+  })).verified, false);
+
+  // The same task may execute a separate read-only plan without inheriting
+  // receipts from a different plan or attempt.
+  assert.deepEqual(await f.journal.verifyAppliedEvidence({
+    taskRef: TASK,
+    attempt: 1,
+    planRef: "plan:read-only",
+    planDigest: "sha256:" + "c".repeat(64),
+    effectBoundary: "no_external_effects",
+    evidenceRefs: ["evidence:read-only-observation"]
+  }), {
+    verified: true,
+    effectCount: 0
+  });
+
+  assert.equal((await f.journal.verifyAppliedEvidence({
+    ...command,
+    effectBoundary: "no_external_effects",
+    evidenceRefs: ["evidence:plan"]
+  })).verified, false);
+});
+
+test("refuses plan retirement while a matching effect remains pending reconciliation", async t => {
+  const f = await fixture();
+  t.after(f.cleanup);
+  await f.journal.recordIntent(intent());
+
+  const result = await f.journal.verifyAppliedEvidence({
+    taskRef: TASK,
+    attempt: 1,
+    planRef: PLAN,
+    planDigest: PLAN_DIGEST,
+    effectBoundary: "idempotent_or_reconciled",
+    evidenceRefs: []
+  });
+  assert.deepEqual(result, {
+    verified: false,
+    reason: "TASK_EFFECT_RECEIPT_PENDING"
+  });
+});

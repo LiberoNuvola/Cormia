@@ -780,7 +780,8 @@ test("the unified G2 Project Runtime runs under the existing Supervisor and dura
       projectStores: [{
         projectRef: PROJECT_REF,
         taskStore: store,
-        maxConcurrency: 1
+        maxConcurrency: 1,
+        effectReceiptVerifier: h.composition.effectReceiptVerifier
       }],
       taskRoutingProvider,
       supervisorLockPath: path.join(h.tempRoot, "supervisor.lock"),

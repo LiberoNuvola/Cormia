@@ -561,6 +561,76 @@ export function createTaskWorktreeEffectJournal({
         });
       });
     },
+    async verifyAppliedEvidence(command) {
+      if (!exactDataObject(command, [
+        "taskRef", "attempt", "planRef", "planDigest", "effectBoundary", "evidenceRefs"
+      ]) ||
+          !isText(command.taskRef, 256) ||
+          !Number.isSafeInteger(command.attempt) || command.attempt < 1 || command.attempt > 20 ||
+          !isText(command.planRef, 256) ||
+          !isDigest(command.planDigest) ||
+          !["no_external_effects", "idempotent_or_reconciled"].includes(command.effectBoundary) ||
+          !Array.isArray(command.evidenceRefs) || command.evidenceRefs.length > 256 ||
+          command.evidenceRefs.some(reference => !isText(reference, 512)) ||
+          new Set(command.evidenceRefs).size !== command.evidenceRefs.length) {
+        throw new TypeError("Task effect evidence verification command is invalid.");
+      }
+
+      return withLock(async () => {
+        // loadUnlocked replays and validates the complete append-only digest chain.
+        const loaded = await loadUnlocked();
+        const matching = [...loaded.state.effects.values()].filter(({ intent }) =>
+          intent.taskRef === command.taskRef &&
+          intent.attempt === command.attempt &&
+          intent.planRef === command.planRef &&
+          intent.planDigest === command.planDigest
+        );
+        const suppliedRefs = command.evidenceRefs.filter(reference =>
+          reference.startsWith("task-effect:")
+        );
+        if (suppliedRefs.some(reference => !/^task-effect:sha256:[a-f0-9]{64}$/.test(reference))) {
+          return Object.freeze({ verified: false, reason: "TASK_EFFECT_RECEIPT_REFERENCE_INVALID" });
+        }
+
+        if (command.effectBoundary === "no_external_effects") {
+          if (matching.length !== 0 || suppliedRefs.length !== 0) {
+            return Object.freeze({ verified: false, reason: "TASK_EFFECT_PRESENT_FOR_NO_EFFECT_BOUNDARY" });
+          }
+          return Object.freeze({ verified: true, effectCount: 0 });
+        }
+
+        const expectedRefs = [];
+        for (const effect of matching) {
+          const terminal = effect.terminal;
+          if (!terminal) {
+            return Object.freeze({ verified: false, reason: "TASK_EFFECT_RECEIPT_PENDING" });
+          }
+          if (terminal.eventType === "effect_observed") {
+            if (terminal.observedSha256 !== effect.intent.afterSha256) {
+              return Object.freeze({ verified: false, reason: "TASK_EFFECT_OBSERVATION_MISMATCH" });
+            }
+          } else if (terminal.eventType === "effect_reconciled") {
+            if (!["confirmed_complete", "safe_to_retry"].includes(terminal.classification)) {
+              return Object.freeze({ verified: false, reason: "TASK_EFFECT_RECONCILIATION_BLOCKED" });
+            }
+          } else {
+            return Object.freeze({ verified: false, reason: "TASK_EFFECT_TERMINAL_EVENT_INVALID" });
+          }
+          if (!isDigest(terminal.recordDigest)) {
+            return Object.freeze({ verified: false, reason: "TASK_EFFECT_RECEIPT_DIGEST_INVALID" });
+          }
+          expectedRefs.push("task-effect:" + terminal.recordDigest);
+        }
+
+        const expectedSorted = [...expectedRefs].sort();
+        const suppliedSorted = [...suppliedRefs].sort();
+        if (expectedSorted.length !== suppliedSorted.length ||
+            expectedSorted.some((reference, index) => reference !== suppliedSorted[index])) {
+          return Object.freeze({ verified: false, reason: "TASK_EFFECT_RECEIPT_SET_MISMATCH" });
+        }
+        return Object.freeze({ verified: true, effectCount: matching.length });
+      });
+    },
     async read() {
       return withLock(async () => snapshotOf(projectRef, (await loadUnlocked()).events));
     },

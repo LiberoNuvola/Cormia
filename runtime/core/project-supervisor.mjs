@@ -210,7 +210,7 @@ export function createProjectSupervisor({
   const byProject = new Map();
   const journalPaths = new Set();
   for (const entry of projectStores) {
-    if (!hasOnlyDataKeys(entry, ["projectRef", "taskStore"], ["maxConcurrency"]) ||
+    if (!hasOnlyDataKeys(entry, ["projectRef", "taskStore"], ["maxConcurrency", "effectReceiptVerifier"]) ||
         !isText(entry.projectRef, PROJECT_REF_MAX) ||
         !entry.taskStore ||
         entry.taskStore.projectRef !== entry.projectRef ||
@@ -227,6 +227,15 @@ export function createProjectSupervisor({
         typeof entry.taskStore.recoverInterruptedTasks !== "function") {
       throw new TypeError("Each registration must bind a projectRef to its own durable Project Task Store.");
     }
+    if (entry.effectReceiptVerifier !== undefined &&
+        (!hasOnlyDataKeys(entry.effectReceiptVerifier, [
+          "contractVersion", "projectRef", "verifyTaskEffectEvidence"
+        ]) ||
+         entry.effectReceiptVerifier.contractVersion !== "cormia.task-worktree-effect-receipt-verifier/0.1" ||
+         entry.effectReceiptVerifier.projectRef !== entry.projectRef ||
+         typeof entry.effectReceiptVerifier.verifyTaskEffectEvidence !== "function")) {
+      throw new TypeError("Each effect receipt verifier must be a host-owned port bound to its project.");
+    }
     if (byProject.has(entry.projectRef)) {
       throw new TypeError("Duplicate task store registration for " + entry.projectRef + ".");
     }
@@ -238,7 +247,10 @@ export function createProjectSupervisor({
     const registration = Object.freeze({
       projectRef: entry.projectRef,
       taskStore: entry.taskStore,
-      maxConcurrency: validConcurrency(entry.maxConcurrency ?? 1, "project maxConcurrency")
+      maxConcurrency: validConcurrency(entry.maxConcurrency ?? 1, "project maxConcurrency"),
+      effectReceiptVerifier: entry.effectReceiptVerifier === undefined
+        ? null
+        : Object.freeze({ ...entry.effectReceiptVerifier })
     });
     registrations.push(registration);
     byProject.set(entry.projectRef, registration);
@@ -352,7 +364,11 @@ export function createProjectSupervisor({
         const current = snapshot.tasks.find(item => item.taskRef === task.taskRef);
         const validEvidence = Array.isArray(evidenceRefs) &&
           evidenceRefs.length > 0 &&
-          evidenceRefs.every(reference => current?.evidenceRefs.includes(reference));
+          evidenceRefs.length <= 256 &&
+          evidenceRefs.every(reference =>
+            isText(reference, 512) && current?.evidenceRefs.includes(reference)
+          ) &&
+          new Set(evidenceRefs).size === evidenceRefs.length;
         if (!current || current.state !== "running" ||
             current.workerRef !== workerRef || current.attempt !== task.attempt ||
             current.lastCheckpointRef !== checkpointRef ||
@@ -365,6 +381,38 @@ export function createProjectSupervisor({
             "PROJECT_SUPERVISOR_PLAN_RETIREMENT_EVIDENCE_REQUIRED"
           );
         }
+
+        const taskEffectRefs = evidenceRefs.filter(reference => reference.startsWith("task-effect:"));
+        if (registration.effectReceiptVerifier) {
+          let verification;
+          try {
+            verification = await registration.effectReceiptVerifier.verifyTaskEffectEvidence({
+              taskRef: task.taskRef,
+              attempt: task.attempt,
+              planRef,
+              planDigest: expectedPlanDigest,
+              effectBoundary,
+              evidenceRefs
+            });
+          } catch {
+            throw new ProjectSupervisorError(
+              "The host effect journal could not verify plan receipts.",
+              "PROJECT_SUPERVISOR_EFFECT_RECEIPT_VERIFICATION_FAILED"
+            );
+          }
+          if (verification?.verified !== true) {
+            throw new ProjectSupervisorError(
+              "Plan retirement requires complete, matching effect journal receipts.",
+              "PROJECT_SUPERVISOR_EFFECT_RECEIPT_INVALID"
+            );
+          }
+        } else if (taskEffectRefs.length > 0) {
+          throw new ProjectSupervisorError(
+            "Task effect receipt references require a project-bound host verifier.",
+            "PROJECT_SUPERVISOR_EFFECT_RECEIPT_VERIFIER_REQUIRED"
+          );
+        }
+
         return runtimeRegistry.releaseTaskPlan({
           taskRef: task.taskRef,
           planRef,

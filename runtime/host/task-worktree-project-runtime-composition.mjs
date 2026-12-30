@@ -424,7 +424,8 @@ export function createTaskWorktreeProjectRuntimeComposition(options = {}) {
          typeof effectJournal.recordOutcome !== "function" ||
          typeof effectJournal.recordReconciliation !== "function" ||
          typeof effectJournal.listPending !== "function" ||
-         typeof effectJournal.read !== "function")) ||
+         typeof effectJournal.read !== "function" ||
+         typeof effectJournal.verifyAppliedEvidence !== "function")) ||
       ((executionProfiles !== undefined || testRunner !== undefined) &&
         (!Array.isArray(executionProfiles) || typeof testRunner?.run !== "function")) ||
       ((writePolicyProvider !== undefined || executionProfiles !== undefined) &&
@@ -713,6 +714,13 @@ export function createTaskWorktreeProjectRuntimeComposition(options = {}) {
     removeTaskWorkspace,
     ...(reconcilePendingTaskEffects === null ? {} : {
       reconcilePendingTaskEffects: taskRef => reconcilePendingTaskEffects({ taskRef })
+    }),
+    ...(effectJournal === undefined ? {} : {
+      effectReceiptVerifier: Object.freeze({
+        contractVersion: "cormia.task-worktree-effect-receipt-verifier/0.1",
+        projectRef,
+        verifyTaskEffectEvidence: command => effectJournal.verifyAppliedEvidence(command)
+      })
     })
   });
 }
