@@ -145,6 +145,9 @@ async function makeHarness({
     getPlanStatus({ taskRef, planRef }) {
       if (!currentPlan || taskRef !== currentPlan.taskRef || planRef !== currentPlan.planRef) return null;
       return { taskRef, planDigest: currentPlan.planDigest, state: "READY" };
+    },
+    async retirePlan() {
+      return { retired: true };
     }
   });
 
