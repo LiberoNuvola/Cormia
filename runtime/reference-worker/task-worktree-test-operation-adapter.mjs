@@ -425,9 +425,13 @@ export function createTaskWorktreeTestOperationAdapter({
           workspace.projectRootRelativePath !== worktreeManager.projectRootRelativePath) {
         throw new TaskWorktreeTestError("TEST_WORKSPACE_RUNTIME_BINDING_MISMATCH");
       }
+      const canonicalWorktreeRoot = await realpath(workspace.rootPath);
       const canonicalProjectRoot = await realpath(workspace.projectRootPath);
-      if (canonicalProjectRoot !== workspace.projectRootPath ||
-          !isWithin(workspace.rootPath, canonicalProjectRoot)) {
+      const projectRootWithinWorktree = canonicalProjectRoot === canonicalWorktreeRoot ||
+        isWithin(canonicalWorktreeRoot, canonicalProjectRoot);
+      if (canonicalWorktreeRoot !== workspace.rootPath ||
+          canonicalProjectRoot !== workspace.projectRootPath ||
+          !projectRootWithinWorktree) {
         throw new TaskWorktreeTestError("TEST_WORKSPACE_PROJECT_SCOPE_INVALID");
       }
 
