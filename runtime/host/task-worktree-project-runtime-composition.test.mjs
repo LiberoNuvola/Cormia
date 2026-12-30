@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { createTaskWorktreeEffectJournal } from "../core/task-worktree-effect-journal.mjs";
 import {
   access,
   mkdtemp,
@@ -147,6 +148,16 @@ async function makeHarness({
       };
     }
   };
+  const effectJournal = writePolicyProvider === undefined ? undefined :
+    createTaskWorktreeEffectJournal({
+      journalPath: path.join(directory, "effects", "task-worktree-effects.ndjson"),
+      projectRef: PROJECT_REF,
+      clock: () => new Date(NOW),
+      idFactory: (() => {
+        let sequence = 0;
+        return () => "event:effect-journal:" + (++sequence);
+      })()
+    });
   let resourceLeaseCount = 0;
   const requiresLease = writePolicyProvider !== undefined || executionProfiles !== undefined;
   const resourceProvider = requiresLease ? {
@@ -186,7 +197,7 @@ async function makeHarness({
     },
     ...(resourceProvider === undefined ? {} : { resourceProvider }),
     readPolicyProvider,
-    ...(writePolicyProvider === undefined ? {} : { writePolicyProvider }),
+    ...(writePolicyProvider === undefined ? {} : { writePolicyProvider, effectJournal }),
     ...(executionProfiles === undefined ? {} : { executionProfiles, testRunner }),
     clock: () => new Date(NOW),
     idFactory: () => "plan:task-worktree-runtime-test"
@@ -202,6 +213,7 @@ async function makeHarness({
     authorizationCalls,
     get policyReadCount() { return policyReadCount; },
     get resourceLeaseCount() { return resourceLeaseCount; },
+    effectJournal,
     composition,
     async cleanup() {
       await rm(tempRoot, { recursive: true, force: true });

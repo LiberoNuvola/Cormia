@@ -40,6 +40,7 @@ const OPTION_KEYS = Object.freeze([
   "resourceProvider",
   "readPolicyProvider",
   "writePolicyProvider",
+  "effectJournal",
   "executionProfiles",
   "testRunner",
   "maxWriteFileBytes",
@@ -382,6 +383,7 @@ export function createTaskWorktreeProjectRuntimeComposition(options = {}) {
     resourceProvider,
     readPolicyProvider,
     writePolicyProvider,
+    effectJournal,
     executionProfiles,
     testRunner,
     clock = () => new Date(),
@@ -414,7 +416,14 @@ export function createTaskWorktreeProjectRuntimeComposition(options = {}) {
       typeof readPolicyProvider.resolveVerifiedReadPolicy !== "function" ||
       typeof clock !== "function" ||
       (writePolicyProvider !== undefined &&
-        typeof writePolicyProvider?.resolveVerifiedWritePolicy !== "function") ||
+        (typeof writePolicyProvider?.resolveVerifiedWritePolicy !== "function" ||
+         effectJournal?.contractVersion !== "cormia.task-worktree-effect-journal/0.1" ||
+         effectJournal.projectRef !== projectRef ||
+         typeof effectJournal.recordIntent !== "function" ||
+         typeof effectJournal.recordOutcome !== "function" ||
+         typeof effectJournal.recordReconciliation !== "function" ||
+         typeof effectJournal.listPending !== "function" ||
+         typeof effectJournal.read !== "function")) ||
       ((executionProfiles !== undefined || testRunner !== undefined) &&
         (!Array.isArray(executionProfiles) || typeof testRunner?.run !== "function")) ||
       ((writePolicyProvider !== undefined || executionProfiles !== undefined) &&
@@ -445,6 +454,7 @@ export function createTaskWorktreeProjectRuntimeComposition(options = {}) {
   if (writePolicyProvider !== undefined) {
     const writeAdapters = createTaskWorktreeWorkspaceOperationAdapters({
       worktreeManager,
+      effectJournal,
       ...(maxWriteFileBytes === undefined ? {} : { maxFileBytes: maxWriteFileBytes })
     });
     operationAdapters["workspace.create"] = bindWritePolicy(
@@ -694,6 +704,11 @@ export function createTaskWorktreeProjectRuntimeComposition(options = {}) {
     runtime,
     operationIds: Object.freeze(Object.keys(operationAdapters)),
     prepareTaskWorkspace,
-    removeTaskWorkspace
+    removeTaskWorkspace,
+    ...(writePolicyProvider === undefined ? {} : {
+      reconcilePendingTaskEffects: taskRef => operationAdapters.reconcilePendingTaskEffects({
+        taskRef
+      })
+    })
   });
 }
