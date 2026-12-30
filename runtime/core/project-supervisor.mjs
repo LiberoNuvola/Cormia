@@ -164,6 +164,65 @@ function makeId(factory, label) {
   return value;
 }
 
+function validateEffectRecoveryOutcome(value, registration, task) {
+  if (!hasOnlyDataKeys(value, [
+    "projectRef", "taskRef", "reconciledCount", "results"
+  ]) ||
+      value.projectRef !== registration.projectRef ||
+      value.taskRef !== task.taskRef ||
+      !Number.isSafeInteger(value.reconciledCount) ||
+      value.reconciledCount < 0 ||
+      value.reconciledCount > 250_000 ||
+      !Array.isArray(value.results) ||
+      value.results.length !== value.reconciledCount ||
+      value.results.length > 250_000) {
+    throw new ProjectSupervisorError(
+      "Host effect recovery returned an invalid or cross-project result.",
+      "PROJECT_SUPERVISOR_EFFECT_RECOVERY_OUTCOME_INVALID"
+    );
+  }
+
+  const effectRefs = new Set();
+  const evidenceRefs = new Set();
+  const results = value.results.map(item => {
+    if (!hasOnlyDataKeys(item, [
+      "effectRef", "relativePath", "classification",
+      "observationStatus", "observedSha256", "evidenceRef"
+    ]) ||
+        !isText(item.effectRef, 512) ||
+        !isText(item.relativePath, 512) ||
+        !["confirmed_complete", "safe_to_retry", "blocked"].includes(item.classification) ||
+        !["file", "absent", "unavailable"].includes(item.observationStatus) ||
+        !(item.observedSha256 === null ||
+          (typeof item.observedSha256 === "string" && /^[a-f0-9]{64}$/.test(item.observedSha256))) ||
+        !isText(item.evidenceRef, 512) ||
+        !/^task-effect:sha256:[a-f0-9]{64}$/.test(item.evidenceRef) ||
+        (item.classification === "confirmed_complete" &&
+          (item.observationStatus !== "file" || item.observedSha256 === null)) ||
+        (item.classification === "safe_to_retry" &&
+          (item.observationStatus === "unavailable" ||
+           (item.observationStatus === "file" && item.observedSha256 === null) ||
+           (item.observationStatus === "absent" && item.observedSha256 !== null))) ||
+        effectRefs.has(item.effectRef) ||
+        evidenceRefs.has(item.evidenceRef)) {
+      throw new ProjectSupervisorError(
+        "Host effect recovery returned an invalid receipt classification.",
+        "PROJECT_SUPERVISOR_EFFECT_RECOVERY_OUTCOME_INVALID"
+      );
+    }
+    effectRefs.add(item.effectRef);
+    evidenceRefs.add(item.evidenceRef);
+    return Object.freeze({ ...item });
+  });
+
+  return Object.freeze({
+    projectRef: value.projectRef,
+    taskRef: value.taskRef,
+    reconciledCount: value.reconciledCount,
+    results: Object.freeze(results)
+  });
+}
+
 export function createProjectSupervisor({
   projectStores,
   runtimeRegistry,
@@ -236,6 +295,18 @@ export function createProjectSupervisor({
          typeof entry.effectReceiptVerifier.verifyTaskEffectEvidence !== "function")) {
       throw new TypeError("Each effect receipt verifier must be a host-owned port bound to its project.");
     }
+    if (entry.effectRecovery !== undefined &&
+        (!hasOnlyDataKeys(entry.effectRecovery, [
+          "contractVersion", "projectRef", "reconcileTaskEffects"
+        ]) ||
+         entry.effectRecovery.contractVersion !== "cormia.task-worktree-effect-recovery/0.1" ||
+         entry.effectRecovery.projectRef !== entry.projectRef ||
+         typeof entry.effectRecovery.reconcileTaskEffects !== "function")) {
+      throw new TypeError("Each effect recovery port must be a host-owned port bound to its project.");
+    }
+    if (entry.effectReceiptVerifier !== undefined && entry.effectRecovery === undefined) {
+      throw new TypeError("A project effect receipt verifier requires startup effect recovery.");
+    }
     if (byProject.has(entry.projectRef)) {
       throw new TypeError("Duplicate task store registration for " + entry.projectRef + ".");
     }
@@ -250,7 +321,10 @@ export function createProjectSupervisor({
       maxConcurrency: validConcurrency(entry.maxConcurrency ?? 1, "project maxConcurrency"),
       effectReceiptVerifier: entry.effectReceiptVerifier === undefined
         ? null
-        : Object.freeze({ ...entry.effectReceiptVerifier })
+        : Object.freeze({ ...entry.effectReceiptVerifier }),
+      effectRecovery: entry.effectRecovery === undefined
+        ? null
+        : Object.freeze({ ...entry.effectRecovery })
     });
     registrations.push(registration);
     byProject.set(entry.projectRef, registration);
@@ -549,6 +623,39 @@ export function createProjectSupervisor({
       try {
         for (const registration of registrations) {
           const snapshot = await registration.taskStore.read();
+          const interruptedTasks = snapshot.tasks.filter(task =>
+            task.state === "running" || task.state === "recovery_required"
+          );
+          const effectRecoveryResults = [];
+
+          // Reconcile host-journaled filesystem effects before changing task
+          // state or allowing the Supervisor to schedule new work. This is a
+          // classification-only phase: it never chooses a Task Store recovery
+          // decision and never replays a task automatically.
+          if (registration.effectRecovery) {
+            for (const task of interruptedTasks) {
+              let rawRecovery;
+              try {
+                rawRecovery = await registration.effectRecovery.reconcileTaskEffects({
+                  taskRef: task.taskRef,
+                  actorRef,
+                  reasonCode: "supervisor_startup_effect_reconciliation"
+                });
+              } catch {
+                throw new ProjectSupervisorError(
+                  "Host effect reconciliation failed before task recovery.",
+                  "PROJECT_SUPERVISOR_EFFECT_RECOVERY_FAILED"
+                );
+              }
+              const result = validateEffectRecoveryOutcome(rawRecovery, registration, task);
+              effectRecoveryResults.push(Object.freeze({
+                taskRef: task.taskRef,
+                attempt: task.attempt,
+                ...result
+              }));
+            }
+          }
+
           const result = await registration.taskStore.recoverInterruptedTasks({
             expectedRevision: snapshot.revision,
             actorRef,
@@ -557,7 +664,10 @@ export function createProjectSupervisor({
           });
           recovered.push(Object.freeze({
             projectRef: registration.projectRef,
-            taskRefs: result.recovered
+            taskRefs: result.recovered,
+            ...(registration.effectRecovery === null ? {} : {
+              effectRecovery: Object.freeze(effectRecoveryResults)
+            })
           }));
         }
         started = true;

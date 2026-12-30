@@ -781,7 +781,8 @@ test("the unified G2 Project Runtime runs under the existing Supervisor and dura
         projectRef: PROJECT_REF,
         taskStore: store,
         maxConcurrency: 1,
-        effectReceiptVerifier: h.composition.effectReceiptVerifier
+        effectReceiptVerifier: h.composition.effectReceiptVerifier,
+        effectRecovery: h.composition.effectRecovery
       }],
       taskRoutingProvider,
       supervisorLockPath: path.join(h.tempRoot, "supervisor.lock"),
@@ -935,3 +936,30 @@ test("one Project Runtime composes list/read/create/replace/test behind one Brok
   }
 });
 
+test("startup effect recovery is a no-op for tasks without pending effects and does not create a worktree", async () => {
+  const h = await makeHarness({
+    requestedOperations: ["workspace.list", "workspace.read", "workspace.create", "workspace.replace"],
+    writePolicy: {
+      creatableFiles: ["generated/module.mjs"],
+      replaceableFiles: ["README.md"]
+    }
+  });
+  try {
+    assert.equal(h.composition.effectRecovery.contractVersion,
+      "cormia.task-worktree-effect-recovery/0.1");
+    const result = await h.composition.effectRecovery.reconcileTaskEffects({
+      taskRef: TASK_REF,
+      actorRef: "actor:supervisor-startup-test",
+      reasonCode: "supervisor_startup_effect_reconciliation"
+    });
+    assert.deepEqual(result, {
+      projectRef: PROJECT_REF,
+      taskRef: TASK_REF,
+      reconciledCount: 0,
+      results: []
+    });
+    await assert.rejects(access(h.worktreeBasePath), { code: "ENOENT" });
+  } finally {
+    await h.cleanup();
+  }
+});

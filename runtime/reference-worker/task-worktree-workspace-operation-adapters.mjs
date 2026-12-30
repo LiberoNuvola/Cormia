@@ -447,6 +447,15 @@ export function createTaskWorktreeEffectReconciler({
     if (!isText(taskRef, 256) || !isText(actorRef, 512) || !isText(reasonCode, 128)) {
       throw new TypeError("Effect reconciliation host context is invalid.");
     }
+    const pending = await effectJournal.listPending({ taskRef });
+    if (pending.length === 0) {
+      return Object.freeze({
+        projectRef: worktreeManager.projectRef,
+        taskRef,
+        reconciledCount: 0,
+        results: Object.freeze([])
+      });
+    }
     const workspace = await worktreeManager.resolveTaskWorkspace({ taskRef });
     if (workspace.projectRef !== worktreeManager.projectRef ||
         workspace.taskRef !== taskRef ||
@@ -457,7 +466,6 @@ export function createTaskWorktreeEffectReconciler({
         !sameCanonicalPath(await realpath(workspace.projectRootPath), workspace.projectRootPath)) {
       throw new TaskWorkspaceOperationError("TASK_WORKSPACE_RUNTIME_BINDING_MISMATCH");
     }
-    const pending = await effectJournal.listPending({ taskRef });
     const results = [];
     for (const intent of pending) {
       const observed = await observeTarget(workspace.projectRootPath, intent.relativePath);

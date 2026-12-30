@@ -713,7 +713,12 @@ export function createTaskWorktreeProjectRuntimeComposition(options = {}) {
     prepareTaskWorkspace,
     removeTaskWorkspace,
     ...(reconcilePendingTaskEffects === null ? {} : {
-      reconcilePendingTaskEffects: taskRef => reconcilePendingTaskEffects({ taskRef })
+      reconcilePendingTaskEffects: taskRef => reconcilePendingTaskEffects({ taskRef }),
+      effectRecovery: Object.freeze({
+        contractVersion: "cormia.task-worktree-effect-recovery/0.1",
+        projectRef,
+        reconcileTaskEffects: command => reconcilePendingTaskEffects(command)
+      })
     }),
     ...(effectJournal === undefined ? {} : {
       effectReceiptVerifier: Object.freeze({

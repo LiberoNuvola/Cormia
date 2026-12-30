@@ -98,7 +98,8 @@ function makeSupervisor(env, {
   perProjectConcurrency = { [PROJECT_A]: 1, [PROJECT_B]: 1 },
   routeOverride,
   lockPath = env.supervisorLockPath,
-  effectReceiptVerifier
+  effectReceiptVerifier,
+  effectRecovery
 } = {}) {
   return createProjectSupervisor({
     projectStores: [
@@ -106,7 +107,8 @@ function makeSupervisor(env, {
         projectRef: PROJECT_A,
         taskStore: env.stores.get(PROJECT_A),
         maxConcurrency: perProjectConcurrency[PROJECT_A] ?? 1,
-        ...(effectReceiptVerifier === undefined ? {} : { effectReceiptVerifier })
+        ...(effectReceiptVerifier === undefined ? {} : { effectReceiptVerifier }),
+        ...(effectRecovery === undefined ? {} : { effectRecovery })
       },
       {
         projectRef: PROJECT_B,
@@ -276,7 +278,35 @@ test("Supervisor startup recovers interrupted attempts and never auto-replays th
     });
 
     let executions = 0;
+    let reconciliations = 0;
     const supervisor = makeSupervisor(env, {
+      effectRecovery: {
+        contractVersion: "cormia.task-worktree-effect-recovery/0.1",
+        projectRef: PROJECT_A,
+        async reconcileTaskEffects({ taskRef, actorRef, reasonCode }) {
+          reconciliations += 1;
+          assert.equal(taskRef, TASK_A1);
+          assert.equal(actorRef, "actor:cormia-supervisor");
+          assert.equal(reasonCode, "supervisor_startup_effect_reconciliation");
+          const beforeRecovery = (await store.read()).tasks[0];
+          assert.equal(beforeRecovery.state, "running",
+            "effect reconciliation precedes the Task Store interrupted transition");
+          assert.equal(beforeRecovery.attempt, 1);
+          return {
+            projectRef: PROJECT_A,
+            taskRef,
+            reconciledCount: 1,
+            results: [{
+              effectRef: "effect:simulated-crash",
+              relativePath: "generated/module.mjs",
+              classification: "safe_to_retry",
+              observationStatus: "absent",
+              observedSha256: null,
+              evidenceRef: "task-effect:sha256:" + "f".repeat(64)
+            }]
+          };
+        }
+      },
       taskExecutor: {
         async executeTask() {
           executions += 1;
@@ -286,6 +316,11 @@ test("Supervisor startup recovers interrupted attempts and never auto-replays th
     });
     const started = await supervisor.start();
     assert.deepEqual(started.recovered[0].taskRefs, [TASK_A1]);
+    assert.equal(reconciliations, 1);
+    assert.deepEqual(started.recovered[0].effectRecovery.map(item => ({
+      taskRef: item.taskRef, attempt: item.attempt,
+      classification: item.results[0].classification
+    })), [{ taskRef: TASK_A1, attempt: 1, classification: "safe_to_retry" }]);
     assert.equal((await store.read()).tasks[0].state, "recovery_required");
     assert.equal((await supervisor.runCycle()).scheduledCount, 0);
     assert.equal(executions, 0);
@@ -482,6 +517,18 @@ test("Supervisor refuses plan retirement when Task Store evidence is not backed 
     };
     const supervisor = makeSupervisor(env, {
       effectReceiptVerifier,
+      effectRecovery: {
+      contractVersion: "cormia.task-worktree-effect-recovery/0.1",
+      projectRef: PROJECT_A,
+      async reconcileTaskEffects({ taskRef }) {
+        return {
+          projectRef: PROJECT_A,
+          taskRef,
+          reconciledCount: 0,
+          results: []
+        };
+      }
+    },
       taskExecutor: {
         async executeTask(context) {
           const prepared = await context.preparePlan({ contractVersion: "fixture", steps: [] });
@@ -535,6 +582,18 @@ test("Supervisor preserves read-only plan retirement through a no_external_effec
     };
     const supervisor = makeSupervisor(env, {
       effectReceiptVerifier,
+      effectRecovery: {
+      contractVersion: "cormia.task-worktree-effect-recovery/0.1",
+      projectRef: PROJECT_A,
+      async reconcileTaskEffects({ taskRef }) {
+        return {
+          projectRef: PROJECT_A,
+          taskRef,
+          reconciledCount: 0,
+          results: []
+        };
+      }
+    },
       taskExecutor: {
         async executeTask(context) {
           const prepared = await context.preparePlan({ contractVersion: "fixture", steps: [] });
@@ -566,6 +625,71 @@ test("Supervisor preserves read-only plan retirement through a no_external_effec
     assert.deepEqual(verificationCalls[0].evidenceRefs, ["evidence:read-only-plan:" + TASK_A1]);
     assert.equal(env.registryCalls.some(call => call.method === "release"), true);
     await supervisor.stop();
+  } finally {
+    await env.cleanup();
+  }
+});
+
+test("Supervisor startup fails closed when host effect reconciliation cannot inspect a pending effect", async () => {
+  const env = await makeEnvironment();
+  try {
+    const store = env.stores.get(PROJECT_A);
+    await enqueue(store, TASK_A1, MANIFEST_A, 0);
+    await store.claim({
+      taskRef: TASK_A1,
+      workerRef: "worker:crashed-before-effect-recovery",
+      expectedRevision: 1,
+      actorRef: "actor:old-supervisor",
+      reasonCode: "claim_before_crash"
+    });
+
+    const failed = makeSupervisor(env, {
+      effectRecovery: {
+        contractVersion: "cormia.task-worktree-effect-recovery/0.1",
+        projectRef: PROJECT_A,
+        async reconcileTaskEffects() {
+          throw Object.assign(new Error("workspace cannot be observed"), {
+            code: "TASK_WORKSPACE_RUNTIME_BINDING_MISMATCH"
+          });
+        }
+      }
+    });
+    await assert.rejects(
+      failed.start(),
+      { code: "PROJECT_SUPERVISOR_STARTUP_RECOVERY_FAILED" }
+    );
+    assert.equal((await store.read()).tasks[0].state, "running",
+      "Task Store transition is not written until effect reconciliation succeeds");
+
+    const recovered = makeSupervisor(env, {
+      effectRecovery: {
+        contractVersion: "cormia.task-worktree-effect-recovery/0.1",
+        projectRef: PROJECT_A,
+        async reconcileTaskEffects({ taskRef }) {
+          return { projectRef: PROJECT_A, taskRef, reconciledCount: 0, results: [] };
+        }
+      }
+    });
+    const started = await recovered.start();
+    assert.deepEqual(started.recovered[0].taskRefs, [TASK_A1]);
+    assert.equal((await store.read()).tasks[0].state, "recovery_required");
+    assert.equal((await recovered.runCycle()).scheduledCount, 0);
+    await recovered.stop();
+  } finally {
+    await env.cleanup();
+  }
+});
+
+test("Supervisor rejects a receipt verifier without its matching startup effect recovery port", async () => {
+  const env = await makeEnvironment();
+  try {
+    assert.throws(() => makeSupervisor(env, {
+      effectReceiptVerifier: {
+        contractVersion: "cormia.task-worktree-effect-receipt-verifier/0.1",
+        projectRef: PROJECT_A,
+        async verifyTaskEffectEvidence() { return { verified: true, effectCount: 0 }; }
+      }
+    }), /requires startup effect recovery/);
   } finally {
     await env.cleanup();
   }
