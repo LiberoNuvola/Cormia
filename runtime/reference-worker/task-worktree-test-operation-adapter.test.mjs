@@ -2,7 +2,7 @@ import test from "node:test";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, writeFile, symlink, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, writeFile, realpath, symlink, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
@@ -182,7 +182,7 @@ test("test adapter mounts the project subroot and holds the G2 operation lease f
       async run(input) {
         invocation = input;
         assert.equal(leaseHeld, true);
-        assert.equal(input.workspace.rootPath, projectRootPath);
+        assert.equal(input.workspace.rootPath, await realpath(projectRootPath));
         assert.equal(input.workspace.rootPath === workspace.rootPath, false);
         input.assertResourceActive();
         return {

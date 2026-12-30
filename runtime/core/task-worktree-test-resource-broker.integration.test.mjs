@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, writeFile, realpath, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
@@ -116,8 +116,8 @@ test("Project Runtime Broker dispatches workspace.test under the existing local 
         state.runnerInvoked = true;
         assert.equal(profile.executionProfileId, PROFILE.executionProfileId);
         assert.notEqual(resolvedWorkspace, workspace);
-        assert.equal(resolvedWorkspace.rootPath, projectRootPath);
-        assert.equal(resolvedWorkspace.rootPath, workspace.projectRootPath);
+        assert.equal(resolvedWorkspace.rootPath, await realpath(projectRootPath));
+        assert.equal(resolvedWorkspace.rootPath, await realpath(workspace.projectRootPath));
         assertResourceActive();
         return {
           runner: "docker-node-test",
