@@ -122,8 +122,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Docker Engine could not pull the Windows Server 2022 Nano Server image.' }
           $image = docker image inspect --format '{{index .RepoDigests 0}}' mcr.microsoft.com/windows/nanoserver:ltsc2022
           if ($LASTEXITCODE -ne 0) { throw 'Windows Nano Server image digest inspection failed.' }
-          if ($image -notmatch '^mcr\.microsoft\.com/windows/nanoserver@sha256:[a-f0-9]{64}
-) {
+          if ($image -notmatch '^mcr[.]microsoft[.]com/windows/nanoserver@sha256:[a-f0-9]{64}$') {
             throw "Docker returned an invalid immutable Windows image reference: $image"
           }
           Add-Content -Path $env:GITHUB_ENV -Value "CORMIA_DOCKER_WINDOWS_IMAGE=$image" -Encoding utf8
