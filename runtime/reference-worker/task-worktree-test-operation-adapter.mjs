@@ -16,6 +16,7 @@ import { lstat, realpath } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
+import { terminateDockerCliProcess } from "../host/docker-cli-process-lifecycle.mjs";
 
 const execFile = promisify(execFileCallback);
 const IMAGE_DIGEST = /^[A-Za-z0-9._/-]+@sha256:[a-f0-9]{64}$/;
@@ -635,6 +636,7 @@ export function createDockerTaskExecutionRecoveryAdapter({
   dockerExecutable = "docker",
   stopGraceMs = 2_000,
   processPort,
+  processLifecycle,
   executionJournal
 } = {}) {
   if (!isText(dockerExecutable, 2_048) ||
@@ -657,6 +659,21 @@ export function createDockerTaskExecutionRecoveryAdapter({
     throw new TypeError("Docker execution recovery process port is invalid.");
   }
   const executeFile = hostProcessPort.execFile;
+  // The custom processPort path is a deterministic contract-test seam only.
+  // Real hosts must prove CLI process ownership and termination using the OS.
+  const processLifecyclePort = processLifecycle === undefined
+    ? processPort === undefined
+      ? Object.freeze({ terminateDockerCliProcess })
+      : Object.freeze({
+          async terminateDockerCliProcess() {
+            return Object.freeze({ status: "already_exited", reasonCode: "TEST_PROCESS_PORT_ASSUMES_NO_ORPHAN_CLI" });
+          }
+        })
+    : processLifecycle;
+  if (!exactDataObject(processLifecyclePort, ["terminateDockerCliProcess"]) ||
+      typeof processLifecyclePort.terminateDockerCliProcess !== "function") {
+    throw new TypeError("Docker CLI process lifecycle port is invalid.");
+  }
 
   async function requireLocalContext() {
     let host;
@@ -816,6 +833,57 @@ export function createDockerTaskExecutionRecoveryAdapter({
         const knownContainerId = execution.terminal?.containerId ??
           execution.reconciled?.containerId ?? null;
 
+        // A start request without a durable CLI PID receipt is ambiguous: the
+        // host may have spawned Docker immediately before crashing. Do not
+        // inspect, stop or remove anything without a process identity to check.
+        if (!execution.quiescent && execution.startRequested && !execution.cliStarted) {
+          results.push(Object.freeze({
+            executionRef,
+            quiescent: false,
+            outcomeKnown: false,
+            classification: "blocked",
+            reasonCode: "DOCKER_CLI_PROCESS_RECEIPT_MISSING"
+          }));
+          continue;
+        }
+
+        if (execution.cliStarted) {
+          let processResult;
+          try {
+            processResult = await processLifecyclePort.terminateDockerCliProcess({
+              pid: execution.cliStarted.dockerCliPid,
+              executionRef,
+              containerName: execution.intent.containerName,
+              imageDigest: execution.intent.imageDigest,
+              expectedLabels: {
+                "cormia.execution-ref": executionRef,
+                "cormia.project-ref": execution.intent.projectRef,
+                "cormia.task-ref": execution.intent.taskRef,
+                "cormia.manifest-digest": execution.intent.manifestDigest,
+                "cormia.attempt": String(execution.intent.attempt),
+                "cormia.plan-ref": execution.intent.planRef,
+                "cormia.plan-digest": execution.intent.planDigest,
+                "cormia.step-ref": execution.intent.stepRef,
+                "cormia.image-digest": execution.intent.imageDigest
+              },
+              graceMs: stopGraceMs
+            });
+          } catch {
+            processResult = null;
+          }
+          if (!processResult ||
+              !["already_exited", "terminated", "pid_reused"].includes(processResult.status)) {
+            results.push(Object.freeze({
+              executionRef,
+              quiescent: false,
+              outcomeKnown: false,
+              classification: "blocked",
+              reasonCode: processResult?.reasonCode ?? "DOCKER_CLI_PROCESS_IDENTITY_UNVERIFIED"
+            }));
+            continue;
+          }
+        }
+
         if (execution.quiescent) {
           const ids = await listByExecution(executionRef);
           if (ids.length > 1) {
@@ -914,17 +982,6 @@ export function createDockerTaskExecutionRecoveryAdapter({
             outcomeKnown: false,
             classification: "blocked",
             reasonCode: "DOCKER_CONTAINER_STOP_NOT_CONFIRMED"
-          }));
-          continue;
-        }
-
-        if (container.State.Status === "created" && execution.cliStarted) {
-          results.push(Object.freeze({
-            executionRef,
-            quiescent: false,
-            outcomeKnown: false,
-            classification: "blocked",
-            reasonCode: "DOCKER_CREATED_CONTAINER_WITH_UNVERIFIED_CLI_PROCESS"
           }));
           continue;
         }
