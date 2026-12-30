@@ -689,12 +689,14 @@ export function createDockerTaskExecutionJournal({
           );
         }
         if (current.cliReconciled) {
-          if (current.cliReconciled.dockerCliPid === command.dockerCliPid &&
-              current.cliReconciled.processStatus === command.processStatus) {
+          if (current.cliReconciled.dockerCliPid === command.dockerCliPid) {
+            // Any accepted processStatus is positive proof that the original
+            // process no longer owns this identity. Preserve the first durable
+            // observation; later recovery attempts are idempotent.
             return Object.freeze({ appended: false, duplicate: true, event: current.cliReconciled });
           }
           throw new DockerTaskExecutionJournalError(
-            "Docker CLI process has conflicting reconciliation evidence.",
+            "Docker CLI process reconciliation refers to a different PID.",
             "DOCKER_EXECUTION_CLI_PROCESS_ALREADY_RECONCILED"
           );
         }
