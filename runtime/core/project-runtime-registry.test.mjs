@@ -44,7 +44,9 @@ function makeRuntime({
   manifestDigest,
   planRef,
   dispatches,
-  rejectOtherTasks = true
+  rejectOtherTasks = true,
+  maxPlanRecords = 10_000,
+  idFactory = undefined
 }) {
   const task = Object.freeze({
     taskId: taskRef,
@@ -124,11 +126,12 @@ function makeRuntime({
       }
     },
     clock: () => new Date(NOW),
-    idFactory: () => planRef
+    ...(idFactory === undefined ? { idFactory: () => planRef } : { idFactory }),
+    maxPlanRecords
   });
 }
 
-function makeRegistry({ routeMap, runtimes, resolveRouteOverride } = {}) {
+function makeRegistry({ routeMap, runtimes, resolveRouteOverride, maxPlanBindings = 10_000 } = {}) {
   return createProjectRuntimeRegistry({
     projectRuntimes: runtimes,
     taskRoutingProvider: {
@@ -136,7 +139,8 @@ function makeRegistry({ routeMap, runtimes, resolveRouteOverride } = {}) {
         if (resolveRouteOverride) return resolveRouteOverride(taskRef);
         return routeMap.get(taskRef) ?? null;
       }
-    }
+    },
+    maxPlanBindings
   });
 }
 
@@ -190,6 +194,76 @@ test("one registry routes tasks to isolated project runtimes without caller-sele
     { projectRef: PROJECT_A, taskRef: TASK_A, operation: "workspace.list" },
     { projectRef: PROJECT_B, taskRef: TASK_B, operation: "workspace.list" }
   ]);
+});
+
+test("registry retires oldest terminal bindings and preserves READY plans at capacity", async () => {
+  let sequence = 0;
+  const dispatches = [];
+  const runtime = makeRuntime({
+    projectRef: PROJECT_A,
+    taskRef: TASK_A,
+    manifestDigest: DIGEST_A,
+    planRef: "plan:registry-bounded",
+    dispatches,
+    maxPlanRecords: 2,
+    idFactory: () => "plan:registry-bounded:" + (++sequence)
+  });
+  const registry = makeRegistry({
+    routeMap: new Map([[TASK_A, route(TASK_A, PROJECT_A, DIGEST_A, ROUTE_A)]]),
+    runtimes: [{ projectRef: PROJECT_A, runtime }],
+    maxPlanBindings: 2
+  });
+
+  const first = await registry.prepareTaskPlan({ taskRef: TASK_A, proposal: proposal() });
+  const second = await registry.prepareTaskPlan({ taskRef: TASK_A, proposal: proposal() });
+  assert.equal(first.accepted, true);
+  assert.equal(second.accepted, true);
+
+  const firstResult = await registry.executeTaskPlan({
+    taskRef: TASK_A, planRef: first.planRef, expectedPlanDigest: first.planDigest
+  });
+  assert.equal(firstResult.executed, true);
+  assert.equal(registry.getTaskPlanStatus({ taskRef: TASK_A, planRef: first.planRef }).state, "COMPLETED");
+
+  const third = await registry.prepareTaskPlan({ taskRef: TASK_A, proposal: proposal() });
+  assert.equal(third.accepted, true);
+  assert.equal(registry.getTaskPlanStatus({ taskRef: TASK_A, planRef: first.planRef }), null);
+  assert.equal(registry.getTaskPlanStatus({ taskRef: TASK_A, planRef: second.planRef }).state, "READY");
+
+  const secondResult = await registry.executeTaskPlan({
+    taskRef: TASK_A, planRef: second.planRef, expectedPlanDigest: second.planDigest
+  });
+  const thirdResult = await registry.executeTaskPlan({
+    taskRef: TASK_A, planRef: third.planRef, expectedPlanDigest: third.planDigest
+  });
+  assert.equal(secondResult.executed, true);
+  assert.equal(thirdResult.executed, true);
+  assert.equal(registry.getTaskPlanStatus({ taskRef: TASK_A, planRef: first.planRef }), null);
+});
+
+test("registry refuses capacity when no terminal binding can be safely retired", async () => {
+  let sequence = 0;
+  const dispatches = [];
+  const runtime = makeRuntime({
+    projectRef: PROJECT_A,
+    taskRef: TASK_A,
+    manifestDigest: DIGEST_A,
+    planRef: "plan:registry-active",
+    dispatches,
+    maxPlanRecords: 1,
+    idFactory: () => "plan:registry-active:" + (++sequence)
+  });
+  const registry = makeRegistry({
+    routeMap: new Map([[TASK_A, route(TASK_A, PROJECT_A, DIGEST_A, ROUTE_A)]]),
+    runtimes: [{ projectRef: PROJECT_A, runtime }],
+    maxPlanBindings: 1
+  });
+  const ready = await registry.prepareTaskPlan({ taskRef: TASK_A, proposal: proposal() });
+  const rejected = await registry.prepareTaskPlan({ taskRef: TASK_A, proposal: proposal() });
+  assert.equal(ready.accepted, true);
+  assert.equal(rejected.accepted, false);
+  assert.equal(rejected.reason, "PROJECT_RUNTIME_PLAN_BINDING_CAPACITY_REACHED");
+  assert.equal(registry.getTaskPlanStatus({ taskRef: TASK_A, planRef: ready.planRef }).state, "READY");
 });
 
 test("request cannot nominate a projectRef or add unrecognized routing fields", async () => {

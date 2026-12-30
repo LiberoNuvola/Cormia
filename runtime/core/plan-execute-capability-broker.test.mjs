@@ -268,6 +268,7 @@ function fixture({
   requirement = { required: false },
   resourceProvider,
   adapterOverrides = {},
+  maxPlanRecords = 10_000,
   idFactory = (() => {
     let counter = 0;
     return () => "plan:broker-test:" + (++counter);
@@ -333,7 +334,8 @@ function fixture({
     resourceProvider,
     operationAdapters,
     clock: () => state.now,
-    idFactory
+    idFactory,
+    maxPlanRecords
   });
 
   return { broker, state };
@@ -371,6 +373,96 @@ test("PLAN validates an inert proposal without dispatch; EXECUTE dispatches only
     relativePath: "src/index.mjs"
   });
   assert.equal(broker.getPlanStatus(prepared.planRef).state, "COMPLETED");
+});
+
+test("broker retires only terminal records to keep plan retention bounded", async () => {
+  let sequence = 0;
+  const { broker } = fixture({
+    maxPlanRecords: 2,
+    idFactory: () => "plan:bounded:" + (++sequence)
+  });
+  const first = await broker.preparePlan({
+    taskRef: "task:broker-test-1",
+    proposal: proposal([readStep()])
+  });
+  const second = await broker.preparePlan({
+    taskRef: "task:broker-test-1",
+    proposal: proposal([readStep()])
+  });
+  assert.equal(first.accepted, true);
+  assert.equal(second.accepted, true);
+
+  const firstResult = await broker.executePlan({
+    planRef: first.planRef,
+    expectedPlanDigest: first.planDigest
+  });
+  assert.equal(firstResult.executed, true);
+
+  const third = await broker.preparePlan({
+    taskRef: "task:broker-test-1",
+    proposal: proposal([readStep()])
+  });
+  assert.equal(third.accepted, true);
+  assert.equal(broker.getPlanStatus(first.planRef), null);
+  assert.equal(broker.getPlanStatus(second.planRef).state, "READY");
+
+  const secondResult = await broker.executePlan({
+    planRef: second.planRef,
+    expectedPlanDigest: second.planDigest
+  });
+  const thirdResult = await broker.executePlan({
+    planRef: third.planRef,
+    expectedPlanDigest: third.planDigest
+  });
+  assert.equal(secondResult.executed, true);
+  assert.equal(thirdResult.executed, true);
+});
+
+test("broker fails closed rather than evicting READY or EXECUTING plan records", async () => {
+  let sequence = 0;
+  const { broker } = fixture({
+    maxPlanRecords: 1,
+    idFactory: () => "plan:active-capacity:" + (++sequence)
+  });
+  const ready = await broker.preparePlan({
+    taskRef: "task:broker-test-1",
+    proposal: proposal([readStep()])
+  });
+  const rejected = await broker.preparePlan({
+    taskRef: "task:broker-test-1",
+    proposal: proposal([readStep()])
+  });
+  assert.equal(ready.accepted, true);
+  assert.equal(rejected.accepted, false);
+  assert.equal(rejected.reason, "PLAN_RECORD_CAPACITY_REACHED");
+  assert.equal(broker.getPlanStatus(ready.planRef).state, "READY");
+});
+
+test("explicit plan retirement rejects nonterminal plans and accepts terminal plans", async () => {
+  const { broker } = fixture();
+  const prepared = await broker.preparePlan({
+    taskRef: "task:broker-test-1",
+    proposal: proposal([readStep()])
+  });
+  const before = broker.retirePlan({
+    taskRef: "task:broker-test-1",
+    planRef: prepared.planRef,
+    expectedPlanDigest: prepared.planDigest
+  });
+  assert.equal(before.retired, false);
+  assert.equal(before.reason, "PLAN_NOT_TERMINAL");
+
+  await broker.executePlan({
+    planRef: prepared.planRef,
+    expectedPlanDigest: prepared.planDigest
+  });
+  const after = broker.retirePlan({
+    taskRef: "task:broker-test-1",
+    planRef: prepared.planRef,
+    expectedPlanDigest: prepared.planDigest
+  });
+  assert.equal(after.retired, true);
+  assert.equal(broker.getPlanStatus(prepared.planRef), null);
 });
 
 test("model proposal for a protected operation is denied with zero dispatches", async () => {

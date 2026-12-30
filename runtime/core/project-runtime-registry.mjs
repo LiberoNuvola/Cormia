@@ -106,7 +106,8 @@ export function createProjectRuntime({
   idFactory,
   maxSteps,
   maxPlanBytes,
-  maxResultBytes
+  maxResultBytes,
+  maxPlanRecords
 } = {}) {
   if (!isText(projectRef, MAX_PROJECT_REF_LENGTH)) {
     throw new TypeError("projectRef must be a host-resolved non-empty reference.");
@@ -126,7 +127,8 @@ export function createProjectRuntime({
     ...(idFactory === undefined ? {} : { idFactory }),
     ...(maxSteps === undefined ? {} : { maxSteps }),
     ...(maxPlanBytes === undefined ? {} : { maxPlanBytes }),
-    ...(maxResultBytes === undefined ? {} : { maxResultBytes })
+    ...(maxResultBytes === undefined ? {} : { maxResultBytes }),
+    ...(maxPlanRecords === undefined ? {} : { maxPlanRecords })
   });
 
   async function preparePlan(command) {
@@ -161,6 +163,22 @@ export function createProjectRuntime({
     });
   }
 
+  function retirePlan(command) {
+    if (!hasExactDataKeys(command, ["taskRef", "planRef", "expectedPlanDigest"]) ||
+        !isText(command.taskRef, MAX_TASK_REF_LENGTH) ||
+        !isText(command.planRef, MAX_TASK_REF_LENGTH) ||
+        typeof command.expectedPlanDigest !== "string" ||
+        !DIGEST_PATTERN.test(command.expectedPlanDigest)) {
+      return Object.freeze({ retired: false, reason: "PROJECT_RUNTIME_RETIRE_COMMAND_INVALID" });
+    }
+    const status = broker.getPlanStatus(command.planRef);
+    if (!status || status.taskRef !== command.taskRef ||
+        status.planDigest !== command.expectedPlanDigest) {
+      return Object.freeze({ retired: false, reason: "PROJECT_RUNTIME_PLAN_BINDING_MISMATCH" });
+    }
+    return broker.retirePlan(command);
+  }
+
   function getPlanStatus(command) {
     if (!hasExactDataKeys(command, ["taskRef", "planRef"]) ||
         !isText(command.taskRef, MAX_TASK_REF_LENGTH) ||
@@ -176,7 +194,8 @@ export function createProjectRuntime({
     projectRef,
     preparePlan,
     executePlan,
-    getPlanStatus
+    getPlanStatus,
+    retirePlan
   });
 }
 
@@ -213,7 +232,8 @@ export function createProjectRuntimeRegistry({
         registration.runtime.projectRef !== registration.projectRef ||
         typeof registration.runtime.preparePlan !== "function" ||
         typeof registration.runtime.executePlan !== "function" ||
-        typeof registration.runtime.getPlanStatus !== "function") {
+        typeof registration.runtime.getPlanStatus !== "function" ||
+        typeof registration.runtime.retirePlan !== "function") {
       throw new TypeError("Each host registration must bind one valid Project Runtime to its projectRef.");
     }
     if (runtimes.has(registration.projectRef)) {
@@ -236,6 +256,33 @@ export function createProjectRuntimeRegistry({
     return { ok: true, route };
   }
 
+  async function makePlanBindingRoom() {
+    if (planBindings.size < maxPlanBindings) return true;
+    // Registry bindings duplicate the Broker's plan index. Reclaim only
+    // records whose Broker state is already terminal; never evict READY or
+    // EXECUTING plans to make a new slot.
+    for (const [planRef, binding] of planBindings) {
+      const runtime = runtimes.get(binding.projectRef);
+      const status = runtime?.getPlanStatus({ taskRef: binding.taskRef, planRef });
+      if (!status) {
+        planBindings.delete(planRef); // Broker already retired this record.
+      } else if (status.taskRef === binding.taskRef &&
+          status.planDigest === binding.planDigest &&
+          (status.state === "COMPLETED" || status.state === "FAILED")) {
+        const retired = runtime.retirePlan({
+          taskRef: binding.taskRef,
+          planRef,
+          expectedPlanDigest: binding.planDigest
+        });
+        if (retired?.retired === true || !runtime.getPlanStatus({ taskRef: binding.taskRef, planRef })) {
+          planBindings.delete(planRef);
+        }
+      }
+      if (planBindings.size < maxPlanBindings) return true;
+    }
+    return planBindings.size < maxPlanBindings;
+  }
+
   async function prepareTaskPlan(command) {
     if (!hasExactDataKeys(command, ["taskRef", "proposal"]) ||
         !isText(command.taskRef, MAX_TASK_REF_LENGTH)) {
@@ -248,6 +295,11 @@ export function createProjectRuntimeRegistry({
     if (!runtime) return blocked("PROJECT_RUNTIME_NOT_REGISTERED", {
       projectRef: initial.route.projectRef
     });
+    if (!await makePlanBindingRoom()) {
+      return blocked("PROJECT_RUNTIME_PLAN_BINDING_CAPACITY_REACHED", {
+        projectRef: initial.route.projectRef
+      });
+    }
 
     let prepared;
     try {
@@ -287,7 +339,9 @@ export function createProjectRuntimeRegistry({
         projectRef: initial.route.projectRef
       });
     }
-    if (planBindings.size >= maxPlanBindings) {
+    // Preparation can yield while another caller fills the registry. Recheck
+    // capacity after the broker returns; retire only a terminal record.
+    if (planBindings.size >= maxPlanBindings && !await makePlanBindingRoom()) {
       return blocked("PROJECT_RUNTIME_PLAN_BINDING_CAPACITY_REACHED", {
         projectRef: initial.route.projectRef
       });
