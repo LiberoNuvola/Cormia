@@ -450,6 +450,7 @@ export function createTaskWorktreeProjectRuntimeComposition(options = {}) {
     ...(maxDirectoryEntries === undefined ? {} : { maxDirectoryEntries })
   });
   const operationAdapters = { ...readonlyAdapters };
+  let reconcilePendingTaskEffects = null;
 
   if (writePolicyProvider !== undefined) {
     const writeAdapters = createTaskWorktreeWorkspaceOperationAdapters({
@@ -457,6 +458,7 @@ export function createTaskWorktreeProjectRuntimeComposition(options = {}) {
       effectJournal,
       ...(maxWriteFileBytes === undefined ? {} : { maxFileBytes: maxWriteFileBytes })
     });
+    reconcilePendingTaskEffects = writeAdapters.reconcilePendingTaskEffects;
     operationAdapters["workspace.create"] = bindWritePolicy(
       writeAdapters["workspace.create"], writePolicyProvider, "workspace.create"
     );
@@ -705,10 +707,8 @@ export function createTaskWorktreeProjectRuntimeComposition(options = {}) {
     operationIds: Object.freeze(Object.keys(operationAdapters)),
     prepareTaskWorkspace,
     removeTaskWorkspace,
-    ...(writePolicyProvider === undefined ? {} : {
-      reconcilePendingTaskEffects: taskRef => operationAdapters.reconcilePendingTaskEffects({
-        taskRef
-      })
+    ...(reconcilePendingTaskEffects === null ? {} : {
+      reconcilePendingTaskEffects: taskRef => reconcilePendingTaskEffects({ taskRef })
     })
   });
 }
