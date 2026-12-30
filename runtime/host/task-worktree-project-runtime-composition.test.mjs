@@ -681,7 +681,7 @@ test("the unified G2 Project Runtime runs under the existing Supervisor and dura
       {
         operation: "workspace.create",
         relativePath: "generated/module.mjs",
-        input: { path: "generated/module.mjs", content: "export const generated = true;\\n" }
+        input: { path: "generated/module.mjs", content: "export const generated = true;\n" }
       },
       {
         operation: "workspace.replace",
@@ -689,9 +689,9 @@ test("the unified G2 Project Runtime runs under the existing Supervisor and dura
         input: {
           path: "README.md",
           expectedSha256: createHash("sha256")
-            .update("# Runtime-bound README\\nRead through Project Runtime and Broker.\\n", "utf8")
+            .update("# Runtime-bound README\nRead through Project Runtime and Broker.\n", "utf8")
             .digest("hex"),
-          content: "# Runtime-bound README (updated)\\n"
+          content: "# Runtime-bound README (updated)\n"
         }
       },
       {
@@ -770,9 +770,13 @@ test("the unified G2 Project Runtime runs under the existing Supervisor and dura
     assert.equal(started.started, true);
     const cycle = await application.supervisor.runCycle();
     assert.equal(cycle.scheduledCount, 1);
-    assert.equal(cycle.results[0].state, "completed");
+    const supervisorSnapshot = await store.read();
+    assert.equal(cycle.results[0].state, "completed", JSON.stringify({
+      cycle,
+      task: supervisorSnapshot.tasks[0]
+    }));
 
-    const snapshot = await store.read();
+    const snapshot = supervisorSnapshot;
     assert.equal(snapshot.tasks.length, 1);
     assert.equal(snapshot.tasks[0].state, "completed");
     assert.ok(snapshot.tasks[0].checkpointRefs.includes(
@@ -846,7 +850,7 @@ test("one Project Runtime composes list/read/create/replace/test behind one Brok
         {
           operation: "workspace.create",
           relativePath: "generated/module.mjs",
-          input: { path: "generated/module.mjs", content: "export const generated = true;\\n" }
+          input: { path: "generated/module.mjs", content: "export const generated = true;\n" }
         },
         {
           operation: "workspace.replace",
@@ -854,7 +858,7 @@ test("one Project Runtime composes list/read/create/replace/test behind one Brok
           input: {
             path: "README.md",
             expectedSha256,
-            content: "# Runtime-bound README (updated)\\n"
+            content: "# Runtime-bound README (updated)\n"
           }
         },
         {
