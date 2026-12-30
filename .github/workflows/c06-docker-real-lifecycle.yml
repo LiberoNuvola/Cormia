@@ -9,6 +9,14 @@ on:
       - "runtime/host/docker-cli-process-lifecycle.test.mjs"
       - "runtime/reference-worker/task-worktree-test-operation-adapter.mjs"
       - "runtime/reference-worker/task-worktree-test-operation-adapter.test.mjs"
+      - "runtime/core/docker-task-execution-journal.mjs"
+      - "runtime/core/docker-task-execution-journal.test.mjs"
+      - "runtime/host/local-project-application-composition.mjs"
+      - "runtime/host/local-project-application-composition.test.mjs"
+      - "runtime/core/docker-task-execution-journal.mjs"
+      - "runtime/core/docker-task-execution-journal.test.mjs"
+      - "runtime/host/local-project-application-composition.mjs"
+      - "runtime/host/local-project-application-composition.test.mjs"
       - "scripts/smoke-docker-task-worktree-recovery.mjs"
       - ".github/workflows/c06-docker-real-lifecycle.yml"
   pull_request:
@@ -38,8 +46,8 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - name: Run OS process identity and recovery contracts
-        run: node --test runtime/host/docker-cli-process-lifecycle.test.mjs runtime/reference-worker/task-worktree-test-operation-adapter.test.mjs
+      - name: Run process identity, journal, Docker recovery and Supervisor composition contracts
+        run: node --test runtime/host/docker-cli-process-lifecycle.test.mjs runtime/core/docker-task-execution-journal.test.mjs runtime/reference-worker/task-worktree-test-operation-adapter.test.mjs runtime/host/local-project-application-composition.test.mjs
 
   process-identity-windows:
     name: Windows Docker CLI process identity
@@ -52,8 +60,8 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - name: Run OS process identity and recovery contracts
-        run: node --test runtime/host/docker-cli-process-lifecycle.test.mjs runtime/reference-worker/task-worktree-test-operation-adapter.test.mjs
+      - name: Run process identity, journal, Docker recovery and Supervisor composition contracts
+        run: node --test runtime/host/docker-cli-process-lifecycle.test.mjs runtime/core/docker-task-execution-journal.test.mjs runtime/reference-worker/task-worktree-test-operation-adapter.test.mjs runtime/host/local-project-application-composition.test.mjs
 
   real-docker-crash-restart:
     name: Ubuntu real Docker crash and restart
