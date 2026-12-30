@@ -1,4 +1,4 @@
-name: C-06 Real Docker Lifecycle Qualification
+name: C-06 Docker and Supervisor Recovery Qualification
 
 on:
   push:
@@ -11,10 +11,8 @@ on:
       - "runtime/reference-worker/task-worktree-test-operation-adapter.test.mjs"
       - "runtime/core/docker-task-execution-journal.mjs"
       - "runtime/core/docker-task-execution-journal.test.mjs"
-      - "runtime/host/local-project-application-composition.mjs"
-      - "runtime/host/local-project-application-composition.test.mjs"
-      - "runtime/core/docker-task-execution-journal.mjs"
-      - "runtime/core/docker-task-execution-journal.test.mjs"
+      - "runtime/core/project-supervisor.mjs"
+      - "runtime/core/project-supervisor.test.mjs"
       - "runtime/host/local-project-application-composition.mjs"
       - "runtime/host/local-project-application-composition.test.mjs"
       - "scripts/smoke-docker-task-worktree-recovery.mjs"
@@ -27,6 +25,12 @@ on:
       - "runtime/host/docker-cli-process-lifecycle.test.mjs"
       - "runtime/reference-worker/task-worktree-test-operation-adapter.mjs"
       - "runtime/reference-worker/task-worktree-test-operation-adapter.test.mjs"
+      - "runtime/core/docker-task-execution-journal.mjs"
+      - "runtime/core/docker-task-execution-journal.test.mjs"
+      - "runtime/core/project-supervisor.mjs"
+      - "runtime/core/project-supervisor.test.mjs"
+      - "runtime/host/local-project-application-composition.mjs"
+      - "runtime/host/local-project-application-composition.test.mjs"
       - "scripts/smoke-docker-task-worktree-recovery.mjs"
       - ".github/workflows/c06-docker-real-lifecycle.yml"
   workflow_dispatch:
@@ -36,9 +40,9 @@ permissions:
 
 jobs:
   process-identity-linux:
-    name: Linux Docker CLI process identity
+    name: Linux process, journal, recovery and Supervisor contracts
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 12
     steps:
       - name: Checkout exact revision
         uses: actions/checkout@v4
@@ -46,13 +50,13 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - name: Run process identity, journal, Docker recovery and Supervisor composition contracts
-        run: node --test runtime/host/docker-cli-process-lifecycle.test.mjs runtime/core/docker-task-execution-journal.test.mjs runtime/reference-worker/task-worktree-test-operation-adapter.test.mjs runtime/host/local-project-application-composition.test.mjs
+      - name: Run OS process identity, journal, Docker recovery and Supervisor contracts
+        run: node --test runtime/host/docker-cli-process-lifecycle.test.mjs runtime/core/docker-task-execution-journal.test.mjs runtime/reference-worker/task-worktree-test-operation-adapter.test.mjs runtime/core/project-supervisor.test.mjs runtime/host/local-project-application-composition.test.mjs
 
   process-identity-windows:
-    name: Windows Docker CLI process identity
+    name: Windows process, journal, recovery and Supervisor contracts
     runs-on: windows-2022
-    timeout-minutes: 10
+    timeout-minutes: 12
     steps:
       - name: Checkout exact revision
         uses: actions/checkout@v4
@@ -60,13 +64,13 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - name: Run process identity, journal, Docker recovery and Supervisor composition contracts
-        run: node --test runtime/host/docker-cli-process-lifecycle.test.mjs runtime/core/docker-task-execution-journal.test.mjs runtime/reference-worker/task-worktree-test-operation-adapter.test.mjs runtime/host/local-project-application-composition.test.mjs
+      - name: Run OS process identity, journal, Docker recovery and Supervisor contracts
+        run: node --test runtime/host/docker-cli-process-lifecycle.test.mjs runtime/core/docker-task-execution-journal.test.mjs runtime/reference-worker/task-worktree-test-operation-adapter.test.mjs runtime/core/project-supervisor.test.mjs runtime/host/local-project-application-composition.test.mjs
 
-  real-docker-crash-restart:
-    name: Ubuntu real Docker crash and restart
+  real-docker-crash-restart-linux:
+    name: Ubuntu real Docker plus Supervisor crash/restart
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 18
     steps:
       - name: Checkout exact revision
         uses: actions/checkout@v4
@@ -88,5 +92,38 @@ jobs:
           [[ "$image" =~ ^[A-Za-z0-9._/-]+@sha256:[a-f0-9]{64}$ ]]
           echo "CORMIA_DOCKER_TEST_IMAGE=$image" >> "$GITHUB_ENV"
           echo "Pinned execution image: $image"
-      - name: Run real crash/restart qualification
+      - name: Run real crash/restart through the Supervisor
+        run: node scripts/smoke-docker-task-worktree-recovery.mjs
+
+  real-docker-crash-restart-windows:
+    name: Windows real Docker plus Supervisor crash/restart
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - name: Checkout exact revision
+        uses: actions/checkout@v4
+      - name: Setup Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Verify the local Docker Engine and default context
+        shell: pwsh
+        run: |
+          docker version
+          docker context inspect default
+          docker info
+      - name: Preload and pin the Node 22 Linux image
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          docker pull node:22-alpine
+          if ($LASTEXITCODE -ne 0) { throw 'Docker Engine could not pull node:22-alpine.' }
+          $image = docker image inspect --format '{{index .RepoDigests 0}}' node:22-alpine
+          if ($LASTEXITCODE -ne 0) { throw 'Docker image digest inspection failed.' }
+          if ($image -notmatch '^[A-Za-z0-9._/-]+@sha256:[a-f0-9]{64}$') {
+            throw "Docker returned an invalid immutable image reference: $image"
+          }
+          Add-Content -Path $env:GITHUB_ENV -Value "CORMIA_DOCKER_TEST_IMAGE=$image" -Encoding utf8
+          Write-Host "Pinned execution image: $image"
+      - name: Run real crash/restart through the Supervisor
         run: node scripts/smoke-docker-task-worktree-recovery.mjs
