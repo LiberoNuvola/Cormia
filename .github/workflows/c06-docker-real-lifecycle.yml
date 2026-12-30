@@ -16,6 +16,7 @@ on:
       - "runtime/host/local-project-application-composition.mjs"
       - "runtime/host/local-project-application-composition.test.mjs"
       - "scripts/smoke-docker-task-worktree-recovery.mjs"
+      - "scripts/smoke-docker-windows-host-recovery.mjs"
       - ".github/workflows/c06-docker-real-lifecycle.yml"
   pull_request:
     branches:
@@ -32,6 +33,7 @@ on:
       - "runtime/host/local-project-application-composition.mjs"
       - "runtime/host/local-project-application-composition.test.mjs"
       - "scripts/smoke-docker-task-worktree-recovery.mjs"
+      - "scripts/smoke-docker-windows-host-recovery.mjs"
       - ".github/workflows/c06-docker-real-lifecycle.yml"
   workflow_dispatch:
 
@@ -96,7 +98,7 @@ jobs:
         run: node scripts/smoke-docker-task-worktree-recovery.mjs
 
   real-docker-crash-restart-windows:
-    name: Windows real Docker plus Supervisor crash/restart
+    name: Windows native container plus Supervisor crash/restart
     runs-on: windows-2022
     timeout-minutes: 20
     steps:
@@ -106,24 +108,25 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - name: Verify the local Docker Engine and default context
+      - name: Verify the native Windows Docker Engine and default context
         shell: pwsh
         run: |
           docker version
           docker context inspect default
           docker info
-      - name: Preload and pin the Node 22 Linux image
+      - name: Preload and pin the Windows Server 2022 Nano Server image
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          docker pull node:22-alpine
-          if ($LASTEXITCODE -ne 0) { throw 'Docker Engine could not pull node:22-alpine.' }
-          $image = docker image inspect --format '{{index .RepoDigests 0}}' node:22-alpine
-          if ($LASTEXITCODE -ne 0) { throw 'Docker image digest inspection failed.' }
-          if ($image -notmatch '^[A-Za-z0-9._/-]+@sha256:[a-f0-9]{64}$') {
-            throw "Docker returned an invalid immutable image reference: $image"
+          docker pull mcr.microsoft.com/windows/nanoserver:ltsc2022
+          if ($LASTEXITCODE -ne 0) { throw 'Docker Engine could not pull the Windows Server 2022 Nano Server image.' }
+          $image = docker image inspect --format '{{index .RepoDigests 0}}' mcr.microsoft.com/windows/nanoserver:ltsc2022
+          if ($LASTEXITCODE -ne 0) { throw 'Windows Nano Server image digest inspection failed.' }
+          if ($image -notmatch '^mcr\.microsoft\.com/windows/nanoserver@sha256:[a-f0-9]{64}
+) {
+            throw "Docker returned an invalid immutable Windows image reference: $image"
           }
-          Add-Content -Path $env:GITHUB_ENV -Value "CORMIA_DOCKER_TEST_IMAGE=$image" -Encoding utf8
-          Write-Host "Pinned execution image: $image"
-      - name: Run real crash/restart through the Supervisor
-        run: node scripts/smoke-docker-task-worktree-recovery.mjs
+          Add-Content -Path $env:GITHUB_ENV -Value "CORMIA_DOCKER_WINDOWS_IMAGE=$image" -Encoding utf8
+          Write-Host "Pinned native Windows execution image: $image"
+      - name: Run native Windows container crash/restart through the Supervisor
+        run: node scripts/smoke-docker-windows-host-recovery.mjs
