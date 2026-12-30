@@ -27,108 +27,22 @@ function validate(command) {
   }
 }
 
-const LINUX = String.raw\`
-import json, os, select, signal, sys
-pid = int(sys.argv[1])
-p = json.loads(sys.argv[2])
-def emit(status, reason):
-    print(json.dumps({"status": status, "reasonCode": reason}))
-if not hasattr(os, "pidfd_open") or not hasattr(signal, "pidfd_send_signal"):
-    emit("blocked", "DOCKER_CLI_PIDFD_UNAVAILABLE"); sys.exit(0)
-try:
-    fd = os.pidfd_open(pid, 0)
-except ProcessLookupError:
-    emit("already_exited", "DOCKER_CLI_PROCESS_ALREADY_EXITED"); sys.exit(0)
-except Exception:
-    emit("blocked", "DOCKER_CLI_PROCESS_INSPECTION_FAILED"); sys.exit(0)
-try:
-    try:
-        exe = os.readlink("/proc/%d/exe" % pid)
-        argv = [x.decode("utf-8", "strict") for x in open("/proc/%d/cmdline" % pid, "rb").read().split(bytes([0])) if x]
-    except ProcessLookupError:
-        emit("already_exited", "DOCKER_CLI_PROCESS_ALREADY_EXITED"); sys.exit(0)
-    except Exception:
-        emit("blocked", "DOCKER_CLI_PROCESS_INSPECTION_FAILED"); sys.exit(0)
-    expected = p["expectedLabels"]
-    marker = p["containerName"] in argv or any(v in argv for v in expected.values())
-    if not marker:
-        emit("pid_reused", "DOCKER_CLI_PID_NO_LONGER_OWNED"); sys.exit(0)
-    valid = (os.path.basename(exe) == "docker" and
-             ["--context", "default", "run"] == next((argv[i:i+3] for i in range(len(argv)-2) if argv[i] == "--context"), []) and
-             "--pull=never" in argv and "--name" in argv and
-             p["containerName"] in argv and p["imageDigest"] in argv and
-             all(v in argv for v in expected.values()))
-    if not valid:
-        emit("blocked", "DOCKER_CLI_PROCESS_IDENTITY_MISMATCH"); sys.exit(0)
-    try:
-        signal.pidfd_send_signal(fd, signal.SIGTERM)
-    except ProcessLookupError:
-        emit("already_exited", "DOCKER_CLI_PROCESS_ALREADY_EXITED"); sys.exit(0)
-    except Exception:
-        emit("blocked", "DOCKER_CLI_PROCESS_TERMINATION_FAILED"); sys.exit(0)
-    poller = select.poll(); poller.register(fd, select.POLLIN)
-    if poller.poll(p["graceMs"]):
-        emit("terminated", "DOCKER_CLI_PROCESS_TERMINATED"); sys.exit(0)
-    try:
-        signal.pidfd_send_signal(fd, signal.SIGKILL)
-    except ProcessLookupError:
-        emit("terminated", "DOCKER_CLI_PROCESS_TERMINATED"); sys.exit(0)
-    except Exception:
-        emit("blocked", "DOCKER_CLI_PROCESS_FORCE_TERMINATION_FAILED"); sys.exit(0)
-    if poller.poll(5000):
-        emit("terminated", "DOCKER_CLI_PROCESS_TERMINATED")
-    else:
-        emit("blocked", "DOCKER_CLI_PROCESS_EXIT_NOT_CONFIRMED")
-finally:
-    os.close(fd)
-\`;
-
-const WINDOWS = String.raw\`
-$ErrorActionPreference = 'Stop'
-$targetPid = [int]$env:CORMIA_DOCKER_CLI_PID
-$p = $env:CORMIA_DOCKER_CLI_PAYLOAD | ConvertFrom-Json
-function Emit([string]$s, [string]$r) {
-  @{ status = $s; reasonCode = $r } | ConvertTo-Json -Compress | Write-Output
-}
-try { $proc = [Diagnostics.Process]::GetProcessById($targetPid) }
-catch [ArgumentException] { Emit 'already_exited' 'DOCKER_CLI_PROCESS_ALREADY_EXITED'; exit 0 }
-catch { Emit 'blocked' 'DOCKER_CLI_PROCESS_INSPECTION_FAILED'; exit 0 }
-try {
-  $native = Get-CimInstance Win32_Process -Filter "ProcessId = $targetPid" -ErrorAction Stop
-  if ($null -eq $native) { Emit 'already_exited' 'DOCKER_CLI_PROCESS_ALREADY_EXITED'; exit 0 }
-  $cmd = [string]$native.CommandLine
-  $exe = [string]$native.ExecutablePath
-  $marker = $cmd.Contains([string]$p.containerName)
-  foreach ($value in $p.expectedLabels.PSObject.Properties.Value) {
-    if ($cmd.Contains([string]$value)) { $marker = $true }
-  }
-  if (-not $marker) { Emit 'pid_reused' 'DOCKER_CLI_PID_NO_LONGER_OWNED'; exit 0 }
-  $valid = ([IO.Path]::GetFileName($exe) -ieq 'docker.exe') -and
-    $cmd.Contains('--context') -and $cmd.Contains('default') -and
-    $cmd.Contains('run') -and $cmd.Contains('--pull=never') -and
-    $cmd.Contains('--name') -and $cmd.Contains([string]$p.containerName) -and
-    $cmd.Contains([string]$p.imageDigest)
-  foreach ($property in $p.expectedLabels.PSObject.Properties) {
-    if (-not $cmd.Contains([string]$property.Value)) { $valid = $false }
-  }
-  if (-not $valid) { Emit 'blocked' 'DOCKER_CLI_PROCESS_IDENTITY_MISMATCH'; exit 0 }
-  $proc.Kill()
-  if ($proc.WaitForExit([int]$p.graceMs + 5000)) {
-    Emit 'terminated' 'DOCKER_CLI_PROCESS_TERMINATED'
-  } else { Emit 'blocked' 'DOCKER_CLI_PROCESS_EXIT_NOT_CONFIRMED' }
-} catch { Emit 'blocked' 'DOCKER_CLI_PROCESS_TERMINATION_FAILED' }
-finally { if ($null -ne $proc) { $proc.Dispose() } }
-\`;
+const LINUX = "import json, os, select, signal, sys\npid = int(sys.argv[1])\np = json.loads(sys.argv[2])\ndef emit(status, reason):\n    print(json.dumps({\"status\": status, \"reasonCode\": reason}))\nif not hasattr(os, \"pidfd_open\") or not hasattr(signal, \"pidfd_send_signal\"):\n    emit(\"blocked\", \"DOCKER_CLI_PIDFD_UNAVAILABLE\"); sys.exit(0)\ntry:\n    fd = os.pidfd_open(pid, 0)\nexcept ProcessLookupError:\n    emit(\"already_exited\", \"DOCKER_CLI_PROCESS_ALREADY_EXITED\"); sys.exit(0)\nexcept Exception:\n    emit(\"blocked\", \"DOCKER_CLI_PROCESS_INSPECTION_FAILED\"); sys.exit(0)\ntry:\n    try:\n        exe = os.readlink(\"/proc/%d/exe\" % pid)\n        argv = [x.decode(\"utf-8\", \"strict\") for x in open(\"/proc/%d/cmdline\" % pid, \"rb\").read().split(bytes([0])) if x]\n    except ProcessLookupError:\n        emit(\"already_exited\", \"DOCKER_CLI_PROCESS_ALREADY_EXITED\"); sys.exit(0)\n    except Exception:\n        emit(\"blocked\", \"DOCKER_CLI_PROCESS_INSPECTION_FAILED\"); sys.exit(0)\n    expected = p[\"expectedLabels\"]\n    marker = p[\"containerName\"] in argv or p[\"executionRef\"] in argv\n    if not marker:\n        emit(\"pid_reused\", \"DOCKER_CLI_PID_NO_LONGER_OWNED\"); sys.exit(0)\n    label_args = [key + \"=\" + value for key, value in expected.items()]\n    valid = (os.path.basename(exe) == \"docker\" and\n             [\"--context\", \"default\", \"run\"] == next((argv[i:i+3] for i in range(len(argv)-2) if argv[i] == \"--context\"), []) and\n             \"--pull=never\" in argv and \"--name\" in argv and\n             p[\"containerName\"] in argv and p[\"imageDigest\"] in argv and\n             all(value in argv for value in label_args))\n    if not valid:\n        emit(\"blocked\", \"DOCKER_CLI_PROCESS_IDENTITY_MISMATCH\"); sys.exit(0)\n    try:\n        signal.pidfd_send_signal(fd, signal.SIGTERM)\n    except ProcessLookupError:\n        emit(\"already_exited\", \"DOCKER_CLI_PROCESS_ALREADY_EXITED\"); sys.exit(0)\n    except Exception:\n        emit(\"blocked\", \"DOCKER_CLI_PROCESS_TERMINATION_FAILED\"); sys.exit(0)\n    poller = select.poll()\n    poller.register(fd, select.POLLIN)\n    if poller.poll(p[\"graceMs\"]):\n        emit(\"terminated\", \"DOCKER_CLI_PROCESS_TERMINATED\"); sys.exit(0)\n    try:\n        signal.pidfd_send_signal(fd, signal.SIGKILL)\n    except ProcessLookupError:\n        emit(\"terminated\", \"DOCKER_CLI_PROCESS_TERMINATED\"); sys.exit(0)\n    except Exception:\n        emit(\"blocked\", \"DOCKER_CLI_PROCESS_FORCE_TERMINATION_FAILED\"); sys.exit(0)\n    if poller.poll(5000):\n        emit(\"terminated\", \"DOCKER_CLI_PROCESS_TERMINATED\")\n    else:\n        emit(\"blocked\", \"DOCKER_CLI_PROCESS_EXIT_NOT_CONFIRMED\")\nfinally:\n    os.close(fd)";
+const WINDOWS = "$ErrorActionPreference = 'Stop'\n$targetPid = [int]$env:CORMIA_DOCKER_CLI_PID\n$p = $env:CORMIA_DOCKER_CLI_PAYLOAD | ConvertFrom-Json\nfunction Emit([string]$status, [string]$reasonCode) {\n  @{ status = $status; reasonCode = $reasonCode } | ConvertTo-Json -Compress | Write-Output\n}\ntry { $proc = [Diagnostics.Process]::GetProcessById($targetPid) }\ncatch [ArgumentException] { Emit 'already_exited' 'DOCKER_CLI_PROCESS_ALREADY_EXITED'; exit 0 }\ncatch { Emit 'blocked' 'DOCKER_CLI_PROCESS_INSPECTION_FAILED'; exit 0 }\ntry {\n  $native = Get-CimInstance Win32_Process -Filter \"ProcessId = $targetPid\" -ErrorAction Stop\n  if ($null -eq $native) { Emit 'already_exited' 'DOCKER_CLI_PROCESS_ALREADY_EXITED'; exit 0 }\n  $procStart = $proc.StartTime.ToUniversalTime().Ticks\n  $wmiStart = [Management.ManagementDateTimeConverter]::ToDateTime($native.CreationDate).ToUniversalTime().Ticks\n  if ([Math]::Abs($procStart - $wmiStart) -gt 20000000) {\n    Emit 'pid_reused' 'DOCKER_CLI_PID_NO_LONGER_OWNED'; exit 0\n  }\n  $cmd = [string]$native.CommandLine\n  $exe = [string]$native.ExecutablePath\n  $marker = $cmd.Contains([string]$p.containerName) -or $cmd.Contains([string]$p.executionRef)\n  if (-not $marker) { Emit 'pid_reused' 'DOCKER_CLI_PID_NO_LONGER_OWNED'; exit 0 }\n  $valid = ([IO.Path]::GetFileName($exe) -ieq 'docker.exe') -and\n    $cmd.Contains('--context') -and $cmd.Contains('default') -and\n    $cmd.Contains('run') -and $cmd.Contains('--pull=never') -and\n    $cmd.Contains('--name') -and $cmd.Contains([string]$p.containerName) -and\n    $cmd.Contains([string]$p.imageDigest)\n  foreach ($property in $p.expectedLabels.PSObject.Properties) {\n    $label = [string]$property.Name + '=' + [string]$property.Value\n    if (-not $cmd.Contains($label)) { $valid = $false }\n  }\n  if (-not $valid) { Emit 'blocked' 'DOCKER_CLI_PROCESS_IDENTITY_MISMATCH'; exit 0 }\n  $proc.Kill()\n  if ($proc.WaitForExit([int]$p.graceMs + 5000)) {\n    Emit 'terminated' 'DOCKER_CLI_PROCESS_TERMINATED'\n  } else { Emit 'blocked' 'DOCKER_CLI_PROCESS_EXIT_NOT_CONFIRMED' }\n} catch {\n  if ($proc.HasExited) { Emit 'already_exited' 'DOCKER_CLI_PROCESS_ALREADY_EXITED' }\n  else { Emit 'blocked' 'DOCKER_CLI_PROCESS_TERMINATION_FAILED' }\n} finally {\n  if ($null -ne $proc) { $proc.Dispose() }\n}";
 
 function normalizeOutput(stdout, platform) {
-  const line = String(stdout ?? "").trim().split(/\r?\n/).filter(Boolean).at(-1);
+  const line = String(stdout ?? "").trim().split(/\\r?\\n/).filter(Boolean).at(-1);
   try {
     const value = JSON.parse(line);
     if (!value || !["already_exited", "terminated", "pid_reused", "blocked"].includes(value.status) ||
         typeof value.reasonCode !== "string") throw new Error("invalid");
     return Object.freeze({ ...value, platform });
   } catch {
-    return Object.freeze({ status: "blocked", reasonCode: "DOCKER_CLI_PROCESS_HELPER_OUTPUT_INVALID", platform });
+    return Object.freeze({
+      status: "blocked",
+      reasonCode: "DOCKER_CLI_PROCESS_HELPER_OUTPUT_INVALID",
+      platform
+    });
   }
 }
 
@@ -147,7 +61,9 @@ export async function terminateDockerCliProcess(command, {
   let result;
   try {
     if (platform === "linux") {
-      result = await executeFile("python3", ["-c", LINUX, String(command.pid), payload], {
+      result = await executeFile("python3", [
+        "-c", LINUX, String(command.pid), payload
+      ], {
         encoding: "utf8", timeout: command.graceMs + 7000,
         maxBuffer: 16384, shell: false, windowsHide: true
       });
@@ -166,10 +82,18 @@ export async function terminateDockerCliProcess(command, {
         }
       });
     } else {
-      return Object.freeze({ status: "blocked", reasonCode: "DOCKER_CLI_PROCESS_PLATFORM_UNSUPPORTED", platform });
+      return Object.freeze({
+        status: "blocked",
+        reasonCode: "DOCKER_CLI_PROCESS_PLATFORM_UNSUPPORTED",
+        platform
+      });
     }
   } catch {
-    return Object.freeze({ status: "blocked", reasonCode: "DOCKER_CLI_PROCESS_HELPER_UNAVAILABLE", platform });
+    return Object.freeze({
+      status: "blocked",
+      reasonCode: "DOCKER_CLI_PROCESS_HELPER_UNAVAILABLE",
+      platform
+    });
   }
   return normalizeOutput(result.stdout, platform);
 }
