@@ -834,7 +834,7 @@ test("Supervisor refuses recovery fencing while a task is still running", async 
         projectRef: PROJECT_A,
         taskRef: TASK_A1
       }),
-      error => error.code === "PROJECT_SUPERVISOR_TASK_NOT_RECOVERY_REQUIRED"
+      error => error.code === "PROJECT_SUPERVISOR_TASK_STILL_RUNNING"
     );
 
     releaseWorker();
