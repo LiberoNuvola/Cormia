@@ -8,6 +8,7 @@ import {
 import os from "node:os";
 import path from "node:path";
 import { createHash } from "node:crypto";
+import { createTaskWorktreeEffectJournal } from "../core/task-worktree-effect-journal.mjs";
 
 import { createTaskWorktreeManager } from "./git-task-worktree-manager.mjs";
 import {
@@ -31,7 +32,7 @@ async function git(args, cwd) {
   });
 }
 
-async function fixture({ maxFileBytes = 256 * 1024 } = {}) {
+async function fixture({ maxFileBytes = 256 * 1024, withEffectJournal = false } = {}) {
   const directory = await mkdtemp(path.join(os.tmpdir(), "cormia-task-workspace-adapter-"));
   const repositoryPath = path.join(directory, "repository");
   const worktreeBasePath = path.join(directory, "worktrees");
@@ -55,8 +56,16 @@ async function fixture({ maxFileBytes = 256 * 1024 } = {}) {
   });
   const workspace = await manager.createTaskWorkspace({ taskRef: TASK_REF });
   const otherWorkspace = await manager.createTaskWorkspace({ taskRef: OTHER_TASK_REF });
+  const effectJournal = withEffectJournal
+    ? createTaskWorktreeEffectJournal({
+        journalPath: path.join(directory, "effects", "workspace-effects.ndjson"),
+        projectRef: PROJECT_REF,
+        clock: () => new Date("2026-12-30T00:00:00.000Z")
+      })
+    : undefined;
   const adapters = createTaskWorktreeWorkspaceOperationAdapters({
     worktreeManager: manager,
+    ...(effectJournal === undefined ? {} : { effectJournal }),
     maxFileBytes
   });
 
@@ -66,6 +75,7 @@ async function fixture({ maxFileBytes = 256 * 1024 } = {}) {
     workspace,
     otherWorkspace,
     adapters,
+    effectJournal,
     async cleanup() {
       await rm(directory, { recursive: true, force: true });
     }
@@ -421,3 +431,136 @@ test("unknown task cannot access another task worktree", async () => {
     await f.cleanup();
   }
 });
+
+test("workspace create and replace journal intent before mutation and record independently reread bytes", async () => {
+  const f = await fixture({ withEffectJournal: true });
+  try {
+    const createInput = f.adapters["workspace.create"].validateInput(
+      { path: "src/journalled.mjs", content: "export const durable = true;\\n" },
+      planContext("workspace.create", "src/journalled.mjs")
+    );
+    const createResult = await f.adapters["workspace.create"].execute(executeContext(
+      "workspace.create",
+      createInput,
+      {
+        attempt: 1,
+        planRef: "plan:journalled-create",
+        planDigest: "sha256:" + "1".repeat(64),
+        stepRef: "step:1"
+      }
+    ));
+    assert.equal(createResult.created, true);
+    assert.ok(createResult.effectRef.startsWith("effect:"));
+    assert.ok(createResult.effectEvidenceRef.startsWith("task-effect:sha256:"));
+
+    const initial = "export const version = 1;\\n";
+    const replaceInput = f.adapters["workspace.replace"].validateInput(
+      {
+        path: "src/main.mjs",
+        expectedSha256: digest(initial),
+        content: "export const version = 2;\\n"
+      },
+      planContext("workspace.replace", "src/main.mjs")
+    );
+    const replaceResult = await f.adapters["workspace.replace"].execute(executeContext(
+      "workspace.replace",
+      replaceInput,
+      {
+        attempt: 1,
+        planRef: "plan:journalled-replace",
+        planDigest: "sha256:" + "2".repeat(64),
+        stepRef: "step:1"
+      }
+    ));
+    assert.equal(replaceResult.replaced, true);
+    assert.ok(replaceResult.effectEvidenceRef.startsWith("task-effect:sha256:"));
+
+    const snapshot = await f.effectJournal.read();
+    assert.equal(snapshot.revision, 4);
+    assert.equal(snapshot.effects.length, 2);
+    assert.deepEqual(snapshot.effects.map(effect => effect.state), ["applied", "applied"]);
+    assert.equal(await readFile(path.join(f.workspace.rootPath, "src", "journalled.mjs"), "utf8"),
+      "export const durable = true;\\n");
+    assert.equal(await readFile(path.join(f.workspace.rootPath, "src", "main.mjs"), "utf8"),
+      "export const version = 2;\\n");
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("host reconciliation confirms an already-applied replace without writing again", async () => {
+  const f = await fixture({ withEffectJournal: true });
+  try {
+    const before = "export const version = 1;\\n";
+    const after = "export const version = 99;\\n";
+    const effectRef = "effect:simulated-crash-after-rename";
+    await f.effectJournal.recordIntent({
+      effectRef,
+      taskRef: TASK_REF,
+      manifestDigest: MANIFEST_DIGEST,
+      attempt: 1,
+      planRef: "plan:simulated-crash",
+      planDigest: "sha256:" + "3".repeat(64),
+      stepRef: "step:1",
+      operation: "workspace.replace",
+      relativePath: "src/main.mjs",
+      beforeSha256: digest(before),
+      afterSha256: digest(after),
+      actorRef: "host:crash-fixture",
+      reasonCode: "simulated_crash_after_rename"
+    });
+    // Model the crash boundary: the rename reached disk, but the outcome
+    // receipt was never appended.
+    await writeFile(path.join(f.workspace.rootPath, "src", "main.mjs"), after, "utf8");
+
+    const result = await f.adapters.reconcilePendingTaskEffects({ taskRef: TASK_REF });
+    assert.equal(result.reconciledCount, 1);
+    assert.equal(result.results[0].classification, "confirmed_complete");
+    assert.equal(await readFile(path.join(f.workspace.rootPath, "src", "main.mjs"), "utf8"), after);
+    assert.equal((await f.effectJournal.getEffect(effectRef)).state, "confirmed_complete");
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("host reconciliation blocks unreadable/symlinked targets rather than treating them as absent", async t => {
+  const f = await fixture({ withEffectJournal: true });
+  try {
+    const outsidePath = path.join(f.directory, "outside.txt");
+    await writeFile(outsidePath, "outside", "utf8");
+    const linkPath = path.join(f.workspace.rootPath, "src", "linked.mjs");
+    try {
+      await symlink(outsidePath, linkPath);
+    } catch (error) {
+      if (["EPERM", "EACCES", "ENOTSUP"].includes(error?.code)) {
+        t.skip("Host does not permit file symbolic-link creation");
+        return;
+      }
+      throw error;
+    }
+    await f.effectJournal.recordIntent({
+      effectRef: "effect:unobservable-link",
+      taskRef: TASK_REF,
+      manifestDigest: MANIFEST_DIGEST,
+      attempt: 1,
+      planRef: "plan:unobservable-link",
+      planDigest: "sha256:" + "4".repeat(64),
+      stepRef: "step:1",
+      operation: "workspace.create",
+      relativePath: "src/linked.mjs",
+      beforeSha256: null,
+      afterSha256: digest("expected"),
+      actorRef: "host:crash-fixture",
+      reasonCode: "simulated_unobservable_target"
+    });
+    const result = await f.adapters.reconcilePendingTaskEffects({ taskRef: TASK_REF });
+    assert.equal(result.reconciledCount, 1);
+    assert.equal(result.results[0].classification, "blocked");
+    assert.equal(result.results[0].observationStatus, "unavailable");
+    assert.equal((await f.effectJournal.getEffect("effect:unobservable-link")).state, "blocked");
+    assert.equal(await readFile(outsidePath, "utf8"), "outside");
+  } finally {
+    await f.cleanup();
+  }
+});
+
