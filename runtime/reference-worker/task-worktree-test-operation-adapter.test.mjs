@@ -214,7 +214,7 @@ test("test adapter mounts the project subroot and holds the G2 operation lease f
   assert.equal(result.passed, true);
   assert.equal(result.executionProfileId, PROFILE.executionProfileId);
   assert.notEqual(invocation.workspace, workspace);
-  assert.equal(invocation.workspace.rootPath, projectRootPath);
+  assert.equal(invocation.workspace.rootPath, await realpath(projectRootPath));
   assert.equal(leaseHeld, false);
   assert.deepEqual(invocation.profile, PROFILE);
   assert.ok(leaseChecks >= 2);
