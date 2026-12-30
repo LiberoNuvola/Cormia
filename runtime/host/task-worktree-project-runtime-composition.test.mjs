@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import {
   access,
   mkdtemp,
@@ -23,6 +24,19 @@ const TASK_REF = "task:host-task-worktree:1";
 const REPOSITORY_REF = "LiberoNuvola/Cormia";
 const MANIFEST_DIGEST = "sha256:" + "a".repeat(64);
 const NOW = new Date("2026-12-19T15:00:00.000Z");
+const TEST_IMAGE = "ghcr.io/cormia/node-test@sha256:" + "b".repeat(64);
+const TEST_PROFILE = Object.freeze({
+  executionProfileId: "host-node-tests-v1",
+  runner: "node-test",
+  imageDigest: TEST_IMAGE,
+  testFiles: ["tests/sample.test.mjs"],
+  maxRuntimeMs: 1_000,
+  memoryMiB: 256,
+  cpus: 0.25,
+  pidsLimit: 32,
+  tmpfsMiB: 16,
+  maxOutputBytes: 4_096
+});
 
 async function git(args, cwd) {
   return execFile("git", args, {
@@ -40,7 +54,10 @@ async function makeHarness({
   readPolicySequence = null,
   revalidateTask = null,
   requestedOperations = ["workspace.list", "workspace.read"],
-  expiresAt = null
+  expiresAt = null,
+  writePolicy = null,
+  executionProfiles = undefined,
+  testRunner = undefined
 } = {}) {
   const tempRoot = await mkdtemp(path.join(os.tmpdir(), "cormia-host-task-runtime-"));
   const repositoryPath = path.join(tempRoot, "repository");
@@ -55,7 +72,11 @@ async function makeHarness({
     "# Runtime-bound README\nRead through Project Runtime and Broker.\n",
     "utf8"
   );
-  await git(["add", "README.md"], repositoryPath);
+  if (executionProfiles !== undefined) {
+    await mkdir(path.join(repositoryPath, "tests"), { recursive: true });
+    await writeFile(path.join(repositoryPath, "tests", "sample.test.mjs"), "test file fixture\\n", "utf8");
+  }
+  await git(["add", "."], repositoryPath);
   await git(["commit", "-m", "host task runtime fixture"], repositoryPath);
 
   const task = Object.freeze({
@@ -116,6 +137,32 @@ async function makeHarness({
       return policies[index];
     }
   };
+  const writePolicyProvider = writePolicy === null ? undefined : {
+    resolveVerifiedWritePolicy({ taskRef }) {
+      return {
+        taskRef,
+        manifestDigest: MANIFEST_DIGEST,
+        creatableFiles: [...writePolicy.creatableFiles],
+        replaceableFiles: [...writePolicy.replaceableFiles]
+      };
+    }
+  };
+  let resourceLeaseCount = 0;
+  const requiresLease = writePolicyProvider !== undefined || executionProfiles !== undefined;
+  const resourceProvider = requiresLease ? {
+    async withLease({ run, consumerTaskRef }) {
+      resourceLeaseCount += 1;
+      let active = true;
+      const result = await run({
+        lease: Object.freeze({ leaseState: "active", leaseRef: "lease:" + consumerTaskRef }),
+        assertActive() {
+          if (!active) throw new Error("synthetic lease released");
+        }
+      });
+      active = false;
+      return { allowed: true, lease: { leaseState: "released" }, result };
+    }
+  } : undefined;
   const composition = createTaskWorktreeProjectRuntimeComposition({
     projectRef: PROJECT_REF,
     repositoryRef: REPOSITORY_REF,
@@ -125,11 +172,22 @@ async function makeHarness({
     trustedProjectResolver,
     taskAuthorityProvider,
     resourceAdmissionProvider: {
-      async resolveRequirement() {
+      async resolveRequirement({ operation }) {
+        if (requiresLease && ["workspace.create", "workspace.replace", "workspace.test"].includes(operation)) {
+          return {
+            required: true,
+            offerId: "offer:synthetic-workspace",
+            capabilityProfileRef: "profile:synthetic-workspace",
+            requestedCapacity: { quantity: 1, unit: "task" }
+          };
+        }
         return { required: false };
       }
     },
+    ...(resourceProvider === undefined ? {} : { resourceProvider }),
     readPolicyProvider,
+    ...(writePolicyProvider === undefined ? {} : { writePolicyProvider }),
+    ...(executionProfiles === undefined ? {} : { executionProfiles, testRunner }),
     clock: () => new Date(NOW),
     idFactory: () => "plan:task-worktree-runtime-test"
   });
@@ -143,6 +201,7 @@ async function makeHarness({
     readPolicyProvider,
     authorizationCalls,
     get policyReadCount() { return policyReadCount; },
+    get resourceLeaseCount() { return resourceLeaseCount; },
     composition,
     async cleanup() {
       await rm(tempRoot, { recursive: true, force: true });
@@ -555,3 +614,100 @@ test("rejects malformed or expired task authority before creating worktree state
     await h.cleanup();
   }
 });
+
+test("one Project Runtime composes list/read/create/replace/test behind one Broker and G2 worktree", async () => {
+  const originalReadme = "# Runtime-bound README\nRead through Project Runtime and Broker.\n";
+  let runnerCalls = 0;
+  let runnerRoot = null;
+  const h = await makeHarness({
+    requestedOperations: [
+      "workspace.list",
+      "workspace.read",
+      "workspace.create",
+      "workspace.replace",
+      "workspace.test"
+    ],
+    writePolicy: {
+      creatableFiles: ["generated/module.mjs"],
+      replaceableFiles: ["README.md"]
+    },
+    executionProfiles: [TEST_PROFILE],
+    testRunner: {
+      async run({ profile, workspace, assertResourceActive }) {
+        runnerCalls += 1;
+        runnerRoot = workspace.rootPath;
+        assertResourceActive();
+        assert.equal(profile.executionProfileId, TEST_PROFILE.executionProfileId);
+        assert.equal(workspace.rootPath, workspace.projectRootPath);
+        assert.ok(workspace.rootPath.endsWith(path.join("task-worktrees", "task-" + "0".repeat(32))) === false);
+        return {
+          runner: "docker-node-test",
+          imageDigest: TEST_PROFILE.imageDigest,
+          testFiles: [...TEST_PROFILE.testFiles],
+          passed: true,
+          exitCode: 0,
+          signal: null,
+          durationMs: 5,
+          stdout: "synthetic test pass",
+          stderr: ""
+        };
+      }
+    }
+  });
+  try {
+    assert.deepEqual(h.composition.operationIds, [
+      "workspace.list",
+      "workspace.read",
+      "workspace.create",
+      "workspace.replace",
+      "workspace.test"
+    ]);
+    const workspace = await h.composition.prepareTaskWorkspace({ taskRef: TASK_REF });
+    assert.equal(workspace.state, "ready");
+
+    const expectedSha256 = createHash("sha256").update(originalReadme, "utf8").digest("hex");
+    const proposal = {
+      contractVersion: PLAN_PROPOSAL_CONTRACT_VERSION,
+      steps: [
+        { operation: "workspace.list", relativePath: ".", input: { path: "." } },
+        { operation: "workspace.read", relativePath: "README.md", input: { path: "README.md" } },
+        {
+          operation: "workspace.create",
+          relativePath: "generated/module.mjs",
+          input: { path: "generated/module.mjs", content: "export const generated = true;\\n" }
+        },
+        {
+          operation: "workspace.replace",
+          relativePath: "README.md",
+          input: {
+            path: "README.md",
+            expectedSha256,
+            content: "# Runtime-bound README (updated)\\n"
+          }
+        },
+        {
+          operation: "workspace.test",
+          executionProfileId: TEST_PROFILE.executionProfileId,
+          input: { executionProfileId: TEST_PROFILE.executionProfileId }
+        }
+      ]
+    };
+    const prepared = await h.composition.runtime.preparePlan({ taskRef: TASK_REF, proposal });
+    assert.equal(prepared.accepted, true, JSON.stringify(prepared));
+    assert.equal(prepared.stepCount, 5);
+    const executed = await h.composition.runtime.executePlan({
+      taskRef: TASK_REF,
+      planRef: prepared.planRef,
+      expectedPlanDigest: prepared.planDigest
+    });
+    assert.equal(executed.executed, true, JSON.stringify(executed));
+    assert.equal(executed.state, "COMPLETED");
+    assert.equal(executed.completedStepCount, 5);
+    assert.equal(runnerCalls, 1);
+    assert.equal(typeof runnerRoot, "string");
+    assert.equal(h.resourceLeaseCount, 3);
+  } finally {
+    await h.cleanup();
+  }
+});
+
