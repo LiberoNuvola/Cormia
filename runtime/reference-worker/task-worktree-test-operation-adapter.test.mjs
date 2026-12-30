@@ -218,8 +218,17 @@ async function makeDurableRecoveryJournal() {
   };
 }
 
-function createFakeRecoveryProcessPort({ containerPresent = true, status = "running", labelOverride = {} } = {}) {
+function createFakeRecoveryProcessPort({
+  containerPresent = true,
+  status = "running",
+  labelOverride = {},
+  faults = {}
+} = {}) {
   const calls = [];
+  const faultQueues = new Map(Object.entries(faults).map(([command, sequence]) => [
+    command, [...sequence]
+  ]));
+  const takeFault = command => faultQueues.get(command)?.shift() ?? null;
   let container = containerPresent ? {
     Id: RECOVERY_CONTAINER_ID,
     Name: "/" + RECOVERY_CONTAINER_NAME,
@@ -249,26 +258,37 @@ function createFakeRecoveryProcessPort({ containerPresent = true, status = "runn
   const processPort = {
     async execFile(executable, args, options) {
       calls.push({ executable, args: [...args], options });
-      if (args[0] === "context" && args[1] === "inspect") {
+      const command = args[0] === "context" && args[1] === "inspect"
+        ? "context"
+        : args[2];
+      const fault = takeFault(command);
+      if (fault === "before") throw new Error("injected Docker " + command + " failure");
+      if (command === "context") {
         return { stdout: JSON.stringify(host), stderr: "" };
       }
-      if (args[0] === "--context" && args[2] === "ps") {
-        return { stdout: container ? container.Id : "", stderr: "" };
+      if (command === "ps") {
+        const result = { stdout: container ? container.Id : "", stderr: "" };
+        if (fault === "after") throw new Error("injected Docker ps response loss");
+        return result;
       }
-      if (args[0] === "--context" && args[2] === "inspect") {
+      if (command === "inspect") {
         if (!container) throw new Error("not found");
-        return { stdout: JSON.stringify(container), stderr: "" };
+        const result = { stdout: JSON.stringify(container), stderr: "" };
+        if (fault === "after") throw new Error("injected Docker inspect response loss");
+        return result;
       }
-      if (args[0] === "--context" && args[2] === "stop") {
+      if (command === "stop") {
         if (!container) throw new Error("not found");
         container.State.Running = false;
         container.State.Status = "exited";
         container.State.ExitCode = 137;
+        if (fault === "after") throw new Error("injected Docker stop response loss after exit");
         return { stdout: container.Id, stderr: "" };
       }
-      if (args[0] === "--context" && args[2] === "rm") {
+      if (command === "rm") {
         if (!container) throw new Error("not found");
         container = null;
+        if (fault === "after") throw new Error("injected Docker rm response loss after removal");
         return { stdout: RECOVERY_CONTAINER_ID, stderr: "" };
       }
       throw new Error("unexpected recovery Docker command: " + args.join(" "));
