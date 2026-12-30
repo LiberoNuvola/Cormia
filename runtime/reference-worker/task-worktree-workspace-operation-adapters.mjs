@@ -239,6 +239,85 @@ function sha256(buffer) {
   return createHash("sha256").update(buffer).digest("hex");
 }
 
+function makeEffectRef(context, operation, relativePath) {
+  const identity = [
+    context.taskRef,
+    String(context.attempt),
+    context.planRef,
+    context.planDigest,
+    context.stepRef,
+    operation,
+    relativePath
+  ].join("\\0");
+  return "effect:" + sha256(Buffer.from(identity, "utf8"));
+}
+
+function effectJournalCommand(context, operation, relativePath, beforeSha256, afterSha256) {
+  if (!Number.isSafeInteger(context.attempt) || context.attempt < 1 || context.attempt > 20 ||
+      !isText(context.planRef, 256) ||
+      !MANIFEST_DIGEST_PATTERN.test(context.planDigest) ||
+      !isText(context.stepRef, 128)) {
+    throw new TaskWorkspaceOperationError("TASK_WORKSPACE_EFFECT_IDENTITY_INVALID");
+  }
+  return {
+    effectRef: makeEffectRef(context, operation, relativePath),
+    taskRef: context.taskRef,
+    manifestDigest: context.manifestDigest,
+    attempt: context.attempt,
+    planRef: context.planRef,
+    planDigest: context.planDigest,
+    stepRef: context.stepRef,
+    operation,
+    relativePath,
+    beforeSha256,
+    afterSha256,
+    actorRef: "host:task-worktree-writer",
+    reasonCode: "workspace_effect_intended"
+  };
+}
+
+async function ensureEffectPathCanProceed(effectJournal, taskRef, relativePath) {
+  if (!effectJournal) return;
+  const snapshot = await effectJournal.read();
+  for (const effect of snapshot.effects) {
+    if (effect.intent.taskRef !== taskRef || effect.intent.relativePath !== relativePath) continue;
+    if (effect.state === "pending") {
+      throw new TaskWorkspaceOperationError("TASK_WORKSPACE_EFFECT_PENDING_RECONCILIATION");
+    }
+    if (effect.state === "blocked") {
+      throw new TaskWorkspaceOperationError("TASK_WORKSPACE_EFFECT_BLOCKED_FOR_HOST_REVIEW");
+    }
+  }
+}
+
+async function observeTarget(rootPath, relativePath) {
+  const segments = normalizeRelativePath(relativePath).split("/");
+  let parentPath;
+  try {
+    parentPath = await resolveParentDirectory(rootPath, segments.slice(0, -1), {
+      createParents: false,
+      assertActive() {}
+    });
+  } catch (error) {
+    if (error?.code === "TASK_WORKSPACE_PARENT_MISSING") {
+      return { observationStatus: "absent", observedSha256: null };
+    }
+    return { observationStatus: "unavailable", observedSha256: null };
+  }
+  const targetPath = path.join(parentPath, segments.at(-1));
+  if (!isWithin(rootPath, targetPath)) {
+    return { observationStatus: "unavailable", observedSha256: null };
+  }
+  try {
+    const stat = await inspectTarget(targetPath, rootPath);
+    if (!stat) return { observationStatus: "absent", observedSha256: null };
+    const bytes = await readCurrentFile(targetPath, rootPath);
+    return { observationStatus: "file", observedSha256: sha256(bytes) };
+  } catch {
+    return { observationStatus: "unavailable", observedSha256: null };
+  }
+}
+
 function validateContent(content, maxFileBytes) {
   if (typeof content !== "string" ||
       (typeof content.isWellFormed === "function" && !content.isWellFormed()) ||
@@ -347,6 +426,7 @@ async function atomicReplaceFile(targetPath, contentBuffer, rootPath, expectedSh
 
 export function createTaskWorktreeWorkspaceOperationAdapters({
   worktreeManager,
+  effectJournal,
   maxFileBytes = DEFAULT_MAX_FILE_BYTES,
   idFactory = randomUUID
 } = {}) {
@@ -358,8 +438,16 @@ export function createTaskWorktreeWorkspaceOperationAdapters({
   }
   if (!Number.isSafeInteger(maxFileBytes) || maxFileBytes < 1 ||
       maxFileBytes > DEFAULT_MAX_FILE_BYTES ||
-      typeof idFactory !== "function") {
-    throw new TypeError("Workspace operation limits and ID factory are invalid.");
+      typeof idFactory !== "function" ||
+      (effectJournal !== undefined &&
+        (effectJournal?.contractVersion !== "cormia.task-worktree-effect-journal/0.1" ||
+         effectJournal.projectRef !== worktreeManager.projectRef ||
+         typeof effectJournal.recordIntent !== "function" ||
+         typeof effectJournal.recordOutcome !== "function" ||
+         typeof effectJournal.recordReconciliation !== "function" ||
+         typeof effectJournal.listPending !== "function" ||
+         typeof effectJournal.read !== "function"))) {
+    throw new TypeError("Workspace operation limits or effect journal port are invalid.");
   }
 
   function validate(operation, input, context) {
@@ -419,7 +507,7 @@ export function createTaskWorktreeWorkspaceOperationAdapters({
         if (!exactDataObject(context, [
           "taskRef", "manifestDigest", "operation", "input", "authorization"
         ], [
-          "planRef", "planDigest", "stepRef", "resourceLease", "assertResourceActive"
+          "planRef", "planDigest", "stepRef", "attempt", "resourceLease", "assertResourceActive"
         ]) ||
             context.operation !== operation ||
             context.authorization?.allowed !== true ||
@@ -471,14 +559,56 @@ export function createTaskWorktreeWorkspaceOperationAdapters({
               if (existing) {
                 throw new TaskWorkspaceOperationError("TASK_WORKSPACE_FILE_EXISTS");
               }
+              const desiredSha256 = sha256(contentBuffer);
+              let effectIdentity = null;
+              if (effectJournal) {
+                await ensureEffectPathCanProceed(effectJournal, context.taskRef, relativePath);
+                effectIdentity = effectJournalCommand(
+                  context, operation, relativePath, null, desiredSha256
+                );
+                const intentReceipt = await effectJournal.recordIntent(effectIdentity);
+                if (intentReceipt.appended !== true) {
+                  throw new TaskWorkspaceOperationError("TASK_WORKSPACE_EFFECT_REQUIRES_RECONCILIATION");
+                }
+              }
               await writeNewFile(targetPath, contentBuffer, assertActive);
+              if (effectJournal) {
+                const observed = await readCurrentFile(targetPath, lockedWorkspace.projectRootPath);
+                const observedSha256 = sha256(observed);
+                if (observedSha256 !== desiredSha256) {
+                  throw new TaskWorkspaceOperationError("TASK_WORKSPACE_EFFECT_OBSERVATION_MISMATCH");
+                }
+                const effectReceipt = await effectJournal.recordOutcome({
+                  effectRef: effectIdentity.effectRef,
+                  taskRef: context.taskRef,
+                  attempt: context.attempt,
+                  planRef: context.planRef,
+                  planDigest: context.planDigest,
+                  stepRef: context.stepRef,
+                  observedSha256,
+                  evidenceRef: "evidence:task-workspace-effect:" + effectIdentity.effectRef,
+                  actorRef: "host:task-worktree-writer",
+                  reasonCode: "workspace_create_observed"
+                });
+                return Object.freeze({
+                  operation,
+                  taskRef: context.taskRef,
+                  manifestDigest: context.manifestDigest,
+                  relativePath,
+                  byteLength: contentBuffer.byteLength,
+                  sha256: observedSha256,
+                  created: true,
+                  effectRef: effectIdentity.effectRef,
+                  effectEvidenceRef: effectReceipt.evidenceRef
+                });
+              }
               return Object.freeze({
                 operation,
                 taskRef: context.taskRef,
                 manifestDigest: context.manifestDigest,
                 relativePath,
                 byteLength: contentBuffer.byteLength,
-                sha256: sha256(contentBuffer),
+                sha256: desiredSha256,
                 created: true
               });
             }
@@ -487,6 +617,23 @@ export function createTaskWorktreeWorkspaceOperationAdapters({
             if (!FILE_SHA256_PATTERN.test(expectedSha256)) {
               throw new TaskWorkspaceOperationError("TASK_WORKSPACE_REPLACE_INPUT_INVALID");
             }
+            const beforeBytes = await readCurrentFile(targetPath, lockedWorkspace.projectRootPath);
+            const actualBeforeSha256 = sha256(beforeBytes);
+            if (actualBeforeSha256 !== expectedSha256) {
+              throw new TaskWorkspaceOperationError("TASK_WORKSPACE_EXPECTED_SHA_MISMATCH");
+            }
+            const desiredSha256 = sha256(contentBuffer);
+            let effectIdentity = null;
+            if (effectJournal) {
+              await ensureEffectPathCanProceed(effectJournal, context.taskRef, relativePath);
+              effectIdentity = effectJournalCommand(
+                context, operation, relativePath, expectedSha256, desiredSha256
+              );
+              const intentReceipt = await effectJournal.recordIntent(effectIdentity);
+              if (intentReceipt.appended !== true) {
+                throw new TaskWorkspaceOperationError("TASK_WORKSPACE_EFFECT_REQUIRES_RECONCILIATION");
+              }
+            }
             const previousSha256 = await atomicReplaceFile(
               targetPath,
               contentBuffer,
@@ -494,6 +641,37 @@ export function createTaskWorktreeWorkspaceOperationAdapters({
               expectedSha256,
               assertActive
             );
+            if (effectJournal) {
+              const observed = await readCurrentFile(targetPath, lockedWorkspace.projectRootPath);
+              const observedSha256 = sha256(observed);
+              if (observedSha256 !== desiredSha256) {
+                throw new TaskWorkspaceOperationError("TASK_WORKSPACE_EFFECT_OBSERVATION_MISMATCH");
+              }
+              const effectReceipt = await effectJournal.recordOutcome({
+                effectRef: effectIdentity.effectRef,
+                taskRef: context.taskRef,
+                attempt: context.attempt,
+                planRef: context.planRef,
+                planDigest: context.planDigest,
+                stepRef: context.stepRef,
+                observedSha256,
+                evidenceRef: "evidence:task-workspace-effect:" + effectIdentity.effectRef,
+                actorRef: "host:task-worktree-writer",
+                reasonCode: "workspace_replace_observed"
+              });
+              return Object.freeze({
+                operation,
+                taskRef: context.taskRef,
+                manifestDigest: context.manifestDigest,
+                relativePath,
+                previousSha256,
+                byteLength: contentBuffer.byteLength,
+                sha256: observedSha256,
+                replaced: true,
+                effectRef: effectIdentity.effectRef,
+                effectEvidenceRef: effectReceipt.evidenceRef
+              });
+            }
             return Object.freeze({
               operation,
               taskRef: context.taskRef,
@@ -501,7 +679,7 @@ export function createTaskWorktreeWorkspaceOperationAdapters({
               relativePath,
               previousSha256,
               byteLength: contentBuffer.byteLength,
-              sha256: sha256(contentBuffer),
+              sha256: desiredSha256,
               replaced: true
             });
           }
@@ -510,8 +688,83 @@ export function createTaskWorktreeWorkspaceOperationAdapters({
     });
   }
 
+  async function reconcilePendingTaskEffects({
+    taskRef,
+    actorRef = "host:task-worktree-effect-reconciler",
+    reasonCode = "task_effect_reconciliation"
+  } = {}) {
+    if (!effectJournal) {
+      throw new TaskWorkspaceOperationError("TASK_WORKSPACE_EFFECT_JOURNAL_UNAVAILABLE");
+    }
+    if (!isText(taskRef, 256) || !isText(actorRef, 512) || !isText(reasonCode, 128)) {
+      throw new TypeError("Effect reconciliation host context is invalid.");
+    }
+    const workspace = await worktreeManager.resolveTaskWorkspace({ taskRef });
+    if (workspace.projectRef !== worktreeManager.projectRef ||
+        workspace.taskRef !== taskRef ||
+        workspace.state !== "ready" ||
+        typeof workspace.projectRootPath !== "string" ||
+        !path.isAbsolute(workspace.projectRootPath) ||
+        workspace.projectRootRelativePath !== worktreeManager.projectRootRelativePath ||
+        !sameCanonicalPath(await realpath(workspace.projectRootPath), workspace.projectRootPath)) {
+      throw new TaskWorkspaceOperationError("TASK_WORKSPACE_RUNTIME_BINDING_MISMATCH");
+    }
+    const pending = await effectJournal.listPending({ taskRef });
+    const results = [];
+    for (const intent of pending) {
+      const observed = await observeTarget(workspace.projectRootPath, intent.relativePath);
+      const classification = observed.observationStatus === "unavailable"
+        ? "blocked"
+        : observed.observationStatus === "file" &&
+            observed.observedSha256 === intent.afterSha256
+          ? "confirmed_complete"
+          : observed.observationStatus === "absent" && intent.beforeSha256 === null
+            ? "safe_to_retry"
+            : observed.observationStatus === "file" &&
+                intent.beforeSha256 !== null &&
+                observed.observedSha256 === intent.beforeSha256
+              ? "safe_to_retry"
+              : "blocked";
+      const evidenceRef = "evidence:task-effect-reconciliation:" + sha256(Buffer.from([
+        intent.effectRef,
+        classification,
+        observed.observationStatus,
+        observed.observedSha256 ?? "none"
+      ].join("\\0"), "utf8"));
+      const receipt = await effectJournal.recordReconciliation({
+        effectRef: intent.effectRef,
+        taskRef: intent.taskRef,
+        attempt: intent.attempt,
+        planRef: intent.planRef,
+        planDigest: intent.planDigest,
+        stepRef: intent.stepRef,
+        observedSha256: observed.observedSha256,
+        observationStatus: observed.observationStatus,
+        classification,
+        evidenceRef,
+        actorRef,
+        reasonCode
+      });
+      results.push(Object.freeze({
+        effectRef: intent.effectRef,
+        relativePath: intent.relativePath,
+        classification,
+        observationStatus: observed.observationStatus,
+        observedSha256: observed.observedSha256,
+        evidenceRef: receipt.evidenceRef
+      }));
+    }
+    return Object.freeze({
+      projectRef: worktreeManager.projectRef,
+      taskRef,
+      reconciledCount: results.length,
+      results: Object.freeze(results)
+    });
+  }
+
   return Object.freeze({
     "workspace.create": makeAdapter("workspace.create"),
-    "workspace.replace": makeAdapter("workspace.replace")
+    "workspace.replace": makeAdapter("workspace.replace"),
+    reconcilePendingTaskEffects
   });
 }
