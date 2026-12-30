@@ -245,7 +245,8 @@ test("composes the existing Project Runtime Broker with a real task worktree and
 
     const prepared = await h.composition.runtime.preparePlan({
       taskRef: TASK_REF,
-      proposal: readProposal()
+      proposal: readProposal(),
+      attempt: 1
     });
     assert.equal(prepared.accepted, true);
     assert.equal(prepared.state, "READY");

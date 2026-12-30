@@ -436,7 +436,9 @@ function validateExecuteContext(context, operation) {
   if (!exactDataObject(context, [
     "taskRef", "manifestDigest", "planRef", "planDigest", "stepRef",
     "operation", "input", "authorization", "resourceLease", "assertResourceActive"
-  ]) ||
+  ], ["attempt"]) ||
+      (Object.hasOwn(context, "attempt") &&
+        (!Number.isSafeInteger(context.attempt) || context.attempt < 1 || context.attempt > 20)) ||
       !isText(context.taskRef, 256) ||
       typeof context.manifestDigest !== "string" ||
       !MANIFEST_DIGEST_PATTERN.test(context.manifestDigest) ||

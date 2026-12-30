@@ -9,6 +9,7 @@ import os from "node:os";
 import path from "node:path";
 import { createHash } from "node:crypto";
 import { createTaskWorktreeEffectJournal } from "../core/task-worktree-effect-journal.mjs";
+import { createTaskWorktreeEffectReconciler } from "./task-worktree-workspace-operation-adapters.mjs";
 
 import { createTaskWorktreeManager } from "./git-task-worktree-manager.mjs";
 import {
@@ -68,6 +69,9 @@ async function fixture({ maxFileBytes = 256 * 1024, withEffectJournal = false } 
     ...(effectJournal === undefined ? {} : { effectJournal }),
     maxFileBytes
   });
+  const reconcilePendingTaskEffects = effectJournal === undefined
+    ? undefined
+    : createTaskWorktreeEffectReconciler({ worktreeManager: manager, effectJournal });
 
   return {
     directory,
@@ -76,6 +80,7 @@ async function fixture({ maxFileBytes = 256 * 1024, withEffectJournal = false } 
     otherWorkspace,
     adapters,
     effectJournal,
+    reconcilePendingTaskEffects,
     async cleanup() {
       await rm(directory, { recursive: true, force: true });
     }
@@ -516,7 +521,7 @@ test("host reconciliation confirms an already-applied replace without writing ag
     // receipt was never appended.
     await writeFile(path.join(f.workspace.rootPath, "src", "main.mjs"), after, "utf8");
 
-    const result = await f.adapters.reconcilePendingTaskEffects({ taskRef: TASK_REF });
+    const result = await f.reconcilePendingTaskEffects({ taskRef: TASK_REF });
     assert.equal(result.reconciledCount, 1);
     assert.equal(result.results[0].classification, "confirmed_complete");
     assert.equal(await readFile(path.join(f.workspace.rootPath, "src", "main.mjs"), "utf8"), after);
@@ -556,7 +561,7 @@ test("host reconciliation blocks unreadable/symlinked targets rather than treati
       actorRef: "host:crash-fixture",
       reasonCode: "simulated_unobservable_target"
     });
-    const result = await f.adapters.reconcilePendingTaskEffects({ taskRef: TASK_REF });
+    const result = await f.reconcilePendingTaskEffects({ taskRef: TASK_REF });
     assert.equal(result.reconciledCount, 1);
     assert.equal(result.results[0].classification, "blocked");
     assert.equal(result.results[0].observationStatus, "unavailable");
