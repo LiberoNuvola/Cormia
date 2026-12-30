@@ -174,11 +174,19 @@ test("a started execution can be reconciled only to a quiescent observed state",
       executionRef: EXECUTION_REF,
       dockerCliPid: 5001
     });
+    await h.journal.recordCliReconciled({
+      executionRef: EXECUTION_REF,
+      dockerCliPid: 5001,
+      processStatus: "terminated",
+      evidenceRef: "evidence:docker-cli-process:terminated",
+      actorRef: "actor:recovery",
+      reasonCode: "docker_cli_process_exit_verified"
+    });
     const result = await h.journal.recordReconciliation({
       executionRef: EXECUTION_REF,
       containerId: CONTAINER_ID,
       containerStatus: "exited",
-      resolution: "stopped_after_crash",
+      resolution: "stopped_after_cli_exit",
       evidenceRef: "evidence:docker-recovery:stopped",
       actorRef: "actor:recovery",
       reasonCode: "orphan_container_stopped"
@@ -187,7 +195,9 @@ test("a started execution can be reconciled only to a quiescent observed state",
     const pending = await h.journal.listPending();
     assert.equal(pending[0].state, "quiescent_cleanup_pending");
     assert.equal(pending[0].quiescent, true);
-    assert.equal(pending[0].reconciled.resolution, "stopped_after_crash");
+    assert.equal(pending[0].cliReconciled.processStatus, "terminated");
+    assert.equal(pending[0].cliReconciled.dockerCliPid, 5001);
+    assert.equal(pending[0].reconciled.resolution, "stopped_after_cli_exit");
   } finally {
     await h.cleanup();
   }
@@ -234,6 +244,63 @@ test("a journal lock collision is not treated as an empty execution registry", a
       h.journal.listPending(),
       error => error.code === "DOCKER_EXECUTION_JOURNAL_LOCKED"
     );
+  } finally {
+    await h.cleanup();
+  }
+});
+
+
+test("a started Docker CLI must have durable exit evidence before a created container can be reconciled", async () => {
+  const h = await makeJournal();
+  try {
+    await h.journal.recordIntent(intent());
+    await h.journal.recordStartRequested({
+      executionRef: EXECUTION_REF,
+      actorRef: "actor:docker-runner",
+      reasonCode: "docker_cli_start_requested"
+    });
+    await h.journal.recordCliStarted({
+      executionRef: EXECUTION_REF,
+      dockerCliPid: 5010,
+      actorRef: "actor:docker-runner",
+      reasonCode: "docker_cli_spawned"
+    });
+
+    await assert.rejects(
+      h.journal.recordReconciliation({
+        executionRef: EXECUTION_REF,
+        containerId: CONTAINER_ID,
+        containerStatus: "created",
+        resolution: "created_after_cli_exit",
+        evidenceRef: "evidence:docker-recovery:created",
+        actorRef: "actor:recovery",
+        reasonCode: "created_after_cli_launch"
+      }),
+      error => error.code === "DOCKER_EXECUTION_CLI_PROCESS_RECEIPT_REQUIRED"
+    );
+
+    await h.journal.recordCliReconciled({
+      executionRef: EXECUTION_REF,
+      dockerCliPid: 5010,
+      processStatus: "already_exited",
+      evidenceRef: "evidence:docker-cli-process:already-exited",
+      actorRef: "actor:recovery",
+      reasonCode: "docker_cli_process_already_exited"
+    });
+    const result = await h.journal.recordReconciliation({
+      executionRef: EXECUTION_REF,
+      containerId: CONTAINER_ID,
+      containerStatus: "created",
+      resolution: "created_after_cli_exit",
+      evidenceRef: "evidence:docker-recovery:created",
+      actorRef: "actor:recovery",
+      reasonCode: "created_after_cli_launch"
+    });
+    assert.equal(result.appended, true);
+    const pending = await h.journal.listPending();
+    assert.equal(pending[0].cliReconciled.processStatus, "already_exited");
+    assert.equal(pending[0].reconciled.resolution, "created_after_cli_exit");
+    assert.equal(pending[0].quiescent, true);
   } finally {
     await h.cleanup();
   }
