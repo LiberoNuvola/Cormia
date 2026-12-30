@@ -92,6 +92,8 @@ function executeContext(operation, input, overrides = {}) {
       reason: "authorized-by-synthetic-test-mandate",
       operation
     },
+    resourceLease: { leaseState: "active" },
+    assertResourceActive() { return true; },
     ...overrides
   };
 }
@@ -258,6 +260,55 @@ test("execute refuses an unapproved or mismatched Broker authorization context",
   } finally {
     await f.cleanup();
   }
+});
+
+test("mutating workspace operations fail closed when no active resource lease is supplied", async () => {
+  const f = await fixture();
+  try {
+    const input = f.adapters["workspace.create"].validateInput(
+      { path: "src/no-lease.mjs", content: "export const denied = true;\n" },
+      planContext("workspace.create", "src/no-lease.mjs")
+    );
+    await assert.rejects(
+      f.adapters["workspace.create"].execute(executeContext(
+        "workspace.create", input, { resourceLease: null }
+      )),
+      error => error.code === "TASK_WORKSPACE_RESOURCE_LEASE_REQUIRED"
+    );
+    await assert.rejects(
+      readFile(path.join(f.workspace.rootPath, "src", "no-lease.mjs"), "utf8"),
+      error => error.code === "ENOENT"
+    );
+  } finally { await f.cleanup(); }
+});
+
+test("workspace.create rechecks the resource lease after acquiring the G2 path lock", async () => {
+  const f = await fixture();
+  try {
+    const input = f.adapters["workspace.create"].validateInput(
+      { path: "src/new/lease-lost.mjs", content: "export const denied = true;\n" },
+      planContext("workspace.create", "src/new/lease-lost.mjs")
+    );
+    let checks = 0;
+    await assert.rejects(
+      f.adapters["workspace.create"].execute(executeContext("workspace.create", input, {
+        assertResourceActive() {
+          checks += 1;
+          if (checks >= 2) throw new Error("lease expired while waiting for the path lock");
+        }
+      })),
+      error => error.code === "TASK_WORKSPACE_RESOURCE_LEASE_LOST"
+    );
+    assert.equal(checks, 2);
+    await assert.rejects(
+      readFile(path.join(f.workspace.rootPath, "src", "new", "lease-lost.mjs"), "utf8"),
+      error => error.code === "ENOENT"
+    );
+    await assert.rejects(
+      readFile(path.join(f.workspace.rootPath, "src", "new"), "utf8"),
+      error => error.code === "ENOENT" || error.code === "EISDIR"
+    );
+  } finally { await f.cleanup(); }
 });
 
 test("workspace.create rejects symlinked parent directories", async t => {

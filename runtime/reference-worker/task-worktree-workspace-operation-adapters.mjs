@@ -15,7 +15,8 @@ import {
   open,
   realpath,
   rename,
-  unlink
+  unlink,
+  rmdir
 } from "node:fs/promises";
 import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
@@ -102,43 +103,53 @@ async function assertRealDirectory(directoryPath, rootPath, code) {
   return canonical;
 }
 
-async function resolveParentDirectory(rootPath, segments, { createParents }) {
+async function resolveParentDirectory(rootPath, segments, { createParents, assertActive }) {
   let current = rootPath;
-  for (const segment of segments) {
-    current = path.join(current, segment);
-    let stat;
-    try {
-      stat = await lstat(current);
-    } catch (error) {
-      if (error?.code !== "ENOENT" || !createParents) {
-        throw new TaskWorkspaceOperationError(
-          error?.code === "ENOENT" ? "TASK_WORKSPACE_PARENT_MISSING" : "TASK_WORKSPACE_PARENT_UNAVAILABLE"
-        );
-      }
-      try {
-        await mkdir(current, { mode: 0o700 });
-      } catch (mkdirError) {
-        if (mkdirError?.code !== "EEXIST") {
-          throw new TaskWorkspaceOperationError("TASK_WORKSPACE_PARENT_CREATE_FAILED");
-        }
-      }
+  const createdDirectories = [];
+  try {
+    for (const segment of segments) {
+      current = path.join(current, segment);
+      let stat;
       try {
         stat = await lstat(current);
-      } catch {
-        throw new TaskWorkspaceOperationError("TASK_WORKSPACE_PARENT_UNAVAILABLE");
+      } catch (error) {
+        if (error?.code !== "ENOENT" || !createParents) {
+          throw new TaskWorkspaceOperationError(
+            error?.code === "ENOENT" ? "TASK_WORKSPACE_PARENT_MISSING" : "TASK_WORKSPACE_PARENT_UNAVAILABLE"
+          );
+        }
+        assertActive();
+        try {
+          await mkdir(current, { mode: 0o700 });
+          createdDirectories.push(current);
+        } catch (mkdirError) {
+          if (mkdirError?.code !== "EEXIST") {
+            throw new TaskWorkspaceOperationError("TASK_WORKSPACE_PARENT_CREATE_FAILED");
+          }
+        }
+        assertActive();
+        try { stat = await lstat(current); }
+        catch { throw new TaskWorkspaceOperationError("TASK_WORKSPACE_PARENT_UNAVAILABLE"); }
       }
+      if (stat.isSymbolicLink() || !stat.isDirectory()) {
+        throw new TaskWorkspaceOperationError("TASK_WORKSPACE_PARENT_NOT_REAL_DIRECTORY");
+      }
+      const canonical = await realpath(current);
+      if (!isWithin(rootPath, canonical)) {
+        throw new TaskWorkspaceOperationError("TASK_WORKSPACE_PATH_ESCAPE");
+      }
+      current = canonical;
     }
-
-    if (stat.isSymbolicLink() || !stat.isDirectory()) {
-      throw new TaskWorkspaceOperationError("TASK_WORKSPACE_PARENT_NOT_REAL_DIRECTORY");
+    return current;
+  } catch (error) {
+    let cleanupFailed = false;
+    for (const directory of createdDirectories.reverse()) {
+      try { await rmdir(directory); }
+      catch (cleanupError) { if (cleanupError?.code !== "ENOENT") cleanupFailed = true; }
     }
-    const canonical = await realpath(current);
-    if (!isWithin(rootPath, canonical)) {
-      throw new TaskWorkspaceOperationError("TASK_WORKSPACE_PATH_ESCAPE");
-    }
-    current = canonical;
+    if (cleanupFailed) throw new TaskWorkspaceOperationError("TASK_WORKSPACE_PARENT_CLEANUP_UNCERTAIN");
+    throw error;
   }
-  return current;
 }
 
 async function inspectTarget(targetPath, rootPath) {
@@ -185,6 +196,20 @@ async function readCurrentFile(targetPath, rootPath) {
   }
 }
 
+function requireActiveResourceLease(context) {
+  if (!context?.resourceLease || context.resourceLease.leaseState !== "active" ||
+      typeof context.assertResourceActive !== "function") {
+    throw new TaskWorkspaceOperationError("TASK_WORKSPACE_RESOURCE_LEASE_REQUIRED");
+  }
+  return () => {
+    if (context.resourceLease?.leaseState !== "active") {
+      throw new TaskWorkspaceOperationError("TASK_WORKSPACE_RESOURCE_LEASE_LOST");
+    }
+    try { context.assertResourceActive(); }
+    catch { throw new TaskWorkspaceOperationError("TASK_WORKSPACE_RESOURCE_LEASE_LOST"); }
+  };
+}
+
 function sha256(buffer) {
   return createHash("sha256").update(buffer).digest("hex");
 }
@@ -202,32 +227,40 @@ function validateContent(content, maxFileBytes) {
   return buffer;
 }
 
-async function writeNewFile(targetPath, contentBuffer) {
+async function writeNewFile(targetPath, contentBuffer, assertActive) {
   const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL |
     (constants.O_NOFOLLOW ?? 0);
   let handle;
   let createdByThisCall = false;
   try {
+    assertActive();
     handle = await open(targetPath, flags, 0o600);
     createdByThisCall = true;
+    assertActive();
     await handle.writeFile(contentBuffer);
+    assertActive();
     await handle.sync();
+    assertActive();
   } catch (error) {
     await handle?.close().catch(() => {});
-    if (createdByThisCall) await unlink(targetPath).catch(() => {});
-    if (error?.code === "EEXIST") {
-      throw new TaskWorkspaceOperationError("TASK_WORKSPACE_FILE_EXISTS");
+    if (createdByThisCall) {
+      try { await unlink(targetPath); }
+      catch (cleanupError) {
+        if (cleanupError?.code !== "ENOENT") {
+          throw new TaskWorkspaceOperationError("TASK_WORKSPACE_CREATE_CLEANUP_UNCERTAIN");
+        }
+      }
     }
-    if (error?.code === "ELOOP") {
-      throw new TaskWorkspaceOperationError("TASK_WORKSPACE_SYMLINK_DENIED");
-    }
+    if (error instanceof TaskWorkspaceOperationError) throw error;
+    if (error?.code === "EEXIST") throw new TaskWorkspaceOperationError("TASK_WORKSPACE_FILE_EXISTS");
+    if (error?.code === "ELOOP") throw new TaskWorkspaceOperationError("TASK_WORKSPACE_SYMLINK_DENIED");
     throw new TaskWorkspaceOperationError("TASK_WORKSPACE_CREATE_FAILED");
   } finally {
     await handle?.close().catch(() => {});
   }
 }
 
-async function atomicReplaceFile(targetPath, contentBuffer, rootPath, expectedSha256) {
+async function atomicReplaceFile(targetPath, contentBuffer, rootPath, expectedSha256, assertActive) {
   const before = await readCurrentFile(targetPath, rootPath);
   const previousSha256 = sha256(before);
   if (previousSha256 !== expectedSha256) {
@@ -242,11 +275,16 @@ async function atomicReplaceFile(targetPath, contentBuffer, rootPath, expectedSh
     (constants.O_NOFOLLOW ?? 0);
   let handle;
   let temporaryCreatedByThisCall = false;
+  let targetReplaced = false;
   try {
+    assertActive();
     handle = await open(temporaryPath, flags, 0o600);
     temporaryCreatedByThisCall = true;
+    assertActive();
     await handle.writeFile(contentBuffer);
+    assertActive();
     await handle.sync();
+    assertActive();
     await handle.close();
     handle = null;
 
@@ -257,7 +295,11 @@ async function atomicReplaceFile(targetPath, contentBuffer, rootPath, expectedSh
       throw new TaskWorkspaceOperationError("TASK_WORKSPACE_EXPECTED_SHA_MISMATCH");
     }
     await inspectTarget(targetPath, rootPath);
+    assertActive();
     await rename(temporaryPath, targetPath);
+    targetReplaced = true;
+    try { assertActive(); }
+    catch { throw new TaskWorkspaceOperationError("TASK_WORKSPACE_EFFECT_COMMITTED_LEASE_LOST"); }
     const finalPath = await realpath(targetPath);
     if (!isWithin(rootPath, finalPath)) {
       throw new TaskWorkspaceOperationError("TASK_WORKSPACE_PATH_ESCAPE");
@@ -267,7 +309,9 @@ async function atomicReplaceFile(targetPath, contentBuffer, rootPath, expectedSh
     if (error?.code === "ELOOP") {
       throw new TaskWorkspaceOperationError("TASK_WORKSPACE_SYMLINK_DENIED");
     }
-    throw new TaskWorkspaceOperationError("TASK_WORKSPACE_REPLACE_FAILED");
+    throw new TaskWorkspaceOperationError(targetReplaced
+      ? "TASK_WORKSPACE_EFFECT_COMMITTED_REPLACE_VERIFICATION_FAILED"
+      : "TASK_WORKSPACE_REPLACE_FAILED");
   } finally {
     await handle?.close().catch(() => {});
     if (temporaryCreatedByThisCall) await unlink(temporaryPath).catch(() => {});
@@ -359,12 +403,18 @@ export function createTaskWorktreeWorkspaceOperationAdapters({
           throw new TaskWorkspaceOperationError("TASK_WORKSPACE_EXECUTE_CONTEXT_INVALID");
         }
 
+        const assertActive = requireActiveResourceLease(context);
+        assertActive();
         const workspace = await worktreeManager.resolveTaskWorkspace({
           taskRef: context.taskRef
         });
         if (workspace.projectRef !== worktreeManager.projectRef ||
             workspace.taskRef !== context.taskRef ||
-            workspace.state !== "ready") {
+            workspace.state !== "ready" ||
+            typeof workspace.projectRootPath !== "string" ||
+            !path.isAbsolute(workspace.projectRootPath) ||
+            workspace.projectRootRelativePath !== worktreeManager.projectRootRelativePath ||
+            await realpath(workspace.projectRootPath) !== workspace.projectRootPath) {
           throw new TaskWorkspaceOperationError("TASK_WORKSPACE_RUNTIME_BINDING_MISMATCH");
         }
 
@@ -375,24 +425,28 @@ export function createTaskWorktreeWorkspaceOperationAdapters({
           taskRef: context.taskRef,
           relativePath,
           run: async lockedWorkspace => {
-            if (lockedWorkspace.rootPath !== workspace.rootPath) {
+            assertActive();
+            if (lockedWorkspace.rootPath !== workspace.rootPath ||
+                lockedWorkspace.projectRootPath !== workspace.projectRootPath ||
+                lockedWorkspace.projectRootRelativePath !== workspace.projectRootRelativePath) {
               throw new TaskWorkspaceOperationError("TASK_WORKSPACE_ROOT_CHANGED");
             }
             const parentPath = await resolveParentDirectory(
-              lockedWorkspace.rootPath,
+              lockedWorkspace.projectRootPath,
               segments.slice(0, -1),
-              { createParents: operation === "workspace.create" }
+              { createParents: operation === "workspace.create", assertActive }
             );
+            assertActive();
             const targetPath = path.join(parentPath, segments.at(-1));
-            if (!isWithin(lockedWorkspace.rootPath, targetPath)) {
+            if (!isWithin(lockedWorkspace.projectRootPath, targetPath)) {
               throw new TaskWorkspaceOperationError("TASK_WORKSPACE_PATH_ESCAPE");
             }
             if (operation === "workspace.create") {
-              const existing = await inspectTarget(targetPath, workspace.rootPath);
+              const existing = await inspectTarget(targetPath, lockedWorkspace.projectRootPath);
               if (existing) {
                 throw new TaskWorkspaceOperationError("TASK_WORKSPACE_FILE_EXISTS");
               }
-              await writeNewFile(targetPath, contentBuffer);
+              await writeNewFile(targetPath, contentBuffer, assertActive);
               return Object.freeze({
                 operation,
                 taskRef: context.taskRef,
@@ -411,8 +465,9 @@ export function createTaskWorktreeWorkspaceOperationAdapters({
             const previousSha256 = await atomicReplaceFile(
               targetPath,
               contentBuffer,
-              workspace.rootPath,
-              expectedSha256
+              lockedWorkspace.projectRootPath,
+              expectedSha256,
+              assertActive
             );
             return Object.freeze({
               operation,
