@@ -382,7 +382,7 @@ function validateIntent(command) {
 function validateReferenceCommand(command, eventType) {
   const required = eventType === "effect_observed"
     ? ["effectRef", "taskRef", "attempt", "planRef", "planDigest", "stepRef", "observedSha256", "evidenceRef", "actorRef", "reasonCode"]
-    : ["effectRef", "taskRef", "attempt", "planRef", "planDigest", "stepRef", "observedSha256", "classification", "evidenceRef", "actorRef", "reasonCode"];
+    : ["effectRef", "taskRef", "attempt", "planRef", "planDigest", "stepRef", "observedSha256", "classification", "observationStatus", "evidenceRef", "actorRef", "reasonCode"];
   if (!exactDataObject(command, required, ["eventId", "occurredAt"]) ||
       !isText(command.effectRef, 512) ||
       !isText(command.taskRef, 256) ||
@@ -535,12 +535,14 @@ export function createTaskWorktreeEffectJournal({
           throw new TaskWorktreeEffectJournalError("Effect already has a terminal receipt.", "TASK_EFFECT_ALREADY_TERMINAL");
         }
         const intent = current.intent;
-        const expected = command.observedSha256 === intent.afterSha256
-          ? "confirmed_complete"
-          : (intent.beforeSha256 === null
-            ? command.observedSha256 === null
-            : command.observedSha256 === intent.beforeSha256)
-            ? "safe_to_retry" : "blocked";
+        const confirmed = command.observationStatus === "file" &&
+          command.observedSha256 === intent.afterSha256;
+        const safe = command.observationStatus === "absent"
+          ? intent.beforeSha256 === null
+          : command.observationStatus === "file" &&
+            intent.beforeSha256 !== null &&
+            command.observedSha256 === intent.beforeSha256;
+        const expected = confirmed ? "confirmed_complete" : safe ? "safe_to_retry" : "blocked";
         if (command.classification !== expected) {
           throw new TaskWorktreeEffectJournalError("Reconciliation classification does not match the current file digest.", "TASK_EFFECT_RECONCILIATION_MISMATCH");
         }
@@ -554,6 +556,7 @@ export function createTaskWorktreeEffectJournal({
           stepRef: command.stepRef,
           observedSha256: command.observedSha256,
           classification: command.classification,
+          observationStatus: command.observationStatus,
           evidenceRef: command.evidenceRef
         });
       });
