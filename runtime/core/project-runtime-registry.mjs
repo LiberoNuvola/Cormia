@@ -256,8 +256,10 @@ export function createProjectRuntimeRegistry({
     return { ok: true, route };
   }
 
-  async function makePlanBindingRoom() {
-    if (planBindings.size < maxPlanBindings) return true;
+  let pendingPlanBindingReservations = 0;
+
+  function makePlanBindingRoom() {
+    if (planBindings.size + pendingPlanBindingReservations < maxPlanBindings) return true;
     // Registry bindings duplicate the Broker's plan index. Reclaim only
     // records whose Broker state is already terminal; never evict READY or
     // EXECUTING plans to make a new slot.
@@ -278,9 +280,17 @@ export function createProjectRuntimeRegistry({
           planBindings.delete(planRef);
         }
       }
-      if (planBindings.size < maxPlanBindings) return true;
+      if (planBindings.size + pendingPlanBindingReservations < maxPlanBindings) return true;
     }
-    return planBindings.size < maxPlanBindings;
+    return planBindings.size + pendingPlanBindingReservations < maxPlanBindings;
+  }
+
+  function reservePlanBindingSlot() {
+    if (!makePlanBindingRoom()) return false;
+    // No await occurs between the capacity check and increment: concurrent
+    // prepare calls cannot reserve the same final slot.
+    pendingPlanBindingReservations += 1;
+    return true;
   }
 
   async function prepareTaskPlan(command) {
@@ -295,82 +305,82 @@ export function createProjectRuntimeRegistry({
     if (!runtime) return blocked("PROJECT_RUNTIME_NOT_REGISTERED", {
       projectRef: initial.route.projectRef
     });
-    if (!await makePlanBindingRoom()) {
+    if (!reservePlanBindingSlot()) {
       return blocked("PROJECT_RUNTIME_PLAN_BINDING_CAPACITY_REACHED", {
         projectRef: initial.route.projectRef
       });
     }
 
-    let prepared;
+    let reservationHeld = true;
     try {
-      prepared = await runtime.preparePlan({
+      let prepared;
+      try {
+        prepared = await runtime.preparePlan({
+          taskRef: command.taskRef,
+          proposal: command.proposal
+        });
+      } catch {
+        return blocked("PROJECT_RUNTIME_PREPARATION_FAILED", {
+          projectRef: initial.route.projectRef
+        });
+      }
+
+      if (!prepared || prepared.accepted !== true) {
+        return Object.freeze({
+          accepted: false,
+          state: "BLOCKED",
+          reason: typeof prepared?.reason === "string" ? prepared.reason : "PROJECT_RUNTIME_PLAN_REJECTED",
+          projectRef: initial.route.projectRef
+        });
+      }
+
+      if (!isText(prepared.planRef, MAX_TASK_REF_LENGTH) ||
+          typeof prepared.planDigest !== "string" ||
+          !DIGEST_PATTERN.test(prepared.planDigest) ||
+          prepared.taskRef !== initial.route.taskRef ||
+          prepared.manifestDigest !== initial.route.manifestDigest ||
+          !Number.isSafeInteger(prepared.stepCount) || prepared.stepCount < 1) {
+        return blocked("PROJECT_RUNTIME_PLAN_BINDING_INVALID", {
+          projectRef: initial.route.projectRef
+        });
+      }
+
+      const current = await resolveRoute(command.taskRef);
+      if (!current.ok || !sameRoute(initial.route, current.route)) {
+        return blocked("TASK_ROUTE_CHANGED_DURING_PREPARATION", {
+          projectRef: initial.route.projectRef
+        });
+      }
+      if (planBindings.has(prepared.planRef)) {
+        return blocked("PROJECT_RUNTIME_PLAN_REFERENCE_COLLISION", {
+          projectRef: initial.route.projectRef
+        });
+      }
+
+      planBindings.set(prepared.planRef, Object.freeze({
         taskRef: command.taskRef,
-        proposal: command.proposal
-      });
-    } catch {
-      return blocked("PROJECT_RUNTIME_PREPARATION_FAILED", {
-        projectRef: initial.route.projectRef
-      });
-    }
+        projectRef: initial.route.projectRef,
+        manifestDigest: initial.route.manifestDigest,
+        routeDigest: initial.route.routeDigest,
+        planDigest: prepared.planDigest
+      }));
+      pendingPlanBindingReservations -= 1;
+      reservationHeld = false;
 
-    if (!prepared || prepared.accepted !== true) {
       return Object.freeze({
-        accepted: false,
-        state: "BLOCKED",
-        reason: typeof prepared?.reason === "string" ? prepared.reason : "PROJECT_RUNTIME_PLAN_REJECTED",
-        projectRef: initial.route.projectRef
+        accepted: true,
+        state: "READY",
+        taskRef: command.taskRef,
+        projectRef: initial.route.projectRef,
+        manifestDigest: initial.route.manifestDigest,
+        routeDigest: initial.route.routeDigest,
+        planRef: prepared.planRef,
+        planDigest: prepared.planDigest,
+        stepCount: prepared.stepCount
       });
+    } finally {
+      if (reservationHeld) pendingPlanBindingReservations -= 1;
     }
-
-    if (!isText(prepared.planRef, MAX_TASK_REF_LENGTH) ||
-        typeof prepared.planDigest !== "string" ||
-        !DIGEST_PATTERN.test(prepared.planDigest) ||
-        prepared.taskRef !== initial.route.taskRef ||
-        prepared.manifestDigest !== initial.route.manifestDigest ||
-        !Number.isSafeInteger(prepared.stepCount) || prepared.stepCount < 1) {
-      return blocked("PROJECT_RUNTIME_PLAN_BINDING_INVALID", {
-        projectRef: initial.route.projectRef
-      });
-    }
-
-    const current = await resolveRoute(command.taskRef);
-    if (!current.ok || !sameRoute(initial.route, current.route)) {
-      return blocked("TASK_ROUTE_CHANGED_DURING_PREPARATION", {
-        projectRef: initial.route.projectRef
-      });
-    }
-    // Preparation can yield while another caller fills the registry. Recheck
-    // capacity after the broker returns; retire only a terminal record.
-    if (planBindings.size >= maxPlanBindings && !await makePlanBindingRoom()) {
-      return blocked("PROJECT_RUNTIME_PLAN_BINDING_CAPACITY_REACHED", {
-        projectRef: initial.route.projectRef
-      });
-    }
-    if (planBindings.has(prepared.planRef)) {
-      return blocked("PROJECT_RUNTIME_PLAN_REFERENCE_COLLISION", {
-        projectRef: initial.route.projectRef
-      });
-    }
-
-    planBindings.set(prepared.planRef, Object.freeze({
-      taskRef: command.taskRef,
-      projectRef: initial.route.projectRef,
-      manifestDigest: initial.route.manifestDigest,
-      routeDigest: initial.route.routeDigest,
-      planDigest: prepared.planDigest
-    }));
-
-    return Object.freeze({
-      accepted: true,
-      state: "READY",
-      taskRef: command.taskRef,
-      projectRef: initial.route.projectRef,
-      manifestDigest: initial.route.manifestDigest,
-      routeDigest: initial.route.routeDigest,
-      planRef: prepared.planRef,
-      planDigest: prepared.planDigest,
-      stepCount: prepared.stepCount
-    });
   }
 
   async function executeTaskPlan(command) {
