@@ -1,6 +1,6 @@
 # Cormia Attempt Activity Journal and Closed Capability Surface v0.1
 
-**Status:** architecture candidate; not implemented; no authority established.  
+**Status:** Gate B1 durable journal candidate implemented and under CI qualification; Supervisor/Broker integration, capability closure and verifier authority are not established.  
 **Reviewed source baseline:** PR #15 implementation head `bda646ec1222e5570d85c4db3eadb75227eefc4e` (Gate A code and interruption test; C-06 PR qualification still in progress at document update).  
 **Scope:** Cormia Project Supervisor, Project Runtime Registry, Plan–Execute Broker, task-worktree adapters, Docker test runner and host model-task composition.
 
@@ -13,7 +13,7 @@ Cormia needs two separate properties before a host verifier may conclude that an
 
 An append-only journal can establish what passed through its recording boundary. It cannot prove that the recording boundary was exhaustive. A journal without a closed execution boundary is therefore insufficient for a negative claim such as “this attempt caused no external effects”.
 
-The current implementation has useful, qualified slices for filesystem writes and Docker test execution, but it does not yet establish either property for the whole attempt. The `attemptCoverageVerifier`, `planCoverageVerifier` and `taskCompletionVerifier` ports remain interfaces only. They must stay unconfigured by default; retry and completion decisions remain fail-closed.
+The current implementation has useful, qualified slices for filesystem writes and Docker test execution and now has a standalone Gate B1 Attempt Activity Journal candidate. It does not yet establish whole-attempt completeness or a closed capability surface. The `attemptCoverageVerifier`, `planCoverageVerifier` and `taskCompletionVerifier` ports remain interfaces only. They must stay unconfigured by default; retry and completion decisions remain fail-closed.
 
 ## 2. Source-grounded current capability map
 
@@ -170,7 +170,15 @@ The Runtime Registry's `activeTaskOperations` map and task-recovery fence are al
 
 **Attempt-binding prerequisite implemented in this branch.** The Supervisor already passed `task.attempt` to `prepareTaskPlan`, but previously omitted it from `executeTaskPlan`. The Supervisor now passes the same attempt on execution, and the Runtime Registry accepts that optional field and rejects an execution request when it differs from the attempt stored in the prepared plan binding. Tests assert propagation and prove that a plan prepared for attempt 1 is not dispatched when invoked as attempt 2. This binds the plan-execution request to the Supervisor's current attempt; it does **not** create durable activity evidence.
 
-**Required shared integration.** Create one host-owned Attempt Activity Journal instance per project and pass the same project-bound port to both the Supervisor registration and that project's Broker. The host composition path must preserve this identity when it binds Project Runtime recovery ports to Project Task Stores. The port must not be model-facing, must validate the exact project/task/attempt identity, and must expose a hash-validated snapshot. A journal passed only to the Supervisor or only to the Broker would leave a blind spot.
+**B1 durable journal candidate implemented (not yet wired).** The new `runtime/core/task-attempt-activity-journal.mjs` exports `createTaskAttemptActivityJournal` with contract `cormia.task-attempt-activity-journal/0.1`. It is project-bound NDJSON with a monotonic sequence, globally unique event IDs, a SHA-256 previous-event chain, strict replay validation, a host lock with inode-checked cleanup, append+file sync, symlink rejection and fail-closed handling of torn tails or invalid UTF-8. A read snapshot exposes the revision, event count, tail digest, attempts and outstanding activities. This establishes integrity of records admitted through this store; it does not prove the journal is the only path through which effects can occur.
+
+The implemented event subset is `attempt_opened`, `attempt_interrupted`, `attempt_closed`, `capability_invocation_intended`, `capability_invocation_dispatched`, `capability_invocation_settled` and `activity_reconciled`. The open event records the executor and capability-catalog digests as nullable fields; the present host composition cannot yet supply qualified values, so `null` is explicit absence, not a trust assertion. Invocation intents bind activity/parent identity, plan and step, capability, operation, effect class, resource and lease references. Settlement records only `returned` or `threw`; it does not imply absence of effects. Reconciliation records dispatch status, effect disposition (`no_effect_observed`, `effect_observed` or `unknown`) and bounded evidence references. Non-unknown effect dispositions require evidence.
+
+The journal reserves two future attempt lifecycle slots when an attempt opens (interruption and close), and three invocation lifecycle slots when an activity intent is admitted (dispatch, settlement and reconciliation). Dispatch and settlement consume their reservations; reconciliation releases the remaining activity reservation. Attempt closure is rejected while any activity remains unreconciled. An `unknown` effect disposition may be explicitly recorded and the attempt closed after a durable Task Store outcome is referenced, but this is not a no-effect verdict and cannot qualify retry. Repeated identical operations are idempotent; mismatched reuse of an attempt or activity identity is rejected.
+
+The independent test file `runtime/core/task-attempt-activity-journal.test.mjs` covers lifecycle and restart replay, interruption with unresolved dispatch, intent-only recovery, strict identity, duplicate handling, capacity reservations, concurrent appenders, digest tampering, and torn-tail rejection. The C-06 workflow has been updated to run these tests on Linux and Windows and trigger on either journal source/test file.
+
+**B2 shared wiring is still required.** Create one host-owned journal instance per project and pass the exact same project-bound port to both the Supervisor registration and that project's Broker. The host composition path must preserve identity when it binds Project Runtime recovery ports to Project Task Stores. The port must not be model-facing and must validate exact project/task/attempt identity. A journal passed only to the Supervisor or only to the Broker would leave a blind spot.
 
 The minimum ordering is:
 
@@ -184,7 +192,7 @@ The journal must reserve capacity for the required dispatch and terminal records
 
 **Still unavailable:** current Supervisor/Registry composition does not expose a qualified `executorArtifactDigest` or immutable `capabilityCatalogDigest`. Gate B events therefore cannot justify a positive no-effect/retry verdict even after instrumentation. Gate C must introduce and qualify those host-generated identities and close the capability surface. Until then, the attempt journal is evidence of activity observed through its recording boundary only.
 
-**Implementation steps remaining:** (B1) define and test the project-bound journal contract and durable store; (B2) wire the same instance through Project Runtime and Supervisor host composition; (B3) add Supervisor open/interruption/close events; (B4) add Broker write-ahead/dispatched/settled events; (B5) add crash, append-failure, capacity-exhaustion, duplicate and cross-journal mismatch tests. No retry or completion verifier is enabled by these changes.
+**Implementation steps remaining:** (B1) **implemented as an isolated candidate and added to C-06 contract tests**; (B2) wire the same instance through Project Runtime and Supervisor host composition; (B3) add Supervisor open/interruption/close events; (B4) add Broker write-ahead/dispatched/settled events; (B5) add crash-at-each-append-boundary, append-failure, capacity-exhaustion, duplicate and cross-journal mismatch tests. No retry or completion verifier is enabled by these changes.
 
 ### Gate C — qualify capability closure
 
@@ -218,15 +226,15 @@ Only after these tests and the host-specific isolation qualification pass may a 
 
 Gate A remains corrected and tested in the PR #15 candidate: the `workspace.create` write-ahead intent precedes missing-parent creation, and interruption leaves the pending intent available for reconciliation. The later `safe_to_retry` classification is not a no-effect verdict because the parent directory may remain.
 
-Gate B has advanced only through an attempt-binding prerequisite: the Supervisor now forwards its claimed attempt to plan execution, and the Runtime Registry rejects an explicitly mismatched attempt before dispatch. The source still has no durable attempt-open/interruption/close events and no durable Broker invocation events. The Project Task Store remains a separate task-transition journal. The detailed Gate B source findings and remaining B1–B5 steps are recorded above.
+Gate B now includes two partial prerequisites: (1) attempt binding is implemented and tested—the Supervisor forwards its claimed attempt to plan execution, and the Runtime Registry rejects an explicitly mismatched attempt before dispatch; (2) the standalone B1 durable Attempt Activity Journal candidate and its tests are implemented and included in C-06. The journal is not yet wired into either runtime boundary, so no Supervisor attempt events or Broker invocation events are currently emitted during real task execution. The Project Task Store remains a separate task-transition journal. B2–B5 remain open.
 
 The whole-attempt verifier remains unconfigured. Neither this attempt-binding correction nor the existing filesystem/Docker journals establish closed-world coverage; automatic retry and positive no-effect claims remain fail-closed.
 
-**Immediate next engineering item:** implement B1–B5: a durable per-project activity journal, shared Supervisor/Broker wiring, Supervisor attempt events, Broker adapter invocation events and adversarial recovery tests. Then Gate C must establish a sealed capability catalog and a genuinely closed execution boundary. Continue to treat the directory receipt as composite adapter evidence, not proof that arbitrary process filesystem activity is fully mediated. Do not enable automatic retry or promote this candidate into Host Authority.
+**Immediate next engineering item:** B2—wire one instance of the B1 journal through the host Project Runtime and Supervisor composition without exposing it to the model. Then implement B3 Supervisor lifecycle events and B4 Broker invocation events, with B5 crash/append-failure and cross-journal mismatch tests. Gate C must still establish a sealed capability catalog and a genuinely closed execution boundary. Continue to treat the directory receipt as composite adapter evidence, not proof that arbitrary process filesystem activity is fully mediated. Do not enable automatic retry or promote this candidate into Host Authority.
 
 ## 8. Explicit non-decisions
 
-- This document does not implement a journal or verifier.
+- The B1 journal is an isolated candidate store only; this document does not claim it is wired to live Supervisor/Broker execution or implement an attempt-coverage verifier.
 - It does not authorize reuse of IMMORTAL Agent v1 task/evidence sidecars for the Cormia Project Task Store.
 - It does not turn the Resource Provider into an OS quota or process-preemption mechanism.
 - It does not claim that Docker test-runner coverage proves coverage of arbitrary child processes.
