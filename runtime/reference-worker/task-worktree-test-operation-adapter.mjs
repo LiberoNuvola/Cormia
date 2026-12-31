@@ -197,7 +197,7 @@ export function createDockerTaskWorktreeTestRunner({
 } = {}) {
   if (!isText(dockerExecutable, 2_048) ||
       !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(dockerContext) ||
-      typeof detached !== "boolean" || detached !== false ||
+      detached !== false ||
       typeof sigProxy !== "boolean" ||
       !Number.isSafeInteger(stopGraceMs) || stopGraceMs < 100 || stopGraceMs > 10_000) {
     throw new TypeError("Docker runner host configuration is invalid; detached mode is reserved for the dedicated crash qualification harness.");
