@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { createDockerTaskExecutionJournal } from "../core/docker-task-execution-journal.mjs";
+import { createDockerDaemonIdentity } from "../core/docker-daemon-identity.mjs";
 import {
   createDockerTaskWorktreeTestRunner,
   createDockerTaskExecutionRecoveryAdapter,
@@ -14,6 +15,28 @@ import {
 } from "./task-worktree-test-operation-adapter.mjs";
 
 const IMAGE = "ghcr.io/cormia/node-test@sha256:" + "a".repeat(64);
+const TEST_DOCKER_ENDPOINT = process.platform === "win32"
+  ? "npipe:////./pipe/docker_engine"
+  : "unix:///var/run/docker.sock";
+
+function testDaemonInfo(overrides = {}) {
+  return {
+    ID: "daemon:cormia-test-fixture",
+    Name: "cormia-test-daemon",
+    DockerRootDir: process.platform === "win32" ? "C:\\ProgramData\\docker" : "/var/lib/docker",
+    OperatingSystem: process.platform === "win32" ? "Microsoft Windows Server 2022" : "Docker Engine",
+    OSType: process.platform === "win32" ? "windows" : "linux",
+    Architecture: "x86_64",
+    ...overrides
+  };
+}
+
+const TEST_DAEMON_INFO = Object.freeze(testDaemonInfo());
+const TEST_DAEMON_IDENTITY = createDockerDaemonIdentity({
+  endpoint: TEST_DOCKER_ENDPOINT,
+  info: TEST_DAEMON_INFO
+});
+
 const PROFILE = Object.freeze({
   executionProfileId: "node-core-tests-v1",
   runner: "node-test",
@@ -70,9 +93,9 @@ function dockerRunContext(workspace, projectRef = "project:docker-test") {
 }
 
 function createFakeDockerProcessPort({
-  host = process.platform === "win32"
-    ? "npipe:////./pipe/docker_engine"
-    : "unix:///var/run/docker.sock",
+  host = TEST_DOCKER_ENDPOINT,
+  contextHosts = {},
+  daemonInfo = TEST_DAEMON_INFO,
   imageAvailable = true,
   runBehavior = "success"
 } = {}) {
@@ -82,7 +105,10 @@ function createFakeDockerProcessPort({
     async execFile(executable, args, options) {
       calls.push({ kind: "execFile", executable, args: [...args], options });
       if (args[0] === "context" && args[1] === "inspect") {
-        return { stdout: JSON.stringify(host), stderr: "" };
+        return { stdout: JSON.stringify(contextHosts[args[2]] ?? host), stderr: "" };
+      }
+      if (args[0] === "--context" && args[2] === "info") {
+        return { stdout: JSON.stringify(daemonInfo), stderr: "" };
       }
       if (args[0] === "--context" && args[2] === "image" && args[3] === "inspect") {
         if (!imageAvailable) throw new Error("image is not preloaded");
@@ -205,7 +231,8 @@ async function makeDurableRecoveryJournal() {
     planDigest: RECOVERY_PLAN_DIGEST,
     stepRef: RECOVERY_STEP,
     containerName: RECOVERY_CONTAINER_NAME,
-    imageDigest: RECOVERY_IMAGE
+    imageDigest: RECOVERY_IMAGE,
+    daemonIdentity: TEST_DAEMON_IDENTITY
   };
   return {
     directory,
@@ -233,7 +260,10 @@ function createFakeRecoveryProcessPort({
   containerPresent = true,
   status = "running",
   labelOverride = {},
-  faults = {}
+  faults = {},
+  host = TEST_DOCKER_ENDPOINT,
+  contextHosts = {},
+  daemonInfo = TEST_DAEMON_INFO
 } = {}) {
   const calls = [];
   const faultQueues = new Map(Object.entries(faults).map(([command, sequence]) => [
@@ -263,9 +293,6 @@ function createFakeRecoveryProcessPort({
       ExitCode: status === "exited" ? 137 : 0
     }
   } : null;
-  const host = process.platform === "win32"
-    ? "npipe:////./pipe/docker_engine"
-    : "unix:///var/run/docker.sock";
   const processPort = {
     async execFile(executable, args, options) {
       calls.push({ executable, args: [...args], options });
@@ -275,7 +302,10 @@ function createFakeRecoveryProcessPort({
       const fault = takeFault(command);
       if (fault === "before") throw new Error("injected Docker " + command + " failure");
       if (command === "context") {
-        return { stdout: JSON.stringify(host), stderr: "" };
+        return { stdout: JSON.stringify(contextHosts[args[2]] ?? host), stderr: "" };
+      }
+      if (command === "info") {
+        return { stdout: JSON.stringify(daemonInfo), stderr: "" };
       }
       if (command === "ps") {
         const result = { stdout: container ? container.Id : "", stderr: "" };
