@@ -126,7 +126,7 @@ test("workspace.create writes only inside the selected task worktree and returns
       planContext("workspace.create", "src/new/module.mjs")
     );
     const result = await f.adapters["workspace.create"].execute(
-      executeContext("workspace.create", input)
+      executeContext("workspace.create", input, { attempt: 1, planRef: "plan:write-ahead-test", planDigest: "sha256:" + "c".repeat(64), stepRef: "step:1" })
     );
 
     assert.equal(result.created, true);
@@ -178,7 +178,7 @@ test("workspace.create records its write-ahead intent before creating missing pa
       planContext("workspace.create", relativePath)
     );
     const result = await adapters["workspace.create"].execute(
-      executeContext("workspace.create", input)
+      executeContext("workspace.create", input, { attempt: 1, planRef: "plan:write-ahead-test", planDigest: "sha256:" + "c".repeat(64), stepRef: "step:1" })
     );
 
     assert.equal(result.created, true);
