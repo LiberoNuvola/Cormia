@@ -23,6 +23,7 @@ import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 
 import { createDockerTaskExecutionJournal } from "../runtime/core/docker-task-execution-journal.mjs";
+import { createDockerDaemonIdentity } from "../runtime/core/docker-daemon-identity.mjs";
 import { createProjectTaskStore } from "../runtime/core/project-task-store.mjs";
 import { createLocalProjectApplicationComposition } from "../runtime/host/local-project-application-composition.mjs";
 import { createDockerTaskExecutionRecoveryAdapter } from "../runtime/reference-worker/task-worktree-test-operation-adapter.mjs";
@@ -74,6 +75,14 @@ async function workerMode() {
     throw new Error("Windows worker mode needs a digest-pinned Nano Server image and journal.");
   }
   const journal = createDockerTaskExecutionJournal({ journalPath, projectRef: PROJECT_REF });
+  const contextResult = await docker([
+    "context", "inspect", "default", "--format", "{{json .Endpoints.docker.Host}}"
+  ]);
+  const infoResult = await docker(["info", "--format", "{{json .}}"]);
+  const daemonIdentity = createDockerDaemonIdentity({
+    endpoint: JSON.parse(contextResult.stdout.trim()),
+    info: JSON.parse(infoResult.stdout.trim())
+  });
   const executionRef = randomUUID();
   const containerName = "cormia-test-" + executionRef;
   const expectedLabels = Object.freeze({
@@ -98,6 +107,7 @@ async function workerMode() {
     stepRef: STEP_REF,
     containerName,
     imageDigest: image,
+    daemonIdentity,
     actorRef: "actor:c06-windows-docker-smoke",
     reasonCode: "windows_docker_execution_intended"
   });
