@@ -98,6 +98,8 @@ jobs:
           echo "Pinned execution image: $image"
       - name: Run real crash/restart through the Supervisor
         run: node scripts/smoke-docker-task-worktree-recovery.mjs
+      - name: Run Docker CLI signal-proxy crash recovery smoke
+        run: node scripts/smoke-docker-task-execution-recovery.mjs
 
   real-docker-crash-restart-windows:
     name: Windows native container plus Supervisor crash/restart
