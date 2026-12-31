@@ -1,0 +1,135 @@
+name: C-06 Docker and Supervisor Recovery Qualification
+
+on:
+  push:
+    branches:
+      - work/c06-real-docker-lifecycle-qualification-20261230
+    paths:
+      - "runtime/host/docker-cli-process-lifecycle.mjs"
+      - "runtime/host/docker-cli-process-lifecycle.test.mjs"
+      - "runtime/reference-worker/task-worktree-test-operation-adapter.mjs"
+      - "runtime/reference-worker/task-worktree-test-operation-adapter.test.mjs"
+      - "runtime/core/docker-task-execution-journal.mjs"
+      - "runtime/core/docker-daemon-identity.mjs"
+      - "runtime/core/docker-task-execution-journal.test.mjs"
+      - "runtime/core/project-supervisor.mjs"
+      - "runtime/core/project-supervisor.test.mjs"
+      - "runtime/host/local-project-application-composition.mjs"
+      - "runtime/host/local-project-application-composition.test.mjs"
+      - "scripts/smoke-docker-task-worktree-recovery.mjs"
+      - "scripts/smoke-docker-windows-host-recovery.mjs"
+      - ".github/workflows/c06-docker-real-lifecycle.yml"
+  pull_request:
+    branches:
+      - work/g2-autonomous-task-hardening-20261230
+    paths:
+      - "runtime/host/docker-cli-process-lifecycle.mjs"
+      - "runtime/host/docker-cli-process-lifecycle.test.mjs"
+      - "runtime/reference-worker/task-worktree-test-operation-adapter.mjs"
+      - "runtime/reference-worker/task-worktree-test-operation-adapter.test.mjs"
+      - "runtime/core/docker-task-execution-journal.mjs"
+      - "runtime/core/docker-daemon-identity.mjs"
+      - "runtime/core/docker-task-execution-journal.test.mjs"
+      - "runtime/core/project-supervisor.mjs"
+      - "runtime/core/project-supervisor.test.mjs"
+      - "runtime/host/local-project-application-composition.mjs"
+      - "runtime/host/local-project-application-composition.test.mjs"
+      - "scripts/smoke-docker-task-worktree-recovery.mjs"
+      - "scripts/smoke-docker-windows-host-recovery.mjs"
+      - ".github/workflows/c06-docker-real-lifecycle.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  process-identity-linux:
+    name: Linux process, journal, recovery and Supervisor contracts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - name: Checkout exact revision
+        uses: actions/checkout@v4
+      - name: Setup Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Run OS process identity, journal, Docker recovery and Supervisor contracts
+        run: node --test runtime/host/docker-cli-process-lifecycle.test.mjs runtime/core/docker-task-execution-journal.test.mjs runtime/reference-worker/task-worktree-test-operation-adapter.test.mjs runtime/core/project-supervisor.test.mjs runtime/host/local-project-application-composition.test.mjs
+
+  process-identity-windows:
+    name: Windows process, journal, recovery and Supervisor contracts
+    runs-on: windows-2022
+    timeout-minutes: 12
+    steps:
+      - name: Checkout exact revision
+        uses: actions/checkout@v4
+      - name: Setup Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Run OS process identity, journal, Docker recovery and Supervisor contracts
+        run: node --test runtime/host/docker-cli-process-lifecycle.test.mjs runtime/core/docker-task-execution-journal.test.mjs runtime/reference-worker/task-worktree-test-operation-adapter.test.mjs runtime/core/project-supervisor.test.mjs runtime/host/local-project-application-composition.test.mjs
+
+  real-docker-crash-restart-linux:
+    name: Ubuntu real Docker plus Supervisor crash/restart
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - name: Checkout exact revision
+        uses: actions/checkout@v4
+      - name: Setup Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Verify the local Docker Engine
+        run: |
+          docker version
+          docker info
+          docker context inspect default
+      - name: Preload and pin the Node 22 image
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker pull node:22-alpine
+          image="$(docker image inspect --format '{{index .RepoDigests 0}}' node:22-alpine)"
+          [[ "$image" =~ ^[A-Za-z0-9._/-]+@sha256:[a-f0-9]{64}$ ]]
+          echo "CORMIA_DOCKER_TEST_IMAGE=$image" >> "$GITHUB_ENV"
+          echo "Pinned execution image: $image"
+      - name: Run real crash/restart through the Supervisor
+        run: node scripts/smoke-docker-task-worktree-recovery.mjs
+      - name: Run Docker CLI signal-proxy crash recovery smoke
+        run: node scripts/smoke-docker-task-execution-recovery.mjs
+
+  real-docker-crash-restart-windows:
+    name: Windows native container plus Supervisor crash/restart
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - name: Checkout exact revision
+        uses: actions/checkout@v4
+      - name: Setup Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Verify the native Windows Docker Engine and default context
+        shell: pwsh
+        run: |
+          docker version
+          docker context inspect default
+          docker info
+      - name: Preload and pin the Windows Server 2022 Nano Server image
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          docker pull mcr.microsoft.com/windows/nanoserver:ltsc2022
+          if ($LASTEXITCODE -ne 0) { throw 'Docker Engine could not pull the Windows Server 2022 Nano Server image.' }
+          $image = docker image inspect --format '{{index .RepoDigests 0}}' mcr.microsoft.com/windows/nanoserver:ltsc2022
+          if ($LASTEXITCODE -ne 0) { throw 'Windows Nano Server image digest inspection failed.' }
+          if ($image -notmatch '^mcr[.]microsoft[.]com/windows/nanoserver@sha256:[a-f0-9]{64}$') {
+            throw "Docker returned an invalid immutable Windows image reference: $image"
+          }
+          Add-Content -Path $env:GITHUB_ENV -Value "CORMIA_DOCKER_WINDOWS_IMAGE=$image" -Encoding utf8
+          Write-Host "Pinned native Windows execution image: $image"
+      - name: Run native Windows container crash/restart through the Supervisor
+        run: node scripts/smoke-docker-windows-host-recovery.mjs

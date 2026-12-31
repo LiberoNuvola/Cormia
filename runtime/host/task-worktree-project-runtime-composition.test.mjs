@@ -1,5 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { createTaskWorktreeEffectJournal } from "../core/task-worktree-effect-journal.mjs";
+import { createDockerTaskExecutionJournal } from "../core/docker-task-execution-journal.mjs";
 import {
   access,
   mkdtemp,
@@ -23,6 +26,19 @@ const TASK_REF = "task:host-task-worktree:1";
 const REPOSITORY_REF = "LiberoNuvola/Cormia";
 const MANIFEST_DIGEST = "sha256:" + "a".repeat(64);
 const NOW = new Date("2026-12-19T15:00:00.000Z");
+const TEST_IMAGE = "ghcr.io/cormia/node-test@sha256:" + "b".repeat(64);
+const TEST_PROFILE = Object.freeze({
+  executionProfileId: "host-node-tests-v1",
+  runner: "node-test",
+  imageDigest: TEST_IMAGE,
+  testFiles: ["tests/sample.test.mjs"],
+  maxRuntimeMs: 1_000,
+  memoryMiB: 256,
+  cpus: 0.25,
+  pidsLimit: 32,
+  tmpfsMiB: 16,
+  maxOutputBytes: 4_096
+});
 
 async function git(args, cwd) {
   return execFile("git", args, {
@@ -40,7 +56,11 @@ async function makeHarness({
   readPolicySequence = null,
   revalidateTask = null,
   requestedOperations = ["workspace.list", "workspace.read"],
-  expiresAt = null
+  expiresAt = null,
+  writePolicy = null,
+  executionProfiles = undefined,
+  testRunner = undefined,
+  enableDockerExecutionJournal = false
 } = {}) {
   const tempRoot = await mkdtemp(path.join(os.tmpdir(), "cormia-host-task-runtime-"));
   const repositoryPath = path.join(tempRoot, "repository");
@@ -55,7 +75,11 @@ async function makeHarness({
     "# Runtime-bound README\nRead through Project Runtime and Broker.\n",
     "utf8"
   );
-  await git(["add", "README.md"], repositoryPath);
+  if (executionProfiles !== undefined) {
+    await mkdir(path.join(repositoryPath, "tests"), { recursive: true });
+    await writeFile(path.join(repositoryPath, "tests", "sample.test.mjs"), "test file fixture\\n", "utf8");
+  }
+  await git(["add", "."], repositoryPath);
   await git(["commit", "-m", "host task runtime fixture"], repositoryPath);
 
   const task = Object.freeze({
@@ -116,6 +140,53 @@ async function makeHarness({
       return policies[index];
     }
   };
+  const writePolicyProvider = writePolicy === null ? undefined : {
+    resolveVerifiedWritePolicy({ taskRef }) {
+      return {
+        taskRef,
+        manifestDigest: MANIFEST_DIGEST,
+        creatableFiles: [...writePolicy.creatableFiles],
+        replaceableFiles: [...writePolicy.replaceableFiles]
+      };
+    }
+  };
+  const effectJournal = writePolicyProvider === undefined ? undefined :
+    createTaskWorktreeEffectJournal({
+      journalPath: path.join(tempRoot, "effects", "task-worktree-effects.ndjson"),
+      projectRef: PROJECT_REF,
+      clock: () => new Date(NOW),
+      idFactory: (() => {
+        let sequence = 0;
+        return () => "event:effect-journal:" + (++sequence);
+      })()
+    });
+  const dockerExecutionJournal = enableDockerExecutionJournal
+    ? createDockerTaskExecutionJournal({
+        journalPath: path.join(tempRoot, "docker-state", "executions.ndjson"),
+        projectRef: PROJECT_REF,
+        clock: () => new Date(NOW),
+        idFactory: (() => {
+          let sequence = 0;
+          return () => "event:docker-journal:" + (++sequence);
+        })()
+      })
+    : undefined;
+  let resourceLeaseCount = 0;
+  const requiresLease = writePolicyProvider !== undefined || executionProfiles !== undefined;
+  const resourceProvider = requiresLease ? {
+    async withLease({ run, consumerTaskRef }) {
+      resourceLeaseCount += 1;
+      let active = true;
+      const result = await run({
+        lease: Object.freeze({ leaseState: "active", leaseRef: "lease:" + consumerTaskRef }),
+        assertActive() {
+          if (!active) throw new Error("synthetic lease released");
+        }
+      });
+      active = false;
+      return { allowed: true, lease: { leaseState: "released" }, result };
+    }
+  } : undefined;
   const composition = createTaskWorktreeProjectRuntimeComposition({
     projectRef: PROJECT_REF,
     repositoryRef: REPOSITORY_REF,
@@ -125,11 +196,26 @@ async function makeHarness({
     trustedProjectResolver,
     taskAuthorityProvider,
     resourceAdmissionProvider: {
-      async resolveRequirement() {
+      async resolveRequirement({ operation }) {
+        if (requiresLease && ["workspace.create", "workspace.replace", "workspace.test"].includes(operation)) {
+          return {
+            required: true,
+            offerId: "offer:synthetic-workspace",
+            capabilityProfileRef: "profile:synthetic-workspace",
+            requestedCapacity: { quantity: 1, unit: "task" }
+          };
+        }
         return { required: false };
       }
     },
+    ...(resourceProvider === undefined ? {} : { resourceProvider }),
     readPolicyProvider,
+    ...(writePolicyProvider === undefined ? {} : { writePolicyProvider, effectJournal }),
+    ...(executionProfiles === undefined ? {} : {
+      executionProfiles,
+      ...(testRunner === undefined ? {} : { testRunner })
+    }),
+    ...(dockerExecutionJournal === undefined ? {} : { dockerExecutionJournal }),
     clock: () => new Date(NOW),
     idFactory: () => "plan:task-worktree-runtime-test"
   });
@@ -143,12 +229,79 @@ async function makeHarness({
     readPolicyProvider,
     authorizationCalls,
     get policyReadCount() { return policyReadCount; },
+    get resourceLeaseCount() { return resourceLeaseCount; },
+    effectJournal,
+    dockerExecutionJournal,
     composition,
     async cleanup() {
       await rm(tempRoot, { recursive: true, force: true });
     }
   };
 }
+
+test("host composition exposes a project-bound Docker recovery port and a journal-backed default test runner", async () => {
+  const h = await makeHarness({
+    requestedOperations: ["workspace.list", "workspace.test"],
+    executionProfiles: [TEST_PROFILE],
+    enableDockerExecutionJournal: true
+  });
+  try {
+    assert.equal(
+      h.composition.dockerExecutionJournal.contractVersion,
+      "cormia.docker-task-execution-journal/0.1"
+    );
+    assert.equal(h.composition.dockerExecutionJournal.projectRef, PROJECT_REF);
+    assert.equal(
+      h.composition.dockerExecutionRecovery.contractVersion,
+      "cormia.docker-task-execution-recovery/0.1"
+    );
+    assert.equal(h.composition.dockerExecutionRecovery.projectRef, PROJECT_REF);
+    assert.equal(typeof h.composition.dockerExecutionRecovery.reconcileTaskExecutions, "function");
+    assert.equal(h.composition.operationIds.includes("workspace.test"), true);
+    assert.equal(h.composition.operationIds.includes("task.docker.recover"), false);
+    assert.equal((await h.dockerExecutionJournal.read()).executions.length, 0,
+      "construction creates no Docker container or lifecycle record");
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("recovery coordinator factory remains host-only and outside the model-facing operation set", async () => {
+  const h = await makeHarness({
+    writePolicy: {
+      creatableFiles: [],
+      replaceableFiles: ["README.md"]
+    }
+  });
+  try {
+    const taskStore = {
+      projectRef: PROJECT_REF,
+      async read() { throw new Error("Factory construction must not read task state."); },
+      async reconcileInterrupted() { throw new Error("Factory construction must not mutate task state."); }
+    };
+    const executionFenceProvider = {
+      contractVersion: "cormia.task-recovery-execution-fence/0.1",
+      projectRef: PROJECT_REF,
+      async acquireTaskRecoveryFence() {
+        throw new Error("Factory construction must not acquire an execution fence.");
+      }
+    };
+    const coordinator = h.composition.createTaskRecoveryCoordinator({
+      taskStore,
+      executionFenceProvider
+    });
+    assert.equal(
+      coordinator.contractVersion,
+      "cormia.project-task-recovery-coordinator/0.1"
+    );
+    assert.equal(
+      h.composition.operationIds.includes("task.recovery.resolve"),
+      false
+    );
+  } finally {
+    await h.cleanup();
+  }
+});
 
 function readProposal() {
   return {
@@ -174,7 +327,8 @@ test("composes the existing Project Runtime Broker with a real task worktree and
 
     const prepared = await h.composition.runtime.preparePlan({
       taskRef: TASK_REF,
-      proposal: readProposal()
+      proposal: readProposal(),
+      attempt: 1
     });
     assert.equal(prepared.accepted, true);
     assert.equal(prepared.state, "READY");
@@ -182,7 +336,8 @@ test("composes the existing Project Runtime Broker with a real task worktree and
     const executed = await h.composition.runtime.executePlan({
       taskRef: TASK_REF,
       planRef: prepared.planRef,
-      expectedPlanDigest: prepared.planDigest
+      expectedPlanDigest: prepared.planDigest,
+      attempt: 1
     });
     assert.equal(executed.executed, true);
     assert.equal(executed.state, "COMPLETED");
@@ -551,6 +706,341 @@ test("rejects malformed or expired task authority before creating worktree state
       access(h.worktreeBasePath),
       { code: "ENOENT" }
     );
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("the unified G2 Project Runtime runs under the existing Supervisor and durable Task Store", async () => {
+  let removalDeniedWhileTestRunning = false;
+  const h = await makeHarness({
+    requestedOperations: [
+      "workspace.list",
+      "workspace.read",
+      "workspace.create",
+      "workspace.replace",
+      "workspace.test"
+    ],
+    writePolicy: {
+      creatableFiles: ["generated/module.mjs"],
+      replaceableFiles: ["README.md"]
+    },
+    executionProfiles: [TEST_PROFILE],
+    testRunner: {
+      async run({ profile, workspace, assertResourceActive }) {
+        assertResourceActive();
+        assert.equal(profile.executionProfileId, TEST_PROFILE.executionProfileId);
+        assert.equal(workspace.rootPath, workspace.projectRootPath);
+        await assert.rejects(
+          h.composition.removeTaskWorkspace({ taskRef: TASK_REF }),
+          { code: "TASK_WORKTREE_ACTIVE" }
+        );
+        removalDeniedWhileTestRunning = true;
+        return {
+          runner: "docker-node-test",
+          imageDigest: TEST_PROFILE.imageDigest,
+          testFiles: [...TEST_PROFILE.testFiles],
+          passed: true,
+          exitCode: 0,
+          signal: null,
+          durationMs: 5,
+          stdout: "synthetic test pass",
+          stderr: ""
+        };
+      }
+    }
+  });
+
+  let application;
+  let executorDiagnostic = null;
+  const store = createProjectTaskStore({
+    journalPath: path.join(h.tempRoot, "supervisor-task-store.ndjson"),
+    projectRef: PROJECT_REF,
+    clock: () => new Date(NOW),
+    idFactory: (() => {
+      let sequence = 0;
+      return () => "event:g2-supervisor-test:" + (++sequence);
+    })()
+  });
+  const routeDigest = "sha256:" + "c".repeat(64);
+  const taskRoutingProvider = {
+    async resolveVerifiedTaskRoute({ taskRef }) {
+      if (taskRef !== TASK_REF) return null;
+      return {
+        schemaVersion: "0.1.0",
+        status: "verified",
+        taskRef,
+        projectRef: PROJECT_REF,
+        manifestDigest: MANIFEST_DIGEST,
+        routeDigest
+      };
+    }
+  };
+  const proposal = {
+    contractVersion: PLAN_PROPOSAL_CONTRACT_VERSION,
+    steps: [
+      { operation: "workspace.list", relativePath: ".", input: { path: "." } },
+      { operation: "workspace.read", relativePath: "README.md", input: { path: "README.md" } },
+      {
+        operation: "workspace.create",
+        relativePath: "generated/module.mjs",
+        input: { path: "generated/module.mjs", content: "export const generated = true;\n" }
+      },
+      {
+        operation: "workspace.replace",
+        relativePath: "README.md",
+        input: {
+          path: "README.md",
+          expectedSha256: createHash("sha256")
+            .update("# Runtime-bound README\nRead through Project Runtime and Broker.\n", "utf8")
+            .digest("hex"),
+          content: "# Runtime-bound README (updated)\n"
+        }
+      },
+      {
+        operation: "workspace.test",
+        executionProfileId: TEST_PROFILE.executionProfileId,
+        input: { executionProfileId: TEST_PROFILE.executionProfileId }
+      }
+    ]
+  };
+  const executor = {
+    async executeTask(context) {
+      try {
+        await h.composition.prepareTaskWorkspace({ taskRef: context.task.taskRef });
+        const prepared = await context.preparePlan(proposal);
+        assert.equal(prepared.accepted, true, "preparePlan: " + JSON.stringify(prepared));
+        assert.equal(prepared.stepCount, 5, "preparePlan stepCount");
+        const executed = await context.executePlan(prepared.planRef, prepared.planDigest);
+        assert.equal(executed.executed, true, "executePlan: " + JSON.stringify(executed));
+        assert.equal(executed.state, "COMPLETED", "executePlan terminal state");
+        assert.equal(executed.completedStepCount, 5, "executePlan completedStepCount");
+        const effectEvidenceRefs = executed.steps
+          .map(step => step.result?.effectEvidenceRef)
+          .filter(reference => typeof reference === "string");
+        assert.equal(effectEvidenceRefs.length, 2, "create/replace effect receipts: " + JSON.stringify(executed.steps));
+        const journalSnapshot = await h.effectJournal.read();
+        assert.equal(journalSnapshot.effects.length, 2, "effect journal event count");
+        assert.ok(journalSnapshot.effects.every(effect => effect.state === "applied"),
+          "all journaled effects applied: " + JSON.stringify(journalSnapshot.effects));
+        const checkpointRef = "checkpoint:g2-unified-task:" + TASK_REF;
+        const evidenceRefs = [
+          "evidence:g2-unified-plan:" + TASK_REF,
+          ...effectEvidenceRefs
+        ];
+        await context.checkpoint({
+          checkpointRef,
+          effectBoundary: "idempotent_or_reconciled",
+          evidenceRefs,
+          reasonCode: "unified_g2_plan_executed"
+        });
+        const retirement = await context.releaseTaskPlan({
+          planRef: prepared.planRef,
+          expectedPlanDigest: prepared.planDigest,
+          checkpointRef,
+          effectBoundary: "idempotent_or_reconciled",
+          evidenceRefs
+        });
+        assert.equal(retirement.retired, true, "checkpoint-gated retirement: " + JSON.stringify(retirement));
+        return {
+          state: "completed",
+          evidenceRefs: ["evidence:g2-unified-verification:" + TASK_REF]
+        };
+      } catch (error) {
+        executorDiagnostic = error?.stack ?? String(error);
+        throw error;
+      }
+    }
+  };
+
+  try {
+    application = createLocalProjectApplicationComposition({
+      projectRuntimes: [{
+        projectRef: PROJECT_REF,
+        runtime: h.composition.runtime
+      }],
+      projectStores: [{
+        projectRef: PROJECT_REF,
+        taskStore: store,
+        maxConcurrency: 1,
+        effectReceiptVerifier: h.composition.effectReceiptVerifier,
+        effectRecovery: h.composition.effectRecovery
+      }],
+      taskRoutingProvider,
+      supervisorLockPath: path.join(h.tempRoot, "supervisor.lock"),
+      modelTaskExecutionRouter: executor,
+      supervisorOptions: {
+        actorRef: "actor:g2-supervisor-test",
+        workerRefFactory: () => "worker:g2-supervisor-test",
+        eventIdFactory: (() => {
+          let sequence = 0;
+          return () => "event:g2-supervisor:" + (++sequence);
+        })(),
+        maxGlobalConcurrency: 1
+      },
+      clock: () => new Date(NOW)
+    });
+
+    assert.deepEqual(application.runtimeRegistry.listRegisteredProjects(), [PROJECT_REF]);
+    const created = await store.enqueue({
+      taskRef: TASK_REF,
+      manifestDigest: MANIFEST_DIGEST,
+      goal: "Read, create, replace and test a bounded project workspace.",
+      sourceRef: "source:operator:g2-unified-test",
+      maxAttempts: 1,
+      dependsOn: [],
+      expectedRevision: 0,
+      actorRef: "actor:operator",
+      reasonCode: "operator_requested"
+    });
+    assert.equal(created.task.state, "queued");
+
+    const started = await application.supervisor.start();
+    assert.equal(started.started, true);
+    const cycle = await application.supervisor.runCycle();
+    assert.equal(cycle.scheduledCount, 1);
+    const supervisorSnapshot = await store.read();
+    assert.equal(cycle.results[0].state, "completed", JSON.stringify({
+      cycle,
+      task: supervisorSnapshot.tasks[0],
+      executorDiagnostic
+    }));
+
+    const snapshot = supervisorSnapshot;
+    assert.equal(snapshot.tasks.length, 1);
+    assert.equal(snapshot.tasks[0].state, "completed");
+    assert.ok(snapshot.tasks[0].checkpointRefs.includes(
+      "checkpoint:g2-unified-task:" + TASK_REF
+    ));
+    assert.ok(snapshot.tasks[0].evidenceRefs.includes(
+      "evidence:g2-unified-verification:" + TASK_REF
+    ));
+    assert.equal(h.resourceLeaseCount, 3);
+    assert.equal(removalDeniedWhileTestRunning, true);
+  } finally {
+    await application?.supervisor.stop().catch(() => {});
+    await h.cleanup();
+  }
+});
+
+test("one Project Runtime composes list/read/create/replace/test behind one Broker and G2 worktree", async () => {
+  const originalReadme = "# Runtime-bound README\nRead through Project Runtime and Broker.\n";
+  let runnerCalls = 0;
+  let runnerRoot = null;
+  const h = await makeHarness({
+    requestedOperations: [
+      "workspace.list",
+      "workspace.read",
+      "workspace.create",
+      "workspace.replace",
+      "workspace.test"
+    ],
+    writePolicy: {
+      creatableFiles: ["generated/module.mjs"],
+      replaceableFiles: ["README.md"]
+    },
+    executionProfiles: [TEST_PROFILE],
+    testRunner: {
+      async run({ profile, workspace, assertResourceActive }) {
+        runnerCalls += 1;
+        runnerRoot = workspace.rootPath;
+        assertResourceActive();
+        assert.equal(profile.executionProfileId, TEST_PROFILE.executionProfileId);
+        assert.equal(workspace.rootPath, workspace.projectRootPath);
+        return {
+          runner: "docker-node-test",
+          imageDigest: TEST_PROFILE.imageDigest,
+          testFiles: [...TEST_PROFILE.testFiles],
+          passed: true,
+          exitCode: 0,
+          signal: null,
+          durationMs: 5,
+          stdout: "synthetic test pass",
+          stderr: ""
+        };
+      }
+    }
+  });
+  try {
+    assert.deepEqual(h.composition.operationIds, [
+      "workspace.list",
+      "workspace.read",
+      "workspace.create",
+      "workspace.replace",
+      "workspace.test"
+    ]);
+    const workspace = await h.composition.prepareTaskWorkspace({ taskRef: TASK_REF });
+    assert.equal(workspace.state, "ready");
+
+    const expectedSha256 = createHash("sha256").update(originalReadme, "utf8").digest("hex");
+    const proposal = {
+      contractVersion: PLAN_PROPOSAL_CONTRACT_VERSION,
+      steps: [
+        { operation: "workspace.list", relativePath: ".", input: { path: "." } },
+        { operation: "workspace.read", relativePath: "README.md", input: { path: "README.md" } },
+        {
+          operation: "workspace.create",
+          relativePath: "generated/module.mjs",
+          input: { path: "generated/module.mjs", content: "export const generated = true;\n" }
+        },
+        {
+          operation: "workspace.replace",
+          relativePath: "README.md",
+          input: {
+            path: "README.md",
+            expectedSha256,
+            content: "# Runtime-bound README (updated)\n"
+          }
+        },
+        {
+          operation: "workspace.test",
+          executionProfileId: TEST_PROFILE.executionProfileId,
+          input: { executionProfileId: TEST_PROFILE.executionProfileId }
+        }
+      ]
+    };
+    const prepared = await h.composition.runtime.preparePlan({ taskRef: TASK_REF, proposal, attempt: 1 });
+    assert.equal(prepared.accepted, true, JSON.stringify(prepared));
+    assert.equal(prepared.stepCount, 5);
+    const executed = await h.composition.runtime.executePlan({
+      taskRef: TASK_REF,
+      planRef: prepared.planRef,
+      expectedPlanDigest: prepared.planDigest
+    });
+    assert.equal(executed.executed, true, JSON.stringify(executed));
+    assert.equal(executed.state, "COMPLETED");
+    assert.equal(executed.completedStepCount, 5);
+    assert.equal(runnerCalls, 1);
+    assert.equal(typeof runnerRoot, "string");
+    assert.equal(h.resourceLeaseCount, 3);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("startup effect recovery is a no-op for tasks without pending effects and does not create a worktree", async () => {
+  const h = await makeHarness({
+    requestedOperations: ["workspace.list", "workspace.read", "workspace.create", "workspace.replace"],
+    writePolicy: {
+      creatableFiles: ["generated/module.mjs"],
+      replaceableFiles: ["README.md"]
+    }
+  });
+  try {
+    assert.equal(h.composition.effectRecovery.contractVersion,
+      "cormia.task-worktree-effect-recovery/0.1");
+    const result = await h.composition.effectRecovery.reconcileTaskEffects({
+      taskRef: TASK_REF,
+      actorRef: "actor:supervisor-startup-test",
+      reasonCode: "supervisor_startup_effect_reconciliation"
+    });
+    assert.deepEqual(result, {
+      projectRef: PROJECT_REF,
+      taskRef: TASK_REF,
+      reconciledCount: 0,
+      results: []
+    });
+    await assert.rejects(access(h.worktreeBasePath), { code: "ENOENT" });
   } finally {
     await h.cleanup();
   }

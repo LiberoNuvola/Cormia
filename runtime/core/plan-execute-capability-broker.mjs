@@ -22,6 +22,7 @@ export const PLAN_EXECUTE_BROKER_VERSION = "cormia.plan-execute-broker/0.1";
 const DEFAULT_MAX_STEPS = 32;
 const DEFAULT_MAX_PLAN_BYTES = 262_144;
 const DEFAULT_MAX_RESULT_BYTES = 1_048_576;
+const DEFAULT_MAX_PLAN_RECORDS = 10_000;
 const MAX_DEPTH = 12;
 const MAX_NODES = 20_000;
 const MAX_STRING_LENGTH = 262_144;
@@ -337,7 +338,8 @@ export function createPlanExecuteCapabilityBroker({
   idFactory = randomUUID,
   maxSteps = DEFAULT_MAX_STEPS,
   maxPlanBytes = DEFAULT_MAX_PLAN_BYTES,
-  maxResultBytes = DEFAULT_MAX_RESULT_BYTES
+  maxResultBytes = DEFAULT_MAX_RESULT_BYTES,
+  maxPlanRecords = DEFAULT_MAX_PLAN_RECORDS
 } = {}) {
   if (!trustedProjectResolver ||
       typeof trustedProjectResolver.createTaskSession !== "function") {
@@ -361,7 +363,8 @@ export function createPlanExecuteCapabilityBroker({
   }
   if (!Number.isSafeInteger(maxSteps) || maxSteps < 1 || maxSteps > 128 ||
       !Number.isSafeInteger(maxPlanBytes) || maxPlanBytes < 1_024 || maxPlanBytes > 2_000_000 ||
-      !Number.isSafeInteger(maxResultBytes) || maxResultBytes < 1_024 || maxResultBytes > 4_000_000) {
+      !Number.isSafeInteger(maxResultBytes) || maxResultBytes < 1_024 || maxResultBytes > 4_000_000 ||
+      !Number.isSafeInteger(maxPlanRecords) || maxPlanRecords < 1 || maxPlanRecords > 100_000) {
     throw new TypeError("broker limits are outside the supported bounds.");
   }
 
@@ -375,6 +378,54 @@ export function createPlanExecuteCapabilityBroker({
   function activePlan(planRef) {
     requireText(planRef, 256);
     return plans.get(planRef) ?? null;
+  }
+
+  function hasPlanRecordCapacity() {
+    // Capacity is reclaimed only through an explicit host retirement after
+    // the Supervisor has durably checkpointed the terminal plan evidence.
+    return plans.size < maxPlanRecords;
+  }
+
+  function retirePlan(command) {
+    if (!exactDataObject(command, [
+      "taskRef", "planRef", "expectedPlanDigest", "checkpointRef",
+      "effectBoundary", "evidenceRefs"
+    ]) ||
+        typeof command.taskRef !== "string" ||
+        typeof command.planRef !== "string" ||
+        typeof command.expectedPlanDigest !== "string" ||
+        !DIGEST_PATTERN.test(command.expectedPlanDigest) ||
+        typeof command.checkpointRef !== "string" ||
+        !command.checkpointRef.trim() || command.checkpointRef.length > 512 ||
+        !["no_external_effects", "idempotent_or_reconciled"].includes(command.effectBoundary) ||
+        !Array.isArray(command.evidenceRefs) ||
+        command.evidenceRefs.length < 1 || command.evidenceRefs.length > 256 ||
+        command.evidenceRefs.some(item =>
+          typeof item !== "string" || !item.trim() || item.length > 512
+        ) ||
+        new Set(command.evidenceRefs).size !== command.evidenceRefs.length) {
+      return Object.freeze({ retired: false, reason: "RETIRE_COMMAND_INVALID" });
+    }
+    const record = activePlan(command.planRef);
+    if (!record) return Object.freeze({ retired: false, reason: "PLAN_NOT_FOUND" });
+    if (record.task.taskId !== command.taskRef ||
+        record.planDigest !== command.expectedPlanDigest) {
+      return Object.freeze({ retired: false, reason: "PLAN_BINDING_MISMATCH" });
+    }
+    if (record.state !== "COMPLETED" && record.state !== "FAILED") {
+      return Object.freeze({ retired: false, reason: "PLAN_NOT_TERMINAL", state: record.state });
+    }
+    plans.delete(record.planRef);
+    return Object.freeze({
+      retired: true,
+      planRef: record.planRef,
+      taskRef: record.task.taskId,
+      planDigest: record.planDigest,
+      state: record.state,
+      checkpointRef: command.checkpointRef,
+      effectBoundary: command.effectBoundary,
+      evidenceRefs: Object.freeze([...command.evidenceRefs])
+    });
   }
 
   async function revalidateTaskProjection(task) {
@@ -400,7 +451,9 @@ export function createPlanExecuteCapabilityBroker({
   }
 
   async function preparePlan(command) {
-    if (!exactDataObject(command, ["taskRef", "proposal"])) {
+    if (!exactDataObject(command, ["taskRef", "proposal"], ["attempt"]) ||
+        (Object.hasOwn(command, "attempt") &&
+          (!Number.isSafeInteger(command.attempt) || command.attempt < 1 || command.attempt > 20))) {
       return { accepted: false, state: "BLOCKED", reason: "PLAN_COMMAND_INVALID" };
     }
 
@@ -495,6 +548,7 @@ export function createPlanExecuteCapabilityBroker({
         planRef,
         taskRef: task.taskId,
         manifestDigest: task.manifestDigest,
+        attempt: command.attempt ?? null,
         createdAt,
         steps: preparedSteps.map(step => ({
           stepRef: step.stepRef,
@@ -504,12 +558,16 @@ export function createPlanExecuteCapabilityBroker({
         }))
       };
       const planDigest = digest(digestPayload);
+      if (!hasPlanRecordCapacity()) {
+        return { accepted: false, state: "BLOCKED", reason: "PLAN_RECORD_CAPACITY_REACHED" };
+      }
       const record = {
         planRef,
         planDigest,
         task,
         session,
         preparedSteps,
+        attempt: command.attempt ?? null,
         createdAt,
         state: "READY"
       };
@@ -618,6 +676,7 @@ export function createPlanExecuteCapabilityBroker({
             planDigest: record.planDigest,
             stepRef: step.stepRef,
             operation: step.operation,
+            ...(record.attempt === null ? {} : { attempt: record.attempt }),
             input: deepFreeze(copyJsonData(step.input)),
             authorization: Object.freeze({
               allowed: true,
@@ -693,6 +752,7 @@ export function createPlanExecuteCapabilityBroker({
       taskRef: record.task.taskId,
       state: record.state,
       stepCount: record.preparedSteps.length,
+      ...(record.attempt === null ? {} : { attempt: record.attempt }),
       createdAt: record.createdAt
     });
   }
@@ -701,6 +761,7 @@ export function createPlanExecuteCapabilityBroker({
     contractVersion: PLAN_EXECUTE_BROKER_VERSION,
     preparePlan,
     executePlan,
-    getPlanStatus
+    getPlanStatus,
+    retirePlan
   });
 }

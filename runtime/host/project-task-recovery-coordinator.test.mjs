@@ -1,0 +1,414 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+
+import { createProjectTaskStore } from "../core/project-task-store.mjs";
+import { createTaskWorktreeEffectJournal } from "../core/task-worktree-effect-journal.mjs";
+import {
+  createProjectTaskRecoveryCoordinator
+} from "./project-task-recovery-coordinator.mjs";
+
+const PROJECT_REF = "project:recovery-coordinator";
+const TASK_REF = "task:recovery-coordinator:1";
+const MANIFEST_DIGEST = "sha256:" + "a".repeat(64);
+const PLAN_DIGEST = "sha256:" + "b".repeat(64);
+const AFTER_DIGEST = "c".repeat(64);
+const NOW = new Date("2026-12-30T00:00:00.000Z");
+
+async function makeHarness({
+  checkpointBoundary = null,
+  maxAttempts = 3,
+  effectStates = []
+} = {}) {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "cormia-task-recovery-"));
+  const taskStore = createProjectTaskStore({
+    journalPath: path.join(directory, "tasks.ndjson"),
+    projectRef: PROJECT_REF,
+    clock: () => new Date(NOW)
+  });
+  const effectJournal = createTaskWorktreeEffectJournal({
+    journalPath: path.join(directory, "effects.ndjson"),
+    projectRef: PROJECT_REF,
+    clock: () => new Date(NOW)
+  });
+
+  let revision = 0;
+  await taskStore.enqueue({
+    taskRef: TASK_REF,
+    manifestDigest: MANIFEST_DIGEST,
+    goal: "Complete a bounded task and recover it using verified host evidence.",
+    sourceRef: "source:operator",
+    maxAttempts,
+    dependsOn: [],
+    expectedRevision: revision++,
+    actorRef: "actor:operator",
+    reasonCode: "operator_requested"
+  });
+  await taskStore.claim({
+    taskRef: TASK_REF,
+    workerRef: "worker:recovery-test",
+    expectedRevision: revision++,
+    actorRef: "actor:supervisor",
+    reasonCode: "task_claimed"
+  });
+  if (checkpointBoundary !== null) {
+    await taskStore.checkpoint({
+      taskRef: TASK_REF,
+      workerRef: "worker:recovery-test",
+      attempt: 1,
+      checkpointRef: "checkpoint:recovery-test",
+      effectBoundary: checkpointBoundary,
+      evidenceRefs: ["evidence:checkpoint"],
+      expectedRevision: revision++,
+      actorRef: "actor:supervisor",
+      reasonCode: "checkpoint_written"
+    });
+  }
+  await taskStore.interrupt({
+    taskRef: TASK_REF,
+    workerRef: "worker:recovery-test",
+    attempt: 1,
+    expectedRevision: revision++,
+    actorRef: "actor:supervisor",
+    reasonCode: "worker_interrupted"
+  });
+
+  let effectIndex = 0;
+  for (const state of effectStates) {
+    effectIndex += 1;
+    const effectRef = "effect:recovery-test:" + effectIndex;
+    const planRef = "plan:recovery-test:" + (state.planSuffix ?? "one");
+    const stepRef = "step:workspace-write-" + effectIndex;
+    await effectJournal.recordIntent({
+      effectRef,
+      taskRef: TASK_REF,
+      manifestDigest: MANIFEST_DIGEST,
+      attempt: 1,
+      planRef,
+      planDigest: PLAN_DIGEST,
+      stepRef,
+      operation: "workspace.create",
+      relativePath: "generated/file-" + effectIndex + ".txt",
+      beforeSha256: null,
+      afterSha256: AFTER_DIGEST,
+      actorRef: "actor:worker",
+      reasonCode: "workspace_create"
+    });
+
+    if (state.kind === "safe_to_retry") {
+      await effectJournal.recordReconciliation({
+        effectRef,
+        taskRef: TASK_REF,
+        attempt: 1,
+        planRef,
+        planDigest: PLAN_DIGEST,
+        stepRef,
+        observedSha256: null,
+        observationStatus: "absent",
+        classification: "safe_to_retry",
+        evidenceRef: "evidence:effect-reconciled:" + effectIndex,
+        actorRef: "actor:recovery",
+        reasonCode: "target_absent"
+      });
+    } else if (state.kind === "confirmed_complete") {
+      await effectJournal.recordReconciliation({
+        effectRef,
+        taskRef: TASK_REF,
+        attempt: 1,
+        planRef,
+        planDigest: PLAN_DIGEST,
+        stepRef,
+        observedSha256: AFTER_DIGEST,
+        observationStatus: "file",
+        classification: "confirmed_complete",
+        evidenceRef: "evidence:effect-reconciled:" + effectIndex,
+        actorRef: "actor:recovery",
+        reasonCode: "target_digest_matches"
+      });
+    } else if (state.kind === "applied") {
+      await effectJournal.recordOutcome({
+        effectRef,
+        taskRef: TASK_REF,
+        attempt: 1,
+        planRef,
+        planDigest: PLAN_DIGEST,
+        stepRef,
+        observedSha256: AFTER_DIGEST,
+        evidenceRef: "evidence:effect-observed:" + effectIndex,
+        actorRef: "actor:worker",
+        reasonCode: "write_verified"
+      });
+    } else if (state.kind === "blocked") {
+      await effectJournal.recordReconciliation({
+        effectRef,
+        taskRef: TASK_REF,
+        attempt: 1,
+        planRef,
+        planDigest: PLAN_DIGEST,
+        stepRef,
+        observedSha256: null,
+        observationStatus: "unavailable",
+        classification: "blocked",
+        evidenceRef: "evidence:effect-blocked:" + effectIndex,
+        actorRef: "actor:recovery",
+        reasonCode: "target_unavailable"
+      });
+    } else if (state.kind !== "pending") {
+      throw new TypeError("Unsupported test effect state: " + state.kind);
+    }
+  }
+
+  let releaseCount = 0;
+  const executionFenceProvider = Object.freeze({
+    contractVersion: "cormia.task-recovery-execution-fence/0.1",
+    projectRef: PROJECT_REF,
+    async acquireTaskRecoveryFence({ projectRef, taskRef }) {
+      assert.equal(projectRef, PROJECT_REF);
+      assert.equal(taskRef, TASK_REF);
+      const snapshot = await taskStore.read();
+      const task = snapshot.tasks.find(item => item.taskRef === TASK_REF);
+      return {
+        contractVersion: "cormia.task-recovery-execution-fence-lease/0.1",
+        projectRef: PROJECT_REF,
+        taskRef: TASK_REF,
+        attempt: task.attempt,
+        quiescent: true,
+        evidenceRef: "evidence:execution-fence:" + snapshot.revision,
+        async release() { releaseCount += 1; }
+      };
+    }
+  });
+
+  return {
+    directory,
+    taskStore,
+    effectJournal,
+    executionFenceProvider,
+    get releaseCount() { return releaseCount; },
+    async cleanup() { await rm(directory, { recursive: true, force: true }); }
+  };
+}
+
+function makeCoordinator(harness, options = {}) {
+  return createProjectTaskRecoveryCoordinator({
+    projectRef: PROJECT_REF,
+    taskStore: harness.taskStore,
+    effectJournal: harness.effectJournal,
+    executionFenceProvider: harness.executionFenceProvider,
+    ...options
+  });
+}
+
+function decisionCommand(snapshot, decision) {
+  return {
+    taskRef: TASK_REF,
+    decision,
+    expectedRevision: snapshot.revision,
+    actorRef: "actor:operator",
+    reasonCode: "operator_confirmed_recovery_decision"
+  };
+}
+
+test("read-only recovery inspection reports candidates without changing Task Store state", async () => {
+  const h = await makeHarness({ checkpointBoundary: "no_external_effects" });
+  try {
+    const coordinator = makeCoordinator(h);
+    const before = await h.taskStore.read();
+    const inspected = await coordinator.inspectRecovery({ taskRef: TASK_REF });
+    const after = await h.taskStore.read();
+
+    assert.equal(inspected.taskState, "recovery_required");
+    assert.equal(inspected.effects.effectCount, 0);
+    assert.equal(inspected.decisionReadiness.safe_to_retry.status,
+      "candidate_requires_fence_and_final_verification");
+    assert.equal(after.revision, before.revision);
+    assert.equal(after.tasks[0].state, "recovery_required");
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("safe_to_retry requires a no-effects checkpoint when the journal is empty", async () => {
+  const h = await makeHarness({ checkpointBoundary: "no_external_effects" });
+  try {
+    const coordinator = makeCoordinator(h);
+    const before = await h.taskStore.read();
+    const result = await coordinator.resolveRecovery(decisionCommand(before, "safe_to_retry"));
+
+    assert.equal(result.toState, "queued");
+    assert.equal(result.task.state, "queued");
+    assert.ok(result.evidenceRefs.includes("evidence:execution-fence:" + before.revision));
+    assert.equal(h.releaseCount, 1);
+    assert.equal((await h.taskStore.read()).tasks[0].state, "queued");
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("safe_to_retry requires every effect to be retry-safe and independent plan coverage", async () => {
+  const h = await makeHarness({
+    effectStates: [{ kind: "safe_to_retry" }]
+  });
+  try {
+    const coordinator = makeCoordinator(h, {
+      planCoverageVerifier: Object.freeze({
+        contractVersion: "cormia.task-recovery-plan-coverage-verifier/0.1",
+        projectRef: PROJECT_REF,
+        async verifyRetryCoverage(command) {
+          return {
+            contractVersion: "cormia.task-recovery-plan-coverage/0.1",
+            projectRef: command.projectRef,
+            taskRef: command.taskRef,
+            manifestDigest: command.manifestDigest,
+            attempt: command.attempt,
+            retrySafe: true,
+            coveredPlans: command.plans,
+            evidenceRef: "evidence:whole-plan-retry-coverage"
+          };
+        }
+      })
+    });
+    const before = await h.taskStore.read();
+    const result = await coordinator.resolveRecovery(decisionCommand(before, "safe_to_retry"));
+
+    assert.equal(result.toState, "queued");
+    assert.ok(result.evidenceRefs.includes("evidence:whole-plan-retry-coverage"));
+    assert.ok(result.evidenceRefs.some(reference => reference.startsWith("task-effect:sha256:")));
+    assert.equal(h.releaseCount, 1);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("a mixed plan with an applied effect cannot be requeued as a whole", async () => {
+  const h = await makeHarness({
+    effectStates: [
+      { kind: "safe_to_retry" },
+      { kind: "applied", planSuffix: "two" }
+    ]
+  });
+  try {
+    const coordinator = makeCoordinator(h, {
+      planCoverageVerifier: Object.freeze({
+        contractVersion: "cormia.task-recovery-plan-coverage-verifier/0.1",
+        projectRef: PROJECT_REF,
+        async verifyRetryCoverage(command) {
+          return {
+            contractVersion: "cormia.task-recovery-plan-coverage/0.1",
+            projectRef: command.projectRef,
+            taskRef: command.taskRef,
+            manifestDigest: command.manifestDigest,
+            attempt: command.attempt,
+            retrySafe: true,
+            coveredPlans: command.plans,
+            evidenceRef: "evidence:must-not-be-used"
+          };
+        }
+      })
+    });
+    const before = await h.taskStore.read();
+
+    await assert.rejects(
+      coordinator.resolveRecovery(decisionCommand(before, "safe_to_retry")),
+      error => error.code === "PROJECT_TASK_RECOVERY_EFFECT_SET_NOT_RETRY_SAFE"
+    );
+    const after = await h.taskStore.read();
+    assert.equal(after.tasks[0].state, "recovery_required");
+    assert.equal(after.revision, before.revision);
+    assert.equal(h.releaseCount, 1);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("a confirmed file receipt alone cannot complete the whole task", async () => {
+  const h = await makeHarness({
+    effectStates: [{ kind: "confirmed_complete" }]
+  });
+  try {
+    const coordinator = makeCoordinator(h);
+    const before = await h.taskStore.read();
+
+    await assert.rejects(
+      coordinator.resolveRecovery(decisionCommand(before, "confirmed_complete")),
+      error => error.code === "PROJECT_TASK_RECOVERY_COMPLETION_VERIFIER_REQUIRED"
+    );
+    assert.equal((await h.taskStore.read()).tasks[0].state, "recovery_required");
+    assert.equal(h.releaseCount, 1);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("confirmed_complete requires independent whole-task proof covering journaled plans", async () => {
+  const h = await makeHarness({
+    effectStates: [{ kind: "confirmed_complete" }]
+  });
+  try {
+    const coordinator = makeCoordinator(h, {
+      taskCompletionVerifier: Object.freeze({
+        contractVersion: "cormia.task-recovery-task-completion-verifier/0.1",
+        projectRef: PROJECT_REF,
+        async verifyTaskCompletion(command) {
+          return {
+            contractVersion: "cormia.task-recovery-task-completion/0.1",
+            projectRef: command.projectRef,
+            taskRef: command.taskRef,
+            manifestDigest: command.manifestDigest,
+            attempt: command.attempt,
+            completed: true,
+            verifiedPlans: command.plans,
+            evidenceRefs: ["evidence:whole-task-completion"],
+            completionDigest: "sha256:" + "d".repeat(64)
+          };
+        }
+      })
+    });
+    const before = await h.taskStore.read();
+    const result = await coordinator.resolveRecovery(decisionCommand(before, "confirmed_complete"));
+
+    assert.equal(result.toState, "completed");
+    assert.ok(result.evidenceRefs.includes("evidence:whole-task-completion"));
+    assert.ok(result.evidenceRefs.some(reference => reference.startsWith("task-effect:sha256:")));
+    assert.equal(h.releaseCount, 1);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("blocked is an explicit host decision and may preserve unresolved effect evidence", async () => {
+  const h = await makeHarness({
+    effectStates: [{ kind: "pending" }]
+  });
+  try {
+    const coordinator = makeCoordinator(h);
+    const before = await h.taskStore.read();
+    const result = await coordinator.resolveRecovery(decisionCommand(before, "blocked"));
+
+    assert.equal(result.toState, "blocked");
+    assert.equal(result.event.recoveryDecision, "blocked");
+    assert.ok(result.evidenceRefs.includes("evidence:execution-fence:" + before.revision));
+    assert.equal(h.releaseCount, 1);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("a task without a no-effects checkpoint cannot retry merely because no intent is journaled", async () => {
+  const h = await makeHarness();
+  try {
+    const coordinator = makeCoordinator(h);
+    const before = await h.taskStore.read();
+
+    await assert.rejects(
+      coordinator.resolveRecovery(decisionCommand(before, "safe_to_retry")),
+      error => error.code === "PROJECT_TASK_RECOVERY_NO_EFFECT_BOUNDARY_UNPROVEN"
+    );
+    assert.equal((await h.taskStore.read()).tasks[0].state, "recovery_required");
+    assert.equal(h.releaseCount, 1);
+  } finally {
+    await h.cleanup();
+  }
+});

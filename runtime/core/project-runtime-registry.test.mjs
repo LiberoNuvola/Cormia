@@ -44,7 +44,9 @@ function makeRuntime({
   manifestDigest,
   planRef,
   dispatches,
-  rejectOtherTasks = true
+  rejectOtherTasks = true,
+  maxPlanRecords = 10_000,
+  idFactory = undefined
 }) {
   const task = Object.freeze({
     taskId: taskRef,
@@ -124,11 +126,12 @@ function makeRuntime({
       }
     },
     clock: () => new Date(NOW),
-    idFactory: () => planRef
+    ...(idFactory === undefined ? { idFactory: () => planRef } : { idFactory }),
+    maxPlanRecords
   });
 }
 
-function makeRegistry({ routeMap, runtimes, resolveRouteOverride } = {}) {
+function makeRegistry({ routeMap, runtimes, resolveRouteOverride, maxPlanBindings = 10_000 } = {}) {
   return createProjectRuntimeRegistry({
     projectRuntimes: runtimes,
     taskRoutingProvider: {
@@ -136,7 +139,8 @@ function makeRegistry({ routeMap, runtimes, resolveRouteOverride } = {}) {
         if (resolveRouteOverride) return resolveRouteOverride(taskRef);
         return routeMap.get(taskRef) ?? null;
       }
-    }
+    },
+    maxPlanBindings
   });
 }
 
@@ -190,6 +194,136 @@ test("one registry routes tasks to isolated project runtimes without caller-sele
     { projectRef: PROJECT_A, taskRef: TASK_A, operation: "workspace.list" },
     { projectRef: PROJECT_B, taskRef: TASK_B, operation: "workspace.list" }
   ]);
+});
+
+test("registry retains terminal status until the Supervisor supplies durable evidence", async () => {
+  let sequence = 0;
+  const dispatches = [];
+  const runtime = makeRuntime({
+    projectRef: PROJECT_A,
+    taskRef: TASK_A,
+    manifestDigest: DIGEST_A,
+    planRef: "plan:registry-bounded",
+    dispatches,
+    maxPlanRecords: 2,
+    idFactory: () => "plan:registry-bounded:" + (++sequence)
+  });
+  const registry = makeRegistry({
+    routeMap: new Map([[TASK_A, route(TASK_A, PROJECT_A, DIGEST_A, ROUTE_A)]]),
+    runtimes: [{ projectRef: PROJECT_A, runtime }],
+    maxPlanBindings: 2
+  });
+
+  const first = await registry.prepareTaskPlan({ taskRef: TASK_A, proposal: proposal() });
+  const second = await registry.prepareTaskPlan({ taskRef: TASK_A, proposal: proposal() });
+  assert.equal(first.accepted, true);
+  assert.equal(second.accepted, true);
+
+  const firstResult = await registry.executeTaskPlan({
+    taskRef: TASK_A, planRef: first.planRef, expectedPlanDigest: first.planDigest
+  });
+  assert.equal(firstResult.executed, true);
+  assert.equal(registry.getTaskPlanStatus({ taskRef: TASK_A, planRef: first.planRef }).state, "COMPLETED");
+
+  const heldUntilEvidence = await registry.prepareTaskPlan({ taskRef: TASK_A, proposal: proposal() });
+  assert.equal(heldUntilEvidence.accepted, false);
+  assert.equal(heldUntilEvidence.reason, "PROJECT_RUNTIME_PLAN_BINDING_CAPACITY_REACHED");
+  assert.equal(registry.getTaskPlanStatus({ taskRef: TASK_A, planRef: first.planRef }).state, "COMPLETED");
+
+  const deniedRelease = registry.releaseTaskPlan({
+    taskRef: TASK_A,
+    planRef: first.planRef,
+    expectedPlanDigest: first.planDigest,
+    checkpointRef: "checkpoint:missing-evidence",
+    effectBoundary: "unknown",
+    evidenceRefs: ["evidence:missing"]
+  });
+  assert.equal(deniedRelease.retired, false);
+
+  const released = registry.releaseTaskPlan({
+    taskRef: TASK_A,
+    planRef: first.planRef,
+    expectedPlanDigest: first.planDigest,
+    checkpointRef: "checkpoint:registry-capacity:first",
+    effectBoundary: "idempotent_or_reconciled",
+    evidenceRefs: ["evidence:registry-capacity:first"]
+  });
+  assert.equal(released.retired, true);
+  assert.equal(registry.getTaskPlanStatus({ taskRef: TASK_A, planRef: first.planRef }), null);
+
+  const third = await registry.prepareTaskPlan({ taskRef: TASK_A, proposal: proposal() });
+  assert.equal(third.accepted, true);
+  assert.equal(registry.getTaskPlanStatus({ taskRef: TASK_A, planRef: second.planRef }).state, "READY");
+
+  const secondResult = await registry.executeTaskPlan({
+    taskRef: TASK_A, planRef: second.planRef, expectedPlanDigest: second.planDigest
+  });
+  const thirdResult = await registry.executeTaskPlan({
+    taskRef: TASK_A, planRef: third.planRef, expectedPlanDigest: third.planDigest
+  });
+  assert.equal(secondResult.executed, true);
+  assert.equal(thirdResult.executed, true);
+});
+
+test("concurrent registry prepares reserve one final slot without creating orphan Broker plans", async () => {
+  let sequence = 0;
+  const dispatches = [];
+  const runtime = makeRuntime({
+    projectRef: PROJECT_A,
+    taskRef: TASK_A,
+    manifestDigest: DIGEST_A,
+    planRef: "plan:registry-concurrent",
+    dispatches,
+    maxPlanRecords: 4,
+    idFactory: () => "plan:registry-concurrent:" + (++sequence)
+  });
+  const registry = makeRegistry({
+    routeMap: new Map([[TASK_A, route(TASK_A, PROJECT_A, DIGEST_A, ROUTE_A)]]),
+    runtimes: [{ projectRef: PROJECT_A, runtime }],
+    maxPlanBindings: 1
+  });
+
+  const results = await Promise.all([
+    registry.prepareTaskPlan({ taskRef: TASK_A, proposal: proposal() }),
+    registry.prepareTaskPlan({ taskRef: TASK_A, proposal: proposal() })
+  ]);
+  assert.equal(results.filter(result => result.accepted === true).length, 1);
+  assert.equal(results.filter(result =>
+    result.accepted === false &&
+    result.reason === "PROJECT_RUNTIME_PLAN_BINDING_CAPACITY_REACHED"
+  ).length, 1);
+  assert.equal(sequence, 1);
+
+  const accepted = results.find(result => result.accepted === true);
+  assert.equal(runtime.getPlanStatus({
+    taskRef: TASK_A,
+    planRef: accepted.planRef
+  }).state, "READY");
+});
+
+test("registry refuses capacity when no terminal binding can be safely retired", async () => {
+  let sequence = 0;
+  const dispatches = [];
+  const runtime = makeRuntime({
+    projectRef: PROJECT_A,
+    taskRef: TASK_A,
+    manifestDigest: DIGEST_A,
+    planRef: "plan:registry-active",
+    dispatches,
+    maxPlanRecords: 1,
+    idFactory: () => "plan:registry-active:" + (++sequence)
+  });
+  const registry = makeRegistry({
+    routeMap: new Map([[TASK_A, route(TASK_A, PROJECT_A, DIGEST_A, ROUTE_A)]]),
+    runtimes: [{ projectRef: PROJECT_A, runtime }],
+    maxPlanBindings: 1
+  });
+  const ready = await registry.prepareTaskPlan({ taskRef: TASK_A, proposal: proposal() });
+  const rejected = await registry.prepareTaskPlan({ taskRef: TASK_A, proposal: proposal() });
+  assert.equal(ready.accepted, true);
+  assert.equal(rejected.accepted, false);
+  assert.equal(rejected.reason, "PROJECT_RUNTIME_PLAN_BINDING_CAPACITY_REACHED");
+  assert.equal(registry.getTaskPlanStatus({ taskRef: TASK_A, planRef: ready.planRef }).state, "READY");
 });
 
 test("request cannot nominate a projectRef or add unrecognized routing fields", async () => {
@@ -353,4 +487,169 @@ test("project runtime refuses cross-task and malformed execution commands", asyn
   assert.equal(extraField.executed, false);
   assert.equal(extraField.reason, "PROJECT_RUNTIME_EXECUTE_COMMAND_INVALID");
   assert.deepEqual(dispatches, []);
+});
+
+
+test("task execution fence blocks new Broker calls and drains an operation admitted before the fence", async () => {
+  const dispatches = [];
+  const baseRuntime = makeRuntime({
+    projectRef: PROJECT_A,
+    taskRef: TASK_A,
+    manifestDigest: DIGEST_A,
+    planRef: "plan:runtime-fence",
+    dispatches
+  });
+  let releasePreparation;
+  let preparationStarted;
+  const started = new Promise(resolve => { preparationStarted = resolve; });
+  const preparationGate = new Promise(resolve => { releasePreparation = resolve; });
+  const runtime = {
+    ...baseRuntime,
+    async preparePlan(command) {
+      preparationStarted();
+      await preparationGate;
+      return baseRuntime.preparePlan(command);
+    }
+  };
+  const registry = makeRegistry({
+    routeMap: new Map([[TASK_A, route(TASK_A, PROJECT_A, DIGEST_A, ROUTE_A)]]),
+    runtimes: [{ projectRef: PROJECT_A, runtime }]
+  });
+
+  const preparationPromise = registry.prepareTaskPlan({
+    taskRef: TASK_A,
+    proposal: proposal(),
+    attempt: 1
+  });
+  await started;
+  let fenceSettled = false;
+  const fencePromise = registry.acquireTaskExecutionFence({
+    projectRef: PROJECT_A,
+    taskRef: TASK_A,
+    attempt: 1,
+    timeoutMs: 5_000
+  }).then(lease => {
+    fenceSettled = true;
+    return lease;
+  });
+
+  await Promise.resolve();
+  assert.equal(fenceSettled, false,
+    "fence waits until a previously admitted prepare call drains");
+  releasePreparation();
+
+  const prepared = await preparationPromise;
+  const lease = await fencePromise;
+  assert.equal(prepared.accepted, true);
+  assert.equal(lease.quiescent, true);
+  assert.equal(lease.projectRef, PROJECT_A);
+  assert.equal(lease.taskRef, TASK_A);
+  assert.equal(lease.attempt, 1);
+
+  const blockedPrepare = await registry.prepareTaskPlan({
+    taskRef: TASK_A,
+    proposal: proposal(),
+    attempt: 1
+  });
+  assert.equal(blockedPrepare.accepted, false);
+  assert.equal(blockedPrepare.reason, "PROJECT_RUNTIME_TASK_RECOVERY_FENCED");
+
+  const blockedExecute = await registry.executeTaskPlan({
+    taskRef: TASK_A,
+    planRef: prepared.planRef,
+    expectedPlanDigest: prepared.planDigest
+  });
+  assert.equal(blockedExecute.executed, false);
+  assert.equal(blockedExecute.reason, "PROJECT_RUNTIME_TASK_RECOVERY_FENCED");
+  assert.deepEqual(dispatches, []);
+
+  await lease.release();
+  const executed = await registry.executeTaskPlan({
+    taskRef: TASK_A,
+    planRef: prepared.planRef,
+    expectedPlanDigest: prepared.planDigest
+  });
+  assert.equal(executed.executed, true);
+  assert.equal(dispatches.length, 1);
+});
+
+test("task execution fence quarantines on timeout and can be adopted after admitted operations drain", async () => {
+  const dispatches = [];
+  const baseRuntime = makeRuntime({
+    projectRef: PROJECT_A,
+    taskRef: TASK_A,
+    manifestDigest: DIGEST_A,
+    planRef: "plan:runtime-fence-timeout",
+    dispatches
+  });
+  let releasePreparation;
+  let preparationStarted;
+  const started = new Promise(resolve => { preparationStarted = resolve; });
+  const preparationGate = new Promise(resolve => { releasePreparation = resolve; });
+  const runtime = {
+    ...baseRuntime,
+    async preparePlan(command) {
+      preparationStarted();
+      await preparationGate;
+      return baseRuntime.preparePlan(command);
+    }
+  };
+  const registry = makeRegistry({
+    routeMap: new Map([[TASK_A, route(TASK_A, PROJECT_A, DIGEST_A, ROUTE_A)]]),
+    runtimes: [{ projectRef: PROJECT_A, runtime }]
+  });
+
+  const preparationPromise = registry.prepareTaskPlan({
+    taskRef: TASK_A,
+    proposal: proposal(),
+    attempt: 1
+  });
+  await started;
+  await assert.rejects(
+    registry.acquireTaskExecutionFence({
+      projectRef: PROJECT_A,
+      taskRef: TASK_A,
+      attempt: 1,
+      timeoutMs: 100
+    }),
+    error => error.code === "PROJECT_RUNTIME_TASK_FENCE_QUARANTINED"
+  );
+
+  const blockedDuringQuarantine = await registry.prepareTaskPlan({
+    taskRef: TASK_A,
+    proposal: proposal(),
+    attempt: 1
+  });
+  assert.equal(blockedDuringQuarantine.accepted, false);
+  assert.equal(blockedDuringQuarantine.reason, "PROJECT_RUNTIME_TASK_RECOVERY_FENCED");
+
+  releasePreparation();
+  const prepared = await preparationPromise;
+  assert.equal(prepared.accepted, true);
+
+  const lease = await registry.acquireTaskExecutionFence({
+    projectRef: PROJECT_A,
+    taskRef: TASK_A,
+    attempt: 1,
+    timeoutMs: 1_000
+  });
+  assert.equal(lease.quiescent, true);
+  assert.equal(lease.attempt, 1);
+
+  const blockedWhileAdopted = await registry.executeTaskPlan({
+    taskRef: TASK_A,
+    planRef: prepared.planRef,
+    expectedPlanDigest: prepared.planDigest
+  });
+  assert.equal(blockedWhileAdopted.executed, false);
+  assert.equal(blockedWhileAdopted.reason, "PROJECT_RUNTIME_TASK_RECOVERY_FENCED");
+
+  await lease.release();
+  const executed = await registry.executeTaskPlan({
+    taskRef: TASK_A,
+    planRef: prepared.planRef,
+    expectedPlanDigest: prepared.planDigest
+  });
+  assert.equal(executed.executed, true);
+  assert.equal(dispatches.length, 1);
 });

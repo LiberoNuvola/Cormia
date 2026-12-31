@@ -15,7 +15,8 @@ import {
   open,
   realpath,
   rename,
-  unlink
+  unlink,
+  rmdir
 } from "node:fs/promises";
 import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
@@ -77,6 +78,23 @@ function normalizeRelativePath(value) {
   return segments.join("/");
 }
 
+function normalizeCanonicalPath(value) {
+  let normalized = path.win32.normalize(value);
+  if (normalized.startsWith("\\\\?\\UNC\\")) {
+    normalized = "\\\\" + normalized.slice(8);
+  } else if (normalized.startsWith("\\\\?\\")) {
+    normalized = normalized.slice(4);
+  }
+  return normalized.toLowerCase();
+}
+
+function sameCanonicalPath(left, right) {
+  if (process.platform !== "win32") {
+    return path.resolve(left) === path.resolve(right);
+  }
+  return normalizeCanonicalPath(left) === normalizeCanonicalPath(right);
+}
+
 function isWithin(root, candidate) {
   const relative = path.relative(root, candidate);
   return relative !== "" &&
@@ -102,43 +120,53 @@ async function assertRealDirectory(directoryPath, rootPath, code) {
   return canonical;
 }
 
-async function resolveParentDirectory(rootPath, segments, { createParents }) {
+async function resolveParentDirectory(rootPath, segments, { createParents, assertActive }) {
   let current = rootPath;
-  for (const segment of segments) {
-    current = path.join(current, segment);
-    let stat;
-    try {
-      stat = await lstat(current);
-    } catch (error) {
-      if (error?.code !== "ENOENT" || !createParents) {
-        throw new TaskWorkspaceOperationError(
-          error?.code === "ENOENT" ? "TASK_WORKSPACE_PARENT_MISSING" : "TASK_WORKSPACE_PARENT_UNAVAILABLE"
-        );
-      }
-      try {
-        await mkdir(current, { mode: 0o700 });
-      } catch (mkdirError) {
-        if (mkdirError?.code !== "EEXIST") {
-          throw new TaskWorkspaceOperationError("TASK_WORKSPACE_PARENT_CREATE_FAILED");
-        }
-      }
+  const createdDirectories = [];
+  try {
+    for (const segment of segments) {
+      current = path.join(current, segment);
+      let stat;
       try {
         stat = await lstat(current);
-      } catch {
-        throw new TaskWorkspaceOperationError("TASK_WORKSPACE_PARENT_UNAVAILABLE");
+      } catch (error) {
+        if (error?.code !== "ENOENT" || !createParents) {
+          throw new TaskWorkspaceOperationError(
+            error?.code === "ENOENT" ? "TASK_WORKSPACE_PARENT_MISSING" : "TASK_WORKSPACE_PARENT_UNAVAILABLE"
+          );
+        }
+        assertActive();
+        try {
+          await mkdir(current, { mode: 0o700 });
+          createdDirectories.push(current);
+        } catch (mkdirError) {
+          if (mkdirError?.code !== "EEXIST") {
+            throw new TaskWorkspaceOperationError("TASK_WORKSPACE_PARENT_CREATE_FAILED");
+          }
+        }
+        assertActive();
+        try { stat = await lstat(current); }
+        catch { throw new TaskWorkspaceOperationError("TASK_WORKSPACE_PARENT_UNAVAILABLE"); }
       }
+      if (stat.isSymbolicLink() || !stat.isDirectory()) {
+        throw new TaskWorkspaceOperationError("TASK_WORKSPACE_PARENT_NOT_REAL_DIRECTORY");
+      }
+      const canonical = await realpath(current);
+      if (!isWithin(rootPath, canonical)) {
+        throw new TaskWorkspaceOperationError("TASK_WORKSPACE_PATH_ESCAPE");
+      }
+      current = canonical;
     }
-
-    if (stat.isSymbolicLink() || !stat.isDirectory()) {
-      throw new TaskWorkspaceOperationError("TASK_WORKSPACE_PARENT_NOT_REAL_DIRECTORY");
+    return current;
+  } catch (error) {
+    let cleanupFailed = false;
+    for (const directory of createdDirectories.reverse()) {
+      try { await rmdir(directory); }
+      catch (cleanupError) { if (cleanupError?.code !== "ENOENT") cleanupFailed = true; }
     }
-    const canonical = await realpath(current);
-    if (!isWithin(rootPath, canonical)) {
-      throw new TaskWorkspaceOperationError("TASK_WORKSPACE_PATH_ESCAPE");
-    }
-    current = canonical;
+    if (cleanupFailed) throw new TaskWorkspaceOperationError("TASK_WORKSPACE_PARENT_CLEANUP_UNCERTAIN");
+    throw error;
   }
-  return current;
 }
 
 async function inspectTarget(targetPath, rootPath) {
@@ -185,8 +213,109 @@ async function readCurrentFile(targetPath, rootPath) {
   }
 }
 
+function requireActiveResourceLease(context) {
+  // The Broker owns the admission policy and supplies a guard even when the
+  // host has declared that this operation needs no scarce Resource Lease.
+  // The adapter must enforce that guard at every effect boundary, not infer
+  // admission policy independently.
+  if (typeof context?.assertResourceActive !== "function") {
+    throw new TaskWorkspaceOperationError("TASK_WORKSPACE_RESOURCE_LEASE_REQUIRED");
+  }
+  if (context.resourceLease !== null &&
+      (!context.resourceLease || context.resourceLease.leaseState !== "active")) {
+    throw new TaskWorkspaceOperationError("TASK_WORKSPACE_RESOURCE_LEASE_LOST");
+  }
+  return () => {
+    if (context.resourceLease !== null &&
+        (!context.resourceLease || context.resourceLease.leaseState !== "active")) {
+      throw new TaskWorkspaceOperationError("TASK_WORKSPACE_RESOURCE_LEASE_LOST");
+    }
+    try { context.assertResourceActive(); }
+    catch { throw new TaskWorkspaceOperationError("TASK_WORKSPACE_RESOURCE_LEASE_LOST"); }
+  };
+}
+
 function sha256(buffer) {
   return createHash("sha256").update(buffer).digest("hex");
+}
+
+function makeEffectRef(context, operation, relativePath) {
+  const identity = [
+    context.taskRef,
+    String(context.attempt),
+    context.planRef,
+    context.planDigest,
+    context.stepRef,
+    operation,
+    relativePath
+  ].join("\\0");
+  return "effect:" + sha256(Buffer.from(identity, "utf8"));
+}
+
+function effectJournalCommand(context, operation, relativePath, beforeSha256, afterSha256) {
+  if (!Number.isSafeInteger(context.attempt) || context.attempt < 1 || context.attempt > 20 ||
+      !isText(context.planRef, 256) ||
+      !MANIFEST_DIGEST_PATTERN.test(context.planDigest) ||
+      !isText(context.stepRef, 128)) {
+    throw new TaskWorkspaceOperationError("TASK_WORKSPACE_EFFECT_IDENTITY_INVALID");
+  }
+  return {
+    effectRef: makeEffectRef(context, operation, relativePath),
+    taskRef: context.taskRef,
+    manifestDigest: context.manifestDigest,
+    attempt: context.attempt,
+    planRef: context.planRef,
+    planDigest: context.planDigest,
+    stepRef: context.stepRef,
+    operation,
+    relativePath,
+    beforeSha256,
+    afterSha256,
+    actorRef: "host:task-worktree-writer",
+    reasonCode: "workspace_effect_intended"
+  };
+}
+
+async function ensureEffectPathCanProceed(effectJournal, taskRef, relativePath) {
+  if (!effectJournal) return;
+  const snapshot = await effectJournal.read();
+  for (const effect of snapshot.effects) {
+    if (effect.intent.taskRef !== taskRef || effect.intent.relativePath !== relativePath) continue;
+    if (effect.state === "pending") {
+      throw new TaskWorkspaceOperationError("TASK_WORKSPACE_EFFECT_PENDING_RECONCILIATION");
+    }
+    if (effect.state === "blocked") {
+      throw new TaskWorkspaceOperationError("TASK_WORKSPACE_EFFECT_BLOCKED_FOR_HOST_REVIEW");
+    }
+  }
+}
+
+async function observeTarget(rootPath, relativePath) {
+  const segments = normalizeRelativePath(relativePath).split("/");
+  let parentPath;
+  try {
+    parentPath = await resolveParentDirectory(rootPath, segments.slice(0, -1), {
+      createParents: false,
+      assertActive() {}
+    });
+  } catch (error) {
+    if (error?.code === "TASK_WORKSPACE_PARENT_MISSING") {
+      return { observationStatus: "absent", observedSha256: null };
+    }
+    return { observationStatus: "unavailable", observedSha256: null };
+  }
+  const targetPath = path.join(parentPath, segments.at(-1));
+  if (!isWithin(rootPath, targetPath)) {
+    return { observationStatus: "unavailable", observedSha256: null };
+  }
+  try {
+    const stat = await inspectTarget(targetPath, rootPath);
+    if (!stat) return { observationStatus: "absent", observedSha256: null };
+    const bytes = await readCurrentFile(targetPath, rootPath);
+    return { observationStatus: "file", observedSha256: sha256(bytes) };
+  } catch {
+    return { observationStatus: "unavailable", observedSha256: null };
+  }
 }
 
 function validateContent(content, maxFileBytes) {
@@ -202,32 +331,40 @@ function validateContent(content, maxFileBytes) {
   return buffer;
 }
 
-async function writeNewFile(targetPath, contentBuffer) {
+async function writeNewFile(targetPath, contentBuffer, assertActive) {
   const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL |
     (constants.O_NOFOLLOW ?? 0);
   let handle;
   let createdByThisCall = false;
   try {
+    assertActive();
     handle = await open(targetPath, flags, 0o600);
     createdByThisCall = true;
+    assertActive();
     await handle.writeFile(contentBuffer);
+    assertActive();
     await handle.sync();
+    assertActive();
   } catch (error) {
     await handle?.close().catch(() => {});
-    if (createdByThisCall) await unlink(targetPath).catch(() => {});
-    if (error?.code === "EEXIST") {
-      throw new TaskWorkspaceOperationError("TASK_WORKSPACE_FILE_EXISTS");
+    if (createdByThisCall) {
+      try { await unlink(targetPath); }
+      catch (cleanupError) {
+        if (cleanupError?.code !== "ENOENT") {
+          throw new TaskWorkspaceOperationError("TASK_WORKSPACE_CREATE_CLEANUP_UNCERTAIN");
+        }
+      }
     }
-    if (error?.code === "ELOOP") {
-      throw new TaskWorkspaceOperationError("TASK_WORKSPACE_SYMLINK_DENIED");
-    }
+    if (error instanceof TaskWorkspaceOperationError) throw error;
+    if (error?.code === "EEXIST") throw new TaskWorkspaceOperationError("TASK_WORKSPACE_FILE_EXISTS");
+    if (error?.code === "ELOOP") throw new TaskWorkspaceOperationError("TASK_WORKSPACE_SYMLINK_DENIED");
     throw new TaskWorkspaceOperationError("TASK_WORKSPACE_CREATE_FAILED");
   } finally {
     await handle?.close().catch(() => {});
   }
 }
 
-async function atomicReplaceFile(targetPath, contentBuffer, rootPath, expectedSha256) {
+async function atomicReplaceFile(targetPath, contentBuffer, rootPath, expectedSha256, assertActive) {
   const before = await readCurrentFile(targetPath, rootPath);
   const previousSha256 = sha256(before);
   if (previousSha256 !== expectedSha256) {
@@ -242,11 +379,16 @@ async function atomicReplaceFile(targetPath, contentBuffer, rootPath, expectedSh
     (constants.O_NOFOLLOW ?? 0);
   let handle;
   let temporaryCreatedByThisCall = false;
+  let targetReplaced = false;
   try {
+    assertActive();
     handle = await open(temporaryPath, flags, 0o600);
     temporaryCreatedByThisCall = true;
+    assertActive();
     await handle.writeFile(contentBuffer);
+    assertActive();
     await handle.sync();
+    assertActive();
     await handle.close();
     handle = null;
 
@@ -257,7 +399,11 @@ async function atomicReplaceFile(targetPath, contentBuffer, rootPath, expectedSh
       throw new TaskWorkspaceOperationError("TASK_WORKSPACE_EXPECTED_SHA_MISMATCH");
     }
     await inspectTarget(targetPath, rootPath);
+    assertActive();
     await rename(temporaryPath, targetPath);
+    targetReplaced = true;
+    try { assertActive(); }
+    catch { throw new TaskWorkspaceOperationError("TASK_WORKSPACE_EFFECT_COMMITTED_LEASE_LOST"); }
     const finalPath = await realpath(targetPath);
     if (!isWithin(rootPath, finalPath)) {
       throw new TaskWorkspaceOperationError("TASK_WORKSPACE_PATH_ESCAPE");
@@ -267,7 +413,9 @@ async function atomicReplaceFile(targetPath, contentBuffer, rootPath, expectedSh
     if (error?.code === "ELOOP") {
       throw new TaskWorkspaceOperationError("TASK_WORKSPACE_SYMLINK_DENIED");
     }
-    throw new TaskWorkspaceOperationError("TASK_WORKSPACE_REPLACE_FAILED");
+    throw new TaskWorkspaceOperationError(targetReplaced
+      ? "TASK_WORKSPACE_EFFECT_COMMITTED_REPLACE_VERIFICATION_FAILED"
+      : "TASK_WORKSPACE_REPLACE_FAILED");
   } finally {
     await handle?.close().catch(() => {});
     if (temporaryCreatedByThisCall) await unlink(temporaryPath).catch(() => {});
@@ -276,8 +424,104 @@ async function atomicReplaceFile(targetPath, contentBuffer, rootPath, expectedSh
   return previousSha256;
 }
 
+export function createTaskWorktreeEffectReconciler({
+  worktreeManager,
+  effectJournal
+} = {}) {
+  if (!worktreeManager ||
+      typeof worktreeManager.resolveTaskWorkspace !== "function" ||
+      !isText(worktreeManager.projectRef, 512) ||
+      !effectJournal ||
+      effectJournal.contractVersion !== "cormia.task-worktree-effect-journal/0.1" ||
+      effectJournal.projectRef !== worktreeManager.projectRef ||
+      typeof effectJournal.listPending !== "function" ||
+      typeof effectJournal.recordReconciliation !== "function") {
+    throw new TypeError("Host worktree manager and matching effect journal are required.");
+  }
+
+  return async function reconcilePendingTaskEffects({
+    taskRef,
+    actorRef = "host:task-worktree-effect-reconciler",
+    reasonCode = "task_effect_reconciliation"
+  } = {}) {
+    if (!isText(taskRef, 256) || !isText(actorRef, 512) || !isText(reasonCode, 128)) {
+      throw new TypeError("Effect reconciliation host context is invalid.");
+    }
+    const pending = await effectJournal.listPending({ taskRef });
+    if (pending.length === 0) {
+      return Object.freeze({
+        projectRef: worktreeManager.projectRef,
+        taskRef,
+        reconciledCount: 0,
+        results: Object.freeze([])
+      });
+    }
+    const workspace = await worktreeManager.resolveTaskWorkspace({ taskRef });
+    if (workspace.projectRef !== worktreeManager.projectRef ||
+        workspace.taskRef !== taskRef ||
+        workspace.state !== "ready" ||
+        typeof workspace.projectRootPath !== "string" ||
+        !path.isAbsolute(workspace.projectRootPath) ||
+        workspace.projectRootRelativePath !== worktreeManager.projectRootRelativePath ||
+        !sameCanonicalPath(await realpath(workspace.projectRootPath), workspace.projectRootPath)) {
+      throw new TaskWorkspaceOperationError("TASK_WORKSPACE_RUNTIME_BINDING_MISMATCH");
+    }
+    const results = [];
+    for (const intent of pending) {
+      const observed = await observeTarget(workspace.projectRootPath, intent.relativePath);
+      const classification = observed.observationStatus === "unavailable"
+        ? "blocked"
+        : observed.observationStatus === "file" &&
+            observed.observedSha256 === intent.afterSha256
+          ? "confirmed_complete"
+          : observed.observationStatus === "absent" && intent.beforeSha256 === null
+            ? "safe_to_retry"
+            : observed.observationStatus === "file" &&
+                intent.beforeSha256 !== null &&
+                observed.observedSha256 === intent.beforeSha256
+              ? "safe_to_retry"
+              : "blocked";
+      const evidenceRef = "evidence:task-effect-reconciliation:" + sha256(Buffer.from([
+        intent.effectRef,
+        classification,
+        observed.observationStatus,
+        observed.observedSha256 ?? "none"
+      ].join("\\0"), "utf8"));
+      const receipt = await effectJournal.recordReconciliation({
+        effectRef: intent.effectRef,
+        taskRef: intent.taskRef,
+        attempt: intent.attempt,
+        planRef: intent.planRef,
+        planDigest: intent.planDigest,
+        stepRef: intent.stepRef,
+        observedSha256: observed.observedSha256,
+        observationStatus: observed.observationStatus,
+        classification,
+        evidenceRef,
+        actorRef,
+        reasonCode
+      });
+      results.push(Object.freeze({
+        effectRef: intent.effectRef,
+        relativePath: intent.relativePath,
+        classification,
+        observationStatus: observed.observationStatus,
+        observedSha256: observed.observedSha256,
+        evidenceRef: receipt.evidenceRef
+      }));
+    }
+    return Object.freeze({
+      projectRef: worktreeManager.projectRef,
+      taskRef,
+      reconciledCount: results.length,
+      results: Object.freeze(results)
+    });
+  };
+}
+
 export function createTaskWorktreeWorkspaceOperationAdapters({
   worktreeManager,
+  effectJournal,
   maxFileBytes = DEFAULT_MAX_FILE_BYTES,
   idFactory = randomUUID
 } = {}) {
@@ -289,8 +533,16 @@ export function createTaskWorktreeWorkspaceOperationAdapters({
   }
   if (!Number.isSafeInteger(maxFileBytes) || maxFileBytes < 1 ||
       maxFileBytes > DEFAULT_MAX_FILE_BYTES ||
-      typeof idFactory !== "function") {
-    throw new TypeError("Workspace operation limits and ID factory are invalid.");
+      typeof idFactory !== "function" ||
+      (effectJournal !== undefined &&
+        (effectJournal?.contractVersion !== "cormia.task-worktree-effect-journal/0.1" ||
+         effectJournal.projectRef !== worktreeManager.projectRef ||
+         typeof effectJournal.recordIntent !== "function" ||
+         typeof effectJournal.recordOutcome !== "function" ||
+         typeof effectJournal.recordReconciliation !== "function" ||
+         typeof effectJournal.listPending !== "function" ||
+         typeof effectJournal.read !== "function"))) {
+    throw new TypeError("Workspace operation limits or effect journal port are invalid.");
   }
 
   function validate(operation, input, context) {
@@ -350,7 +602,7 @@ export function createTaskWorktreeWorkspaceOperationAdapters({
         if (!exactDataObject(context, [
           "taskRef", "manifestDigest", "operation", "input", "authorization"
         ], [
-          "planRef", "planDigest", "stepRef", "resourceLease", "assertResourceActive"
+          "planRef", "planDigest", "stepRef", "attempt", "resourceLease", "assertResourceActive"
         ]) ||
             context.operation !== operation ||
             context.authorization?.allowed !== true ||
@@ -359,12 +611,18 @@ export function createTaskWorktreeWorkspaceOperationAdapters({
           throw new TaskWorkspaceOperationError("TASK_WORKSPACE_EXECUTE_CONTEXT_INVALID");
         }
 
+        const assertActive = requireActiveResourceLease(context);
+        assertActive();
         const workspace = await worktreeManager.resolveTaskWorkspace({
           taskRef: context.taskRef
         });
         if (workspace.projectRef !== worktreeManager.projectRef ||
             workspace.taskRef !== context.taskRef ||
-            workspace.state !== "ready") {
+            workspace.state !== "ready" ||
+            typeof workspace.projectRootPath !== "string" ||
+            !path.isAbsolute(workspace.projectRootPath) ||
+            workspace.projectRootRelativePath !== worktreeManager.projectRootRelativePath ||
+            !sameCanonicalPath(await realpath(workspace.projectRootPath), workspace.projectRootPath)) {
           throw new TaskWorkspaceOperationError("TASK_WORKSPACE_RUNTIME_BINDING_MISMATCH");
         }
 
@@ -375,31 +633,77 @@ export function createTaskWorktreeWorkspaceOperationAdapters({
           taskRef: context.taskRef,
           relativePath,
           run: async lockedWorkspace => {
-            if (lockedWorkspace.rootPath !== workspace.rootPath) {
+            assertActive();
+            if (lockedWorkspace.rootPath !== workspace.rootPath ||
+                lockedWorkspace.projectRootPath !== workspace.projectRootPath ||
+                lockedWorkspace.projectRootRelativePath !== workspace.projectRootRelativePath) {
               throw new TaskWorkspaceOperationError("TASK_WORKSPACE_ROOT_CHANGED");
             }
             const parentPath = await resolveParentDirectory(
-              lockedWorkspace.rootPath,
+              lockedWorkspace.projectRootPath,
               segments.slice(0, -1),
-              { createParents: operation === "workspace.create" }
+              { createParents: operation === "workspace.create", assertActive }
             );
+            assertActive();
             const targetPath = path.join(parentPath, segments.at(-1));
-            if (!isWithin(lockedWorkspace.rootPath, targetPath)) {
+            if (!isWithin(lockedWorkspace.projectRootPath, targetPath)) {
               throw new TaskWorkspaceOperationError("TASK_WORKSPACE_PATH_ESCAPE");
             }
             if (operation === "workspace.create") {
-              const existing = await inspectTarget(targetPath, workspace.rootPath);
+              const existing = await inspectTarget(targetPath, lockedWorkspace.projectRootPath);
               if (existing) {
                 throw new TaskWorkspaceOperationError("TASK_WORKSPACE_FILE_EXISTS");
               }
-              await writeNewFile(targetPath, contentBuffer);
+              const desiredSha256 = sha256(contentBuffer);
+              let effectIdentity = null;
+              if (effectJournal) {
+                await ensureEffectPathCanProceed(effectJournal, context.taskRef, relativePath);
+                effectIdentity = effectJournalCommand(
+                  context, operation, relativePath, null, desiredSha256
+                );
+                const intentReceipt = await effectJournal.recordIntent(effectIdentity);
+                if (intentReceipt.appended !== true) {
+                  throw new TaskWorkspaceOperationError("TASK_WORKSPACE_EFFECT_REQUIRES_RECONCILIATION");
+                }
+              }
+              await writeNewFile(targetPath, contentBuffer, assertActive);
+              if (effectJournal) {
+                const observed = await readCurrentFile(targetPath, lockedWorkspace.projectRootPath);
+                const observedSha256 = sha256(observed);
+                if (observedSha256 !== desiredSha256) {
+                  throw new TaskWorkspaceOperationError("TASK_WORKSPACE_EFFECT_OBSERVATION_MISMATCH");
+                }
+                const effectReceipt = await effectJournal.recordOutcome({
+                  effectRef: effectIdentity.effectRef,
+                  taskRef: context.taskRef,
+                  attempt: context.attempt,
+                  planRef: context.planRef,
+                  planDigest: context.planDigest,
+                  stepRef: context.stepRef,
+                  observedSha256,
+                  evidenceRef: "evidence:task-workspace-effect:" + effectIdentity.effectRef,
+                  actorRef: "host:task-worktree-writer",
+                  reasonCode: "workspace_create_observed"
+                });
+                return Object.freeze({
+                  operation,
+                  taskRef: context.taskRef,
+                  manifestDigest: context.manifestDigest,
+                  relativePath,
+                  byteLength: contentBuffer.byteLength,
+                  sha256: observedSha256,
+                  created: true,
+                  effectRef: effectIdentity.effectRef,
+                  effectEvidenceRef: effectReceipt.evidenceRef
+                });
+              }
               return Object.freeze({
                 operation,
                 taskRef: context.taskRef,
                 manifestDigest: context.manifestDigest,
                 relativePath,
                 byteLength: contentBuffer.byteLength,
-                sha256: sha256(contentBuffer),
+                sha256: desiredSha256,
                 created: true
               });
             }
@@ -408,12 +712,61 @@ export function createTaskWorktreeWorkspaceOperationAdapters({
             if (!FILE_SHA256_PATTERN.test(expectedSha256)) {
               throw new TaskWorkspaceOperationError("TASK_WORKSPACE_REPLACE_INPUT_INVALID");
             }
+            const beforeBytes = await readCurrentFile(targetPath, lockedWorkspace.projectRootPath);
+            const actualBeforeSha256 = sha256(beforeBytes);
+            if (actualBeforeSha256 !== expectedSha256) {
+              throw new TaskWorkspaceOperationError("TASK_WORKSPACE_EXPECTED_SHA_MISMATCH");
+            }
+            const desiredSha256 = sha256(contentBuffer);
+            let effectIdentity = null;
+            if (effectJournal) {
+              await ensureEffectPathCanProceed(effectJournal, context.taskRef, relativePath);
+              effectIdentity = effectJournalCommand(
+                context, operation, relativePath, expectedSha256, desiredSha256
+              );
+              const intentReceipt = await effectJournal.recordIntent(effectIdentity);
+              if (intentReceipt.appended !== true) {
+                throw new TaskWorkspaceOperationError("TASK_WORKSPACE_EFFECT_REQUIRES_RECONCILIATION");
+              }
+            }
             const previousSha256 = await atomicReplaceFile(
               targetPath,
               contentBuffer,
-              workspace.rootPath,
-              expectedSha256
+              lockedWorkspace.projectRootPath,
+              expectedSha256,
+              assertActive
             );
+            if (effectJournal) {
+              const observed = await readCurrentFile(targetPath, lockedWorkspace.projectRootPath);
+              const observedSha256 = sha256(observed);
+              if (observedSha256 !== desiredSha256) {
+                throw new TaskWorkspaceOperationError("TASK_WORKSPACE_EFFECT_OBSERVATION_MISMATCH");
+              }
+              const effectReceipt = await effectJournal.recordOutcome({
+                effectRef: effectIdentity.effectRef,
+                taskRef: context.taskRef,
+                attempt: context.attempt,
+                planRef: context.planRef,
+                planDigest: context.planDigest,
+                stepRef: context.stepRef,
+                observedSha256,
+                evidenceRef: "evidence:task-workspace-effect:" + effectIdentity.effectRef,
+                actorRef: "host:task-worktree-writer",
+                reasonCode: "workspace_replace_observed"
+              });
+              return Object.freeze({
+                operation,
+                taskRef: context.taskRef,
+                manifestDigest: context.manifestDigest,
+                relativePath,
+                previousSha256,
+                byteLength: contentBuffer.byteLength,
+                sha256: observedSha256,
+                replaced: true,
+                effectRef: effectIdentity.effectRef,
+                effectEvidenceRef: effectReceipt.evidenceRef
+              });
+            }
             return Object.freeze({
               operation,
               taskRef: context.taskRef,
@@ -421,7 +774,7 @@ export function createTaskWorktreeWorkspaceOperationAdapters({
               relativePath,
               previousSha256,
               byteLength: contentBuffer.byteLength,
-              sha256: sha256(contentBuffer),
+              sha256: desiredSha256,
               replaced: true
             });
           }

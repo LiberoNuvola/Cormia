@@ -10,6 +10,7 @@
  * Task Engine, Project Descriptor registry or production Task Router.
  */
 
+import { randomUUID } from "node:crypto";
 import {
   createPlanExecuteCapabilityBroker
 } from "./plan-execute-capability-broker.mjs";
@@ -21,6 +22,7 @@ export const TASK_ROUTE_SCHEMA_VERSION = "0.1.0";
 const DIGEST_PATTERN = /^sha256:[a-f0-9]{64}$/;
 const MAX_PROJECT_REF_LENGTH = 512;
 const MAX_TASK_REF_LENGTH = 256;
+const DEFAULT_EXECUTION_FENCE_TIMEOUT_MS = 30_000;
 
 function isPlainObject(value) {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
@@ -106,7 +108,8 @@ export function createProjectRuntime({
   idFactory,
   maxSteps,
   maxPlanBytes,
-  maxResultBytes
+  maxResultBytes,
+  maxPlanRecords
 } = {}) {
   if (!isText(projectRef, MAX_PROJECT_REF_LENGTH)) {
     throw new TypeError("projectRef must be a host-resolved non-empty reference.");
@@ -126,19 +129,22 @@ export function createProjectRuntime({
     ...(idFactory === undefined ? {} : { idFactory }),
     ...(maxSteps === undefined ? {} : { maxSteps }),
     ...(maxPlanBytes === undefined ? {} : { maxPlanBytes }),
-    ...(maxResultBytes === undefined ? {} : { maxResultBytes })
+    ...(maxResultBytes === undefined ? {} : { maxResultBytes }),
+    ...(maxPlanRecords === undefined ? {} : { maxPlanRecords })
   });
 
   async function preparePlan(command) {
-    if (!hasExactDataKeys(command, ["taskRef", "proposal"]) ||
-        !isText(command.taskRef, MAX_TASK_REF_LENGTH)) {
+    if (!hasExactDataKeys(command, ["taskRef", "proposal"], ["attempt"]) ||
+        !isText(command.taskRef, MAX_TASK_REF_LENGTH) ||
+        (Object.hasOwn(command, "attempt") &&
+          (!Number.isSafeInteger(command.attempt) || command.attempt < 1 || command.attempt > 20))) {
       return blocked("PROJECT_RUNTIME_PLAN_COMMAND_INVALID", { projectRef });
     }
     return broker.preparePlan(command);
   }
 
   async function executePlan(command) {
-    if (!hasExactDataKeys(command, ["taskRef", "planRef", "expectedPlanDigest"]) ||
+    if (!hasExactDataKeys(command, ["taskRef", "planRef", "expectedPlanDigest"], ["attempt"]) ||
         !isText(command.taskRef, MAX_TASK_REF_LENGTH) ||
         !isText(command.planRef, MAX_TASK_REF_LENGTH) ||
         typeof command.expectedPlanDigest !== "string" ||
@@ -150,7 +156,8 @@ export function createProjectRuntime({
 
     const status = broker.getPlanStatus(command.planRef);
     if (!status || status.taskRef !== command.taskRef ||
-        status.planDigest !== command.expectedPlanDigest) {
+        status.planDigest !== command.expectedPlanDigest ||
+        (Object.hasOwn(command, "attempt") && status.attempt !== command.attempt)) {
       return Object.freeze({
         executed: false, state: "BLOCKED", reason: "PROJECT_RUNTIME_PLAN_BINDING_MISMATCH"
       });
@@ -159,6 +166,31 @@ export function createProjectRuntime({
       planRef: command.planRef,
       expectedPlanDigest: command.expectedPlanDigest
     });
+  }
+
+  function retirePlan(command) {
+    if (!hasExactDataKeys(command, [
+      "taskRef", "planRef", "expectedPlanDigest", "checkpointRef",
+      "effectBoundary", "evidenceRefs"
+    ]) ||
+        !isText(command.taskRef, MAX_TASK_REF_LENGTH) ||
+        !isText(command.planRef, MAX_TASK_REF_LENGTH) ||
+        typeof command.expectedPlanDigest !== "string" ||
+        !DIGEST_PATTERN.test(command.expectedPlanDigest) ||
+        !isText(command.checkpointRef, 512) ||
+        !["no_external_effects", "idempotent_or_reconciled"].includes(command.effectBoundary) ||
+        !Array.isArray(command.evidenceRefs) ||
+        command.evidenceRefs.length < 1 || command.evidenceRefs.length > 256 ||
+        command.evidenceRefs.some(item => !isText(item, 512)) ||
+        new Set(command.evidenceRefs).size !== command.evidenceRefs.length) {
+      return Object.freeze({ retired: false, reason: "PROJECT_RUNTIME_RETIRE_COMMAND_INVALID" });
+    }
+    const status = broker.getPlanStatus(command.planRef);
+    if (!status || status.taskRef !== command.taskRef ||
+        status.planDigest !== command.expectedPlanDigest) {
+      return Object.freeze({ retired: false, reason: "PROJECT_RUNTIME_PLAN_BINDING_MISMATCH" });
+    }
+    return broker.retirePlan(command);
   }
 
   function getPlanStatus(command) {
@@ -176,7 +208,8 @@ export function createProjectRuntime({
     projectRef,
     preparePlan,
     executePlan,
-    getPlanStatus
+    getPlanStatus,
+    retirePlan
   });
 }
 
@@ -213,7 +246,8 @@ export function createProjectRuntimeRegistry({
         registration.runtime.projectRef !== registration.projectRef ||
         typeof registration.runtime.preparePlan !== "function" ||
         typeof registration.runtime.executePlan !== "function" ||
-        typeof registration.runtime.getPlanStatus !== "function") {
+        typeof registration.runtime.getPlanStatus !== "function" ||
+        typeof registration.runtime.retirePlan !== "function") {
       throw new TypeError("Each host registration must bind one valid Project Runtime to its projectRef.");
     }
     if (runtimes.has(registration.projectRef)) {
@@ -223,6 +257,32 @@ export function createProjectRuntimeRegistry({
   }
 
   const planBindings = new Map();
+  const taskFences = new Map();
+  const activeTaskOperations = new Map();
+ 
+
+  function taskKey(projectRef, taskRef) {
+    return JSON.stringify([projectRef, taskRef]);
+  }
+
+  function enterTaskOperation(projectRef, taskRef) {
+    const key = taskKey(projectRef, taskRef);
+    if (taskFences.has(key)) return null;
+    const active = activeTaskOperations.get(key) ?? new Set();
+    let settle;
+    const done = new Promise(resolve => { settle = resolve; });
+    const operation = { done, settle };
+    active.add(operation);
+    activeTaskOperations.set(key, active);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      operation.settle();
+      active.delete(operation);
+      if (active.size === 0) activeTaskOperations.delete(key);
+    };
+  }
 
   async function resolveRoute(taskRef) {
     let raw;
@@ -236,87 +296,167 @@ export function createProjectRuntimeRegistry({
     return { ok: true, route };
   }
 
+  let pendingPlanBindingReservations = 0;
+
+  function makePlanBindingRoom() {
+    // Reconcile bindings whose Broker record was explicitly retired by a
+    // trusted host. Terminal records are kept until that host proves that
+    // their durable checkpoint/evidence was committed.
+    for (const [planRef, binding] of planBindings) {
+      const runtime = runtimes.get(binding.projectRef);
+      if (!runtime?.getPlanStatus({ taskRef: binding.taskRef, planRef })) {
+        planBindings.delete(planRef);
+      }
+      if (planBindings.size + pendingPlanBindingReservations < maxPlanBindings) return true;
+    }
+    return planBindings.size + pendingPlanBindingReservations < maxPlanBindings;
+  }
+
+  function reservePlanBindingSlot() {
+    if (!makePlanBindingRoom()) return false;
+    // No await occurs between the capacity check and increment: concurrent
+    // prepare calls cannot reserve the same final slot.
+    pendingPlanBindingReservations += 1;
+    return true;
+  }
+
   async function prepareTaskPlan(command) {
-    if (!hasExactDataKeys(command, ["taskRef", "proposal"]) ||
-        !isText(command.taskRef, MAX_TASK_REF_LENGTH)) {
+    if (!hasExactDataKeys(command, ["taskRef", "proposal"], ["attempt"]) ||
+        !isText(command.taskRef, MAX_TASK_REF_LENGTH) ||
+        (Object.hasOwn(command, "attempt") &&
+          (!Number.isSafeInteger(command.attempt) || command.attempt < 1 || command.attempt > 20))) {
       return blocked("REGISTRY_PLAN_COMMAND_INVALID");
     }
 
     const initial = await resolveRoute(command.taskRef);
     if (!initial.ok) return blocked(initial.reason);
-    const runtime = runtimes.get(initial.route.projectRef);
-    if (!runtime) return blocked("PROJECT_RUNTIME_NOT_REGISTERED", {
-      projectRef: initial.route.projectRef
-    });
+    const leaveTaskOperation = enterTaskOperation(initial.route.projectRef, command.taskRef);
+    if (!leaveTaskOperation) {
+      return blocked("PROJECT_RUNTIME_TASK_RECOVERY_FENCED", {
+        projectRef: initial.route.projectRef
+      });
+    }
 
-    let prepared;
     try {
-      prepared = await runtime.preparePlan({
+      const runtime = runtimes.get(initial.route.projectRef);
+      if (!runtime) return blocked("PROJECT_RUNTIME_NOT_REGISTERED", {
+        projectRef: initial.route.projectRef
+      });
+      if (!reservePlanBindingSlot()) {
+        return blocked("PROJECT_RUNTIME_PLAN_BINDING_CAPACITY_REACHED", {
+          projectRef: initial.route.projectRef
+        });
+      }
+
+      let reservationHeld = true;
+      try {
+      let prepared;
+      try {
+        prepared = await runtime.preparePlan({
+          taskRef: command.taskRef,
+          proposal: command.proposal,
+          ...(Object.hasOwn(command, "attempt") ? { attempt: command.attempt } : {})
+        });
+      } catch {
+        return blocked("PROJECT_RUNTIME_PREPARATION_FAILED", {
+          projectRef: initial.route.projectRef
+        });
+      }
+
+      if (!prepared || prepared.accepted !== true) {
+        return Object.freeze({
+          accepted: false,
+          state: "BLOCKED",
+          reason: typeof prepared?.reason === "string" ? prepared.reason : "PROJECT_RUNTIME_PLAN_REJECTED",
+          projectRef: initial.route.projectRef
+        });
+      }
+
+      if (!isText(prepared.planRef, MAX_TASK_REF_LENGTH) ||
+          typeof prepared.planDigest !== "string" ||
+          !DIGEST_PATTERN.test(prepared.planDigest) ||
+          prepared.taskRef !== initial.route.taskRef ||
+          prepared.manifestDigest !== initial.route.manifestDigest ||
+          !Number.isSafeInteger(prepared.stepCount) || prepared.stepCount < 1) {
+        return blocked("PROJECT_RUNTIME_PLAN_BINDING_INVALID", {
+          projectRef: initial.route.projectRef
+        });
+      }
+
+      const current = await resolveRoute(command.taskRef);
+      if (!current.ok || !sameRoute(initial.route, current.route)) {
+        return blocked("TASK_ROUTE_CHANGED_DURING_PREPARATION", {
+          projectRef: initial.route.projectRef
+        });
+      }
+      if (planBindings.has(prepared.planRef)) {
+        return blocked("PROJECT_RUNTIME_PLAN_REFERENCE_COLLISION", {
+          projectRef: initial.route.projectRef
+        });
+      }
+
+      planBindings.set(prepared.planRef, Object.freeze({
         taskRef: command.taskRef,
-        proposal: command.proposal
-      });
-    } catch {
-      return blocked("PROJECT_RUNTIME_PREPARATION_FAILED", {
-        projectRef: initial.route.projectRef
-      });
-    }
+        projectRef: initial.route.projectRef,
+        manifestDigest: initial.route.manifestDigest,
+        routeDigest: initial.route.routeDigest,
+        planDigest: prepared.planDigest,
+        attempt: command.attempt ?? null
+      }));
+      pendingPlanBindingReservations -= 1;
+      reservationHeld = false;
 
-    if (!prepared || prepared.accepted !== true) {
       return Object.freeze({
-        accepted: false,
-        state: "BLOCKED",
-        reason: typeof prepared?.reason === "string" ? prepared.reason : "PROJECT_RUNTIME_PLAN_REJECTED",
-        projectRef: initial.route.projectRef
+        accepted: true,
+        state: "READY",
+        taskRef: command.taskRef,
+        projectRef: initial.route.projectRef,
+        manifestDigest: initial.route.manifestDigest,
+        routeDigest: initial.route.routeDigest,
+        planRef: prepared.planRef,
+        planDigest: prepared.planDigest,
+        stepCount: prepared.stepCount
       });
+      } finally {
+        if (reservationHeld) pendingPlanBindingReservations -= 1;
+      }
+    } finally {
+      leaveTaskOperation();
     }
+  }
 
-    if (!isText(prepared.planRef, MAX_TASK_REF_LENGTH) ||
-        typeof prepared.planDigest !== "string" ||
-        !DIGEST_PATTERN.test(prepared.planDigest) ||
-        prepared.taskRef !== initial.route.taskRef ||
-        prepared.manifestDigest !== initial.route.manifestDigest ||
-        !Number.isSafeInteger(prepared.stepCount) || prepared.stepCount < 1) {
-      return blocked("PROJECT_RUNTIME_PLAN_BINDING_INVALID", {
-        projectRef: initial.route.projectRef
-      });
+  function releaseTaskPlan(command) {
+    if (!hasExactDataKeys(command, [
+      "taskRef", "planRef", "expectedPlanDigest", "checkpointRef",
+      "effectBoundary", "evidenceRefs"
+    ]) ||
+        !isText(command.taskRef, MAX_TASK_REF_LENGTH) ||
+        !isText(command.planRef, MAX_TASK_REF_LENGTH) ||
+        typeof command.expectedPlanDigest !== "string" ||
+        !DIGEST_PATTERN.test(command.expectedPlanDigest) ||
+        !isText(command.checkpointRef, 512) ||
+        !["no_external_effects", "idempotent_or_reconciled"].includes(command.effectBoundary) ||
+        !Array.isArray(command.evidenceRefs) ||
+        command.evidenceRefs.length < 1 || command.evidenceRefs.length > 256 ||
+        command.evidenceRefs.some(item => !isText(item, 512)) ||
+        new Set(command.evidenceRefs).size !== command.evidenceRefs.length) {
+      return Object.freeze({ retired: false, reason: "REGISTRY_RETIRE_EVIDENCE_INVALID" });
     }
-
-    const current = await resolveRoute(command.taskRef);
-    if (!current.ok || !sameRoute(initial.route, current.route)) {
-      return blocked("TASK_ROUTE_CHANGED_DURING_PREPARATION", {
-        projectRef: initial.route.projectRef
-      });
+    const binding = planBindings.get(command.planRef);
+    if (!binding || binding.taskRef !== command.taskRef ||
+        binding.planDigest !== command.expectedPlanDigest) {
+      return Object.freeze({ retired: false, reason: "REGISTRY_PLAN_BINDING_MISMATCH" });
     }
-    if (planBindings.size >= maxPlanBindings) {
-      return blocked("PROJECT_RUNTIME_PLAN_BINDING_CAPACITY_REACHED", {
-        projectRef: initial.route.projectRef
-      });
+    if (taskFences.has(taskKey(binding.projectRef, command.taskRef))) {
+      return Object.freeze({ retired: false, reason: "PROJECT_RUNTIME_TASK_RECOVERY_FENCED" });
     }
-    if (planBindings.has(prepared.planRef)) {
-      return blocked("PROJECT_RUNTIME_PLAN_REFERENCE_COLLISION", {
-        projectRef: initial.route.projectRef
-      });
+    const runtime = runtimes.get(binding.projectRef);
+    const result = runtime.retirePlan(command);
+    if (result?.retired === true) {
+      planBindings.delete(command.planRef);
+      return Object.freeze({ ...result, projectRef: binding.projectRef });
     }
-
-    planBindings.set(prepared.planRef, Object.freeze({
-      taskRef: command.taskRef,
-      projectRef: initial.route.projectRef,
-      manifestDigest: initial.route.manifestDigest,
-      routeDigest: initial.route.routeDigest,
-      planDigest: prepared.planDigest
-    }));
-
-    return Object.freeze({
-      accepted: true,
-      state: "READY",
-      taskRef: command.taskRef,
-      projectRef: initial.route.projectRef,
-      manifestDigest: initial.route.manifestDigest,
-      routeDigest: initial.route.routeDigest,
-      planRef: prepared.planRef,
-      planDigest: prepared.planDigest,
-      stepCount: prepared.stepCount
-    });
+    return result ?? Object.freeze({ retired: false, reason: "REGISTRY_PLAN_RETIRE_FAILED" });
   }
 
   async function executeTaskPlan(command) {
@@ -338,6 +478,17 @@ export function createProjectRuntimeRegistry({
       });
     }
 
+    const leaveTaskOperation = enterTaskOperation(binding.projectRef, command.taskRef);
+    if (!leaveTaskOperation) {
+      return Object.freeze({
+        executed: false,
+        state: "BLOCKED",
+        reason: "PROJECT_RUNTIME_TASK_RECOVERY_FENCED",
+        projectRef: binding.projectRef
+      });
+    }
+
+    try {
     const current = await resolveRoute(command.taskRef);
     if (!current.ok || current.route.projectRef !== binding.projectRef ||
         current.route.manifestDigest !== binding.manifestDigest ||
@@ -371,7 +522,8 @@ export function createProjectRuntimeRegistry({
       result = await runtime.executePlan({
         taskRef: command.taskRef,
         planRef: command.planRef,
-        expectedPlanDigest: command.expectedPlanDigest
+        expectedPlanDigest: command.expectedPlanDigest,
+        ...(binding.attempt === null ? {} : { attempt: binding.attempt })
       });
     } catch {
       return Object.freeze({
@@ -382,6 +534,122 @@ export function createProjectRuntimeRegistry({
       });
     }
     return Object.freeze({ ...result, projectRef: binding.projectRef });
+    } finally {
+      leaveTaskOperation();
+    }
+  }
+
+  async function acquireTaskExecutionFence(command) {
+    if (!hasExactDataKeys(command, [
+      "projectRef", "taskRef", "attempt"
+    ], ["timeoutMs"]) ||
+        !isText(command.projectRef, MAX_PROJECT_REF_LENGTH) ||
+        !isText(command.taskRef, MAX_TASK_REF_LENGTH) ||
+        !Number.isSafeInteger(command.attempt) || command.attempt < 1 || command.attempt > 20 ||
+        (Object.hasOwn(command, "timeoutMs") &&
+          (!Number.isSafeInteger(command.timeoutMs) ||
+           command.timeoutMs < 100 || command.timeoutMs > 300_000))) {
+      throw new TypeError("Task execution fence command is invalid.");
+    }
+    if (!runtimes.has(command.projectRef)) {
+      throw new Error("Project Runtime is not registered for this task execution fence.");
+    }
+
+    const key = taskKey(command.projectRef, command.taskRef);
+    let fence = taskFences.get(key) ?? null;
+    if (fence !== null) {
+      // A timed-out drain leaves a quarantine barrier in place. A later host
+      // request may adopt it only after every previously admitted operation
+      // has actually settled.
+      if (fence.state !== "quarantined" || fence.attempt !== command.attempt) {
+        const error = new Error("Task already has an active Project Runtime execution fence.");
+        error.code = "PROJECT_RUNTIME_TASK_FENCE_BUSY";
+        throw error;
+      }
+      if ((activeTaskOperations.get(key)?.size ?? 0) > 0) {
+        const error = new Error("Quarantined task operations have not drained yet.");
+        error.code = "PROJECT_RUNTIME_TASK_FENCE_QUARANTINED";
+        throw error;
+      }
+      fence.state = "held";
+    } else {
+      fence = { attempt: command.attempt, state: "acquiring" };
+      taskFences.set(key, fence);
+      const timeoutMs = command.timeoutMs ?? DEFAULT_EXECUTION_FENCE_TIMEOUT_MS;
+      try {
+        const active = [...(activeTaskOperations.get(key) ?? [])];
+        if (active.length > 0) {
+          let timer;
+          try {
+            await Promise.race([
+              Promise.all(active.map(operation => operation.done)),
+              new Promise((_, reject) => {
+                timer = setTimeout(() => {
+                  const error = new Error("Project Runtime operations did not quiesce before the recovery-fence deadline.");
+                  error.code = "PROJECT_RUNTIME_TASK_FENCE_TIMEOUT";
+                  reject(error);
+                }, timeoutMs);
+              })
+            ]);
+          } finally {
+            clearTimeout(timer);
+          }
+        }
+        if ((activeTaskOperations.get(key)?.size ?? 0) > 0) {
+          const error = new Error("Project Runtime task still has active operations.");
+          error.code = "PROJECT_RUNTIME_TASK_FENCE_QUARANTINED";
+          throw error;
+        }
+        fence.state = "held";
+      } catch (error) {
+        if (taskFences.get(key) === fence) {
+          if (error?.code === "PROJECT_RUNTIME_TASK_FENCE_TIMEOUT" ||
+              error?.code === "PROJECT_RUNTIME_TASK_FENCE_QUARANTINED") {
+            fence.state = "quarantined";
+            const quarantined = new Error(
+              "Project Runtime task fence remains quarantined until all admitted operations settle."
+            );
+            quarantined.code = "PROJECT_RUNTIME_TASK_FENCE_QUARANTINED";
+            quarantined.causeCode = error.code;
+            throw quarantined;
+          }
+          taskFences.delete(key);
+        }
+        throw error;
+      }
+    }
+
+    const evidenceRef = "evidence:project-runtime-fence-session:" + randomUUID();
+    let released = false;
+    return Object.freeze({
+      contractVersion: "cormia.project-runtime-task-execution-fence-lease/0.1",
+      projectRef: command.projectRef,
+      taskRef: command.taskRef,
+      attempt: command.attempt,
+      quiescent: true,
+      evidenceRef,
+      async release() {
+        if (released) {
+          const error = new Error("Project Runtime execution fence lease was already released.");
+          error.code = "PROJECT_RUNTIME_TASK_FENCE_ALREADY_RELEASED";
+          throw error;
+        }
+        if (taskFences.get(key) !== fence || fence.state !== "held") {
+          const error = new Error("Project Runtime execution fence ownership changed.");
+          error.code = "PROJECT_RUNTIME_TASK_FENCE_OWNERSHIP_CHANGED";
+          throw error;
+        }
+        if ((activeTaskOperations.get(key)?.size ?? 0) > 0) {
+          fence.state = "quarantined";
+          const error = new Error("Cannot release a Project Runtime fence while task operations remain active; the task is quarantined.");
+          error.code = "PROJECT_RUNTIME_TASK_FENCE_QUARANTINED";
+          throw error;
+        }
+        taskFences.delete(key);
+        fence.state = "released";
+        released = true;
+      }
+    });
   }
 
   function getTaskPlanStatus(command) {
@@ -397,7 +665,8 @@ export function createProjectRuntimeRegistry({
       ...status,
       projectRef: binding.projectRef,
       manifestDigest: binding.manifestDigest,
-      routeDigest: binding.routeDigest
+      routeDigest: binding.routeDigest,
+      ...(binding.attempt === null ? {} : { attempt: binding.attempt })
     });
   }
 
@@ -410,6 +679,8 @@ export function createProjectRuntimeRegistry({
     prepareTaskPlan,
     executeTaskPlan,
     getTaskPlanStatus,
+    releaseTaskPlan,
+    acquireTaskExecutionFence,
     listRegisteredProjects
   });
 }

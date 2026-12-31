@@ -1,0 +1,143 @@
+name: G2 Workspace Write Hardening
+
+on:
+  push:
+    branches:
+      - work/g2-autonomous-task-hardening-20261230
+    paths:
+      - "runtime/reference-worker/task-worktree-workspace-operation-adapters.mjs"
+      - "runtime/reference-worker/task-worktree-workspace-operation-adapters.test.mjs"
+      - "runtime/reference-worker/task-worktree-test-operation-adapter.mjs"
+      - "runtime/reference-worker/task-worktree-test-operation-adapter.test.mjs"
+      - "runtime/reference-worker/task-worktree-readonly-operation-adapters.mjs"
+      - "runtime/reference-worker/task-worktree-readonly-operation-adapters.test.mjs"
+      - "runtime/reference-worker/git-task-worktree-manager.mjs"
+      - "runtime/reference-worker/git-task-worktree-manager.g2.test.mjs"
+      - "runtime/host/task-worktree-project-runtime-composition.mjs"
+      - "runtime/host/task-worktree-project-runtime-composition.test.mjs"
+      - "runtime/core/project-runtime-registry.mjs"
+      - "runtime/core/project-runtime-registry.test.mjs"
+      - "runtime/core/plan-execute-capability-broker.mjs"
+      - "runtime/core/plan-execute-capability-broker.test.mjs"
+      - "runtime/core/project-supervisor.mjs"
+      - "runtime/core/project-supervisor.test.mjs"
+      - "runtime/core/project-task-store.mjs"
+      - "runtime/core/project-task-store.test.mjs"
+      - "runtime/core/task-worktree-effect-journal.mjs"
+      - "runtime/core/task-worktree-effect-journal.test.mjs"
+      - "runtime/core/docker-task-execution-journal.mjs"
+      - "runtime/core/docker-task-execution-journal.test.mjs"
+      - "scripts/smoke-docker-task-worktree-runner.mjs"
+      - "scripts/smoke-docker-task-execution-recovery.mjs"
+      - "scripts/smoke-broker-resource-manager-docker.mjs"
+      - "runtime/host/project-task-recovery-coordinator.mjs"
+      - "runtime/host/project-task-recovery-coordinator.test.mjs"
+      - "runtime/core/task-worktree-test-resource-broker.integration.test.mjs"
+      - ".github/workflows/g2-workspace-write-hardening.yml"
+  pull_request:
+    branches:
+      - integration/cormia-core-host-convergence-20261228
+    paths:
+      - "runtime/reference-worker/task-worktree-workspace-operation-adapters.mjs"
+      - "runtime/reference-worker/task-worktree-workspace-operation-adapters.test.mjs"
+      - "runtime/reference-worker/task-worktree-test-operation-adapter.mjs"
+      - "runtime/reference-worker/task-worktree-test-operation-adapter.test.mjs"
+      - "runtime/reference-worker/task-worktree-readonly-operation-adapters.mjs"
+      - "runtime/reference-worker/task-worktree-readonly-operation-adapters.test.mjs"
+      - "runtime/reference-worker/git-task-worktree-manager.mjs"
+      - "runtime/reference-worker/git-task-worktree-manager.g2.test.mjs"
+      - "runtime/host/task-worktree-project-runtime-composition.mjs"
+      - "runtime/host/task-worktree-project-runtime-composition.test.mjs"
+      - "runtime/core/project-runtime-registry.mjs"
+      - "runtime/core/project-runtime-registry.test.mjs"
+      - "runtime/core/plan-execute-capability-broker.mjs"
+      - "runtime/core/plan-execute-capability-broker.test.mjs"
+      - "runtime/core/project-supervisor.mjs"
+      - "runtime/core/project-supervisor.test.mjs"
+      - "runtime/core/project-task-store.mjs"
+      - "runtime/core/project-task-store.test.mjs"
+      - "runtime/core/task-worktree-effect-journal.mjs"
+      - "runtime/core/task-worktree-effect-journal.test.mjs"
+      - "runtime/core/docker-task-execution-journal.mjs"
+      - "runtime/core/docker-task-execution-journal.test.mjs"
+      - "scripts/smoke-docker-task-worktree-runner.mjs"
+      - "scripts/smoke-docker-task-execution-recovery.mjs"
+      - "scripts/smoke-broker-resource-manager-docker.mjs"
+      - "runtime/host/project-task-recovery-coordinator.mjs"
+      - "runtime/host/project-task-recovery-coordinator.test.mjs"
+      - "runtime/core/task-worktree-test-resource-broker.integration.test.mjs"
+      - ".github/workflows/g2-workspace-write-hardening.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  contracts:
+    name: ${{ matrix.os }} workspace write contracts
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    steps:
+      - name: Checkout exact revision
+        uses: actions/checkout@v4
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Check syntax
+        run: |
+          node --check runtime/reference-worker/git-task-worktree-manager.mjs
+          node --check runtime/reference-worker/task-worktree-readonly-operation-adapters.mjs
+          node --check runtime/reference-worker/task-worktree-workspace-operation-adapters.mjs
+          node --check runtime/reference-worker/task-worktree-test-operation-adapter.mjs
+          node --check runtime/host/task-worktree-project-runtime-composition.mjs
+          node --check runtime/core/project-runtime-registry.mjs
+          node --check runtime/core/plan-execute-capability-broker.mjs
+          node --check runtime/core/project-supervisor.mjs
+          node --check runtime/core/project-task-store.mjs
+          node --check runtime/core/task-worktree-effect-journal.mjs
+          node --check runtime/core/docker-task-execution-journal.mjs
+          node --check runtime/core/docker-task-execution-journal.test.mjs
+          node --check scripts/smoke-docker-task-worktree-runner.mjs
+          node --check scripts/smoke-docker-task-execution-recovery.mjs
+          node --check scripts/smoke-broker-resource-manager-docker.mjs
+          node --check runtime/host/project-task-recovery-coordinator.mjs
+          node --check runtime/host/project-task-recovery-coordinator.test.mjs
+      - name: Run unified G2 and lifecycle contract tests
+        run: |
+          node --test runtime/reference-worker/git-task-worktree-manager.g2.test.mjs runtime/reference-worker/task-worktree-readonly-operation-adapters.test.mjs runtime/reference-worker/task-worktree-workspace-operation-adapters.test.mjs runtime/reference-worker/task-worktree-test-operation-adapter.test.mjs runtime/core/task-worktree-test-resource-broker.integration.test.mjs runtime/host/task-worktree-project-runtime-composition.test.mjs runtime/core/project-runtime-registry.test.mjs runtime/core/plan-execute-capability-broker.test.mjs runtime/core/project-supervisor.test.mjs runtime/core/project-task-store.test.mjs runtime/core/task-worktree-effect-journal.test.mjs runtime/core/docker-task-execution-journal.test.mjs runtime/host/project-task-recovery-coordinator.test.mjs
+
+  docker-lifecycle:
+    name: real Docker runner and crash recovery
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      # Docker Official Image node:22-alpine linux/amd64 manifest digest.
+      CORMIA_DOCKER_TEST_IMAGE: node@sha256:b68355f52e69a1401b0dfa53f8655f4fe906cf92729e6a5a4b25966de109c975
+    steps:
+      - name: Checkout exact revision
+        uses: actions/checkout@v4
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Require an already-running Docker daemon
+        run: |
+          docker version
+          docker info --format 'server={{.ServerVersion}} driver={{.Driver}}'
+      - name: Preload the exact immutable Node image digest
+        run: |
+          docker pull --platform=linux/amd64 "$CORMIA_DOCKER_TEST_IMAGE"
+          docker image inspect "$CORMIA_DOCKER_TEST_IMAGE" --format '{{.Os}}/{{.Architecture}} {{.Id}}'
+      - name: Check real-Docker smoke syntax
+        run: |
+          node --check scripts/smoke-docker-task-worktree-runner.mjs
+          node --check scripts/smoke-docker-task-execution-recovery.mjs
+      - name: Exercise Cormia's real workspace.test Docker runner
+        run: node scripts/smoke-docker-task-worktree-runner.mjs
+      - name: SIGKILL the creator process and recover the real orphan container in a fresh process
+        run: node scripts/smoke-docker-task-execution-recovery.mjs
