@@ -46,12 +46,12 @@ function stableJson(value) {
 }
 
 async function rewriteIntentAsLegacyWithoutDaemonIdentity(journal) {
-  const [line] = (await readFile(journal.journalPath, "utf8")).trim().split("\\n");
+  const [line] = (await readFile(journal.journalPath, "utf8")).trim().split("\n");
   const event = JSON.parse(line);
   delete event.daemonIdentity;
   delete event.recordDigest;
   event.recordDigest = "sha256:" + createHash("sha256").update(stableJson(event)).digest("hex");
-  await writeFile(journal.journalPath, JSON.stringify(event) + "\\n", "utf8");
+  await writeFile(journal.journalPath, JSON.stringify(event) + "\n", "utf8");
 }
 
 const PROFILE = Object.freeze({
