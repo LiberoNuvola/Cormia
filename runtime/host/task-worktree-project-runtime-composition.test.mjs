@@ -60,6 +60,7 @@ async function makeHarness({
   writePolicy = null,
   executionProfiles = undefined,
   testRunner = undefined,
+  testRunnerFactory = undefined,
   enableDockerExecutionJournal = false,
   dockerExecutionRecovery = undefined,
   dockerExecutable = "docker",
@@ -191,7 +192,13 @@ async function makeHarness({
       return { allowed: true, lease: { leaseState: "released" }, result };
     }
   } : undefined;
-  const composition = createTaskWorktreeProjectRuntimeComposition({
+  const selectedTestRunner = testRunner ??
+    (testRunnerFactory === undefined ? undefined : testRunnerFactory({
+      executionJournal: dockerExecutionJournal
+    }));
+  let composition;
+  try {
+    composition = createTaskWorktreeProjectRuntimeComposition({
     projectRef: PROJECT_REF,
     repositoryRef: REPOSITORY_REF,
     repositoryPath,
@@ -217,7 +224,7 @@ async function makeHarness({
     ...(writePolicyProvider === undefined ? {} : { writePolicyProvider, effectJournal }),
     ...(executionProfiles === undefined ? {} : {
       executionProfiles,
-      ...(testRunner === undefined ? {} : { testRunner })
+      ...(selectedTestRunner === undefined ? {} : { testRunner: selectedTestRunner })
     }),
     ...(dockerExecutionJournal === undefined ? {} : { dockerExecutionJournal }),
     ...(dockerExecutionRecovery === undefined ? {} : { dockerExecutionRecovery }),
@@ -226,7 +233,11 @@ async function makeHarness({
     dockerStopGraceMs,
     clock: () => new Date(NOW),
     idFactory: () => "plan:task-worktree-runtime-test"
-  });
+    });
+  } catch (error) {
+    await rm(tempRoot, { recursive: true, force: true });
+    throw error;
+  }
 
   return {
     tempRoot,
@@ -1049,6 +1060,66 @@ test("startup effect recovery is a no-op for tasks without pending effects and d
       results: []
     });
     await assert.rejects(access(h.worktreeBasePath), { code: "ENOENT" });
+  } finally {
+    await h.cleanup();
+  }
+});
+
+
+test("custom Docker runner requires an explicit matching host recovery adapter", async () => {
+  await assert.rejects(
+    makeHarness({
+      requestedOperations: ["workspace.list", "workspace.test"],
+      executionProfiles: [TEST_PROFILE],
+      enableDockerExecutionJournal: true,
+      testRunnerFactory: ({ executionJournal }) => Object.freeze({
+        executionJournal,
+        async run() {
+          throw new Error("not invoked");
+        }
+      })
+    }),
+    error => error instanceof TypeError &&
+      /Trusted Project Runtime authority, policy, resource and test ports/.test(error.message)
+  );
+});
+
+test("host composition exposes the explicitly paired recovery adapter for a custom Docker context", async () => {
+  const recoveryPort = Object.freeze({
+    contractVersion: "cormia.docker-task-execution-recovery/0.1",
+    projectRef: PROJECT_REF,
+    async reconcileTaskExecutions() {
+      return {
+        projectRef: PROJECT_REF,
+        taskRef: TASK_REF,
+        attempt: 1,
+        reconciledCount: 0,
+        results: []
+      };
+    }
+  });
+  const h = await makeHarness({
+    requestedOperations: ["workspace.list", "workspace.test"],
+    executionProfiles: [TEST_PROFILE],
+    enableDockerExecutionJournal: true,
+    dockerContext: "desktop-linux",
+    testRunnerFactory: ({ executionJournal }) => Object.freeze({
+      executionJournal,
+      async run() {
+        throw new Error("not invoked");
+      }
+    }),
+    dockerExecutionRecovery: recoveryPort
+  });
+  try {
+    assert.equal(h.composition.dockerExecutionRecovery, recoveryPort);
+    assert.equal(h.composition.dockerExecutionRecovery.projectRef, PROJECT_REF);
+    const result = await h.composition.dockerExecutionRecovery.reconcileTaskExecutions({
+      taskRef: TASK_REF,
+      attempt: 1
+    });
+    assert.equal(result.projectRef, PROJECT_REF);
+    assert.equal(result.reconciledCount, 0);
   } finally {
     await h.cleanup();
   }
