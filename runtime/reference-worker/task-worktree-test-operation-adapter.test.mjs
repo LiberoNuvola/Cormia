@@ -494,6 +494,10 @@ test("Docker runner uses a fixed no-network sandbox and host-pinned test files",
     });
     const result = await runner.run(dockerRunContext(workspace));
     assert.equal(result.passed, true);
+    assert.deepEqual(journal.records[0].daemonIdentity, TEST_DAEMON_IDENTITY);
+    assert.ok(fake.calls.some(call =>
+      call.kind === "execFile" && call.args[0] === "--context" && call.args[2] === "info"
+    ), "runner captures selected daemon metadata before creating the execution intent");
     const spawnCall = fake.calls.find(call => call.kind === "spawn");
     assert.ok(spawnCall);
     const args = spawnCall.args;
@@ -606,6 +610,42 @@ test("Docker runner terminates when the task resource lease is revoked", async (
 });
 
 
+
+test("Docker runner rejects detached mode before launching Docker", () => {
+  const fake = createFakeDockerProcessPort();
+  assert.throws(() => createDockerTaskWorktreeTestRunner({
+    detached: true,
+    processPort: fake.processPort,
+    executionJournal: makeFakeExecutionJournal()
+  }), /detached mode is reserved/);
+  assert.deepEqual(fake.calls, []);
+});
+
+test("Docker runner validates the selected context, not a local default context", async () => {
+  const workspace = await temporaryWorkspace();
+  const fake = createFakeDockerProcessPort({
+    contextHosts: {
+      default: TEST_DOCKER_ENDPOINT,
+      remote: "tcp://192.0.2.44:2376"
+    }
+  });
+  try {
+    const runner = createDockerTaskWorktreeTestRunner({
+      dockerContext: "remote",
+      processPort: fake.processPort,
+      executionJournal: makeFakeExecutionJournal()
+    });
+    await assert.rejects(runner.run(dockerRunContext(workspace)),
+      error => error.code === "DOCKER_REMOTE_CONTEXT_DENIED");
+    assert.ok(fake.calls.some(call =>
+      call.args[0] === "context" && call.args[2] === "remote"
+    ));
+    assert.equal(fake.calls.some(call => call.args[2] === "image"), false);
+    assert.equal(fake.calls.some(call => call.kind === "spawn"), false);
+  } finally {
+    await rm(workspace.rootPath, { recursive: true, force: true });
+  }
+});
 
 test("Docker runner refuses a remote Docker context", async () => {
   const workspace = await temporaryWorkspace();
@@ -1079,6 +1119,92 @@ test("Docker recovery removes a created container only after the recorded CLI pr
     assert.equal(fake.container, null);
     assert.equal(fake.calls.some(call => call.args[2] === "rm"), true);
     assert.equal((await h.journal.listPending()).length, 0);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("Docker recovery rejects a selected remote context even when default is local", async () => {
+  const h = await makeDurableRecoveryJournal();
+  const fake = createFakeRecoveryProcessPort({
+    contextHosts: {
+      default: TEST_DOCKER_ENDPOINT,
+      remote: "tcp://192.0.2.45:2376"
+    }
+  });
+  try {
+    await h.markStartAttempted();
+    const recovery = createDockerTaskExecutionRecoveryAdapter({
+      dockerContext: "remote",
+      processPort: fake.processPort,
+      processLifecycle: explicitTestProcessLifecycle(),
+      executionJournal: h.journal
+    });
+    await assert.rejects(
+      recovery.reconcileTaskExecutions({ taskRef: RECOVERY_TASK, attempt: 1 }),
+      error => error.code === "DOCKER_RECOVERY_REMOTE_CONTEXT_DENIED"
+    );
+    assert.equal(fake.calls.length, 1, "only selected context metadata may be read");
+    assert.equal(fake.calls.some(call => ["ps", "inspect", "stop", "rm"].includes(call.args[2])), false);
+    assert.notEqual(fake.container, null);
+    assert.equal((await h.journal.listPending()).length, 1);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("Docker recovery blocks a changed daemon identity before lifecycle or container actions", async () => {
+  const h = await makeDurableRecoveryJournal();
+  const fake = createFakeRecoveryProcessPort({
+    daemonInfo: testDaemonInfo({ ID: "daemon:cormia-replaced-engine" })
+  });
+  let lifecycleCalls = 0;
+  try {
+    await h.markStartAttempted();
+    const recovery = createDockerTaskExecutionRecoveryAdapter({
+      processPort: fake.processPort,
+      processLifecycle: {
+        async terminateDockerCliProcess() {
+          lifecycleCalls += 1;
+          return { status: "already_exited", reasonCode: "TEST_ALREADY_EXITED" };
+        }
+      },
+      executionJournal: h.journal
+    });
+    const result = await recovery.reconcileTaskExecutions({
+      taskRef: RECOVERY_TASK,
+      attempt: 1
+    });
+    assert.equal(result.reconciledCount, 0);
+    assert.equal(result.results[0].classification, "blocked");
+    assert.equal(result.results[0].reasonCode, "DOCKER_RECOVERY_DAEMON_IDENTITY_MISMATCH");
+    assert.equal(lifecycleCalls, 0);
+    assert.equal(fake.calls.some(call => ["ps", "inspect", "stop", "rm"].includes(call.args[2])), false);
+    assert.equal(fake.container.State.Running, true);
+    assert.equal((await h.journal.listPending()).length, 1);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("injected Docker transport without an explicit lifecycle verifier cannot reconcile process exit", async () => {
+  const h = await makeDurableRecoveryJournal();
+  const fake = createFakeRecoveryProcessPort();
+  try {
+    await h.markStartAttempted();
+    const recovery = createDockerTaskExecutionRecoveryAdapter({
+      processPort: fake.processPort,
+      executionJournal: h.journal
+    });
+    await assert.rejects(
+      recovery.reconcileTaskExecutions({ taskRef: RECOVERY_TASK, attempt: 1 }),
+      error => error.code === "DOCKER_RECOVERY_PROCESS_LIFECYCLE_REQUIRED"
+    );
+    assert.deepEqual(fake.calls, [], "must not inspect the daemon or persist a synthetic exit receipt");
+    const pending = await h.journal.listPending();
+    assert.equal(pending.length, 1);
+    assert.equal(pending[0].cliReconciled, null);
+    assert.equal(fake.container.State.Running, true);
   } finally {
     await h.cleanup();
   }
