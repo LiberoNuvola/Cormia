@@ -446,12 +446,55 @@ async function recoveryMode() {
   });
 
   try {
-    const started = await application.supervisor.start();
+    const expectDelayedVisibility = process.argv[3] === "--expect-delayed-visibility";
+    let started;
+    try {
+      started = await application.supervisor.start();
+    } catch (error) {
+      const expectedFailure = expectDelayedVisibility &&
+        error?.code === "PROJECT_SUPERVISOR_STARTUP_RECOVERY_FAILED" &&
+        String(error.message).includes("PROJECT_SUPERVISOR_DOCKER_RECOVERY_NOT_QUIESCENT");
+      if (!expectedFailure) throw error;
+
+      const snapshot = await taskStore.read();
+      const interruptedTask = snapshot.tasks.find(item => item.taskRef === TASK_REF);
+      const pending = await journal.listPending({ taskRef: TASK_REF, attempt: 1 });
+      const stateRoot = path.dirname(journalPath);
+      const hiddenList = await waitForJsonFile(
+        path.join(stateRoot, "docker-first-list-hidden.json"), 5_000
+      );
+      if (!interruptedTask ||
+          interruptedTask.state !== "running" ||
+          interruptedTask.attempt !== 1 ||
+          pending.length !== 1 ||
+          !pending[0].cliReconciled ||
+          pending[0].reconciled !== null ||
+          pending[0].removed !== null) {
+        throw new Error("Fail-closed Supervisor startup did not preserve the unresolved Docker attempt: " +
+          JSON.stringify({ interruptedTask, pending }));
+      }
+
+      process.stdout.write(JSON.stringify({
+        projectRef: PROJECT_REF,
+        taskRef: TASK_REF,
+        attempt: interruptedTask.attempt,
+        taskState: interruptedTask.state,
+        scheduledAfterRecovery: 0,
+        classification: "blocked",
+        reasonCode: "DOCKER_CONTAINER_ABSENT_DURING_UNCERTAIN_START",
+        supervisorStartFailure: error.code,
+        failureReasonCode: "PROJECT_SUPERVISOR_DOCKER_RECOVERY_NOT_QUIESCENT",
+        cliReconciled: true,
+        pendingCount: pending.length,
+        injectedVisibility: hiddenList.result
+      }) + "\\n");
+      return;
+    }
+
     const snapshot = await taskStore.read();
     const recoveredTask = snapshot.tasks.find(item => item.taskRef === TASK_REF);
     const dockerResult = started.recovered[0]?.dockerExecutionRecovery?.[0];
     const dockerOutcome = dockerResult?.results?.[0];
-    const expectDelayedVisibility = process.argv[3] === "--expect-delayed-visibility";
     if (!recoveredTask ||
         recoveredTask.state !== "recovery_required" ||
         recoveredTask.attempt !== 1 ||
@@ -677,7 +720,11 @@ async function mainMode() {
     );
     if (firstRecovery.classification !== "blocked" ||
         firstRecovery.reasonCode !== "DOCKER_CONTAINER_ABSENT_DURING_UNCERTAIN_START" ||
-        firstRecovery.taskState !== "recovery_required" ||
+        firstRecovery.taskState !== "running" ||
+        firstRecovery.supervisorStartFailure !== "PROJECT_SUPERVISOR_STARTUP_RECOVERY_FAILED" ||
+        firstRecovery.failureReasonCode !== "PROJECT_SUPERVISOR_DOCKER_RECOVERY_NOT_QUIESCENT" ||
+        firstRecovery.cliReconciled !== true ||
+        firstRecovery.pendingCount !== 1 ||
         firstRecovery.scheduledAfterRecovery !== 0) {
       throw new Error("First recovery pass treated the injected stale list as proof of absence: " +
         JSON.stringify(firstRecovery));
