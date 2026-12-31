@@ -445,6 +445,9 @@ async function recoveryMode() {
     async preparePlan() { throw new Error("An interrupted task must not be replanned during startup recovery."); },
     async executePlan() { throw new Error("An interrupted task must not be replayed during startup recovery."); },
     getPlanStatus() { return null; },
+    discardPreparedPlan() {
+      return { discarded: false, reason: "TEST_RUNTIME_DOES_NOT_PREPARE_PLANS" };
+    },
     async retirePlan() { return { retired: true }; }
   });
   const application = createLocalProjectApplicationComposition({
