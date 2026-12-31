@@ -685,6 +685,18 @@ async function mainMode() {
       throw new Error("Timed out before proving a real Engine start ACK was withheld from Docker CLI: " +
         JSON.stringify({ startMarker, proxyTrace: trace.split(/\r?\n/).filter(Boolean).slice(-40) }));
     }
+    await faultProxy.flush();
+    const proxyEvents = (await readFile(proxyTracePath, "utf8"))
+      .split(/\r?\n/)
+      .filter(Boolean)
+      .map(line => JSON.parse(line));
+    const preStartWaitCount = proxyEvents.filter(event =>
+      event.phase === "pre_start_wait_answered"
+    ).length;
+    if (preStartWaitCount !== 1) {
+      throw new Error("Foreground crash fixture did not isolate exactly one preparatory ContainerWait: " +
+        JSON.stringify({ preStartWaitCount }));
+    }
 
     // Kill only the worker process. Its Docker CLI child is intentionally left
     // alone so the independent recovery process must discover it by identity.
