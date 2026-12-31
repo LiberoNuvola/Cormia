@@ -280,17 +280,21 @@ async function assertSafeJournalFile(journalPath) {
 async function acquireLock(lockPath, timeoutMs) {
   const deadline = Date.now() + timeoutMs;
   while (true) {
+    let handle = null;
+    let stat = null;
     try {
-      const handle = await open(lockPath, "wx", 0o600);
-      const stat = await handle.stat();
+      handle = await open(lockPath, "wx", 0o600);
+      stat = await handle.stat();
       await handle.writeFile(JSON.stringify({ pid: process.pid, acquiredAt: new Date().toISOString() }) + "\n", "utf8");
       await handle.sync();
+      const ownedHandle = handle;
+      const ownedStat = stat;
       return {
         async release() {
           const current = await lstat(lockPath).catch(() => null);
-          await handle.close();
+          await ownedHandle.close();
           if (!current || current.isSymbolicLink() ||
-              current.dev !== stat.dev || current.ino !== stat.ino) {
+              current.dev !== ownedStat.dev || current.ino !== ownedStat.ino) {
             throw new TaskWorktreeEffectJournalError(
               "Effect journal lock ownership changed; refusing cleanup.",
               "TASK_EFFECT_JOURNAL_LOCK_OWNERSHIP_CHANGED"
@@ -300,6 +304,18 @@ async function acquireLock(lockPath, timeoutMs) {
         }
       };
     } catch (error) {
+      if (handle !== null) {
+        await handle.close().catch(() => {});
+        // Only remove a lock whose inode was captured from the newly opened
+        // handle. If ownership cannot be proven, leave it for host inspection.
+        if (stat !== null) {
+          const current = await lstat(lockPath).catch(() => null);
+          if (current && !current.isSymbolicLink() &&
+              current.dev === stat.dev && current.ino === stat.ino) {
+            await unlink(lockPath).catch(() => {});
+          }
+        }
+      }
       if (error?.code !== "EEXIST") throw error;
       if (Date.now() >= deadline) {
         throw new TaskWorktreeEffectJournalError(
@@ -462,6 +478,16 @@ export function createTaskWorktreeEffectJournal({
               current.terminal.classification
           });
         }
+        const pendingEffectCount = [...loaded.state.effects.values()]
+          .filter(effect => effect.terminal === null).length;
+        // Every admitted intent reserves one future terminal journal record.
+        // This keeps an already-performed filesystem effect reconcilable at cap.
+        if (loaded.events.length + pendingEffectCount + 2 > MAX_EVENTS) {
+          throw new TaskWorktreeEffectJournalError(
+            "Effect journal has no capacity for a new intent and its terminal receipt.",
+            "TASK_EFFECT_JOURNAL_CAPACITY_REACHED"
+          );
+        }
         return appendWhileLocked(command, loaded, "effect_intended", {
           effectRef: command.effectRef,
           taskRef: command.taskRef,
@@ -493,7 +519,12 @@ export function createTaskWorktreeEffectJournal({
           if (current.terminal.eventType === "effect_observed" &&
               current.terminal.observedSha256 === command.observedSha256 &&
               current.terminal.evidenceRef === command.evidenceRef) {
-            return Object.freeze({ appended: false, duplicate: true, event: Object.freeze({ ...current.terminal }) });
+            return Object.freeze({
+              appended: false,
+              duplicate: true,
+              event: Object.freeze({ ...current.terminal }),
+              evidenceRef: "task-effect:" + current.terminal.recordDigest
+            });
           }
           throw new TaskWorktreeEffectJournalError("Effect already has a terminal receipt.", "TASK_EFFECT_ALREADY_TERMINAL");
         }
@@ -530,7 +561,12 @@ export function createTaskWorktreeEffectJournal({
               current.terminal.classification === command.classification &&
               current.terminal.observedSha256 === command.observedSha256 &&
               current.terminal.evidenceRef === command.evidenceRef) {
-            return Object.freeze({ appended: false, duplicate: true, event: Object.freeze({ ...current.terminal }) });
+            return Object.freeze({
+              appended: false,
+              duplicate: true,
+              event: Object.freeze({ ...current.terminal }),
+              evidenceRef: "task-effect:" + current.terminal.recordDigest
+            });
           }
           throw new TaskWorktreeEffectJournalError("Effect already has a terminal receipt.", "TASK_EFFECT_ALREADY_TERMINAL");
         }
