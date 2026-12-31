@@ -420,6 +420,7 @@ export function createProjectSupervisor({
   let lock = null;
   let started = false;
   let stopped = false;
+  let stopping = false;
   let startPromise = null;
   let cyclePromise = null;
   const fencedTasks = new Map();
@@ -702,6 +703,7 @@ export function createProjectSupervisor({
   }
 
   async function start() {
+    if (stopping) throw new ProjectSupervisorError("Supervisor is stopping and no longer accepts new work.", "PROJECT_SUPERVISOR_STOPPING");
     if (stopped) throw new ProjectSupervisorError("Supervisor has been stopped.", "PROJECT_SUPERVISOR_STOPPED");
     if (started) return Object.freeze({ started: true, recovered: Object.freeze([]) });
     if (startPromise) return startPromise;
@@ -816,6 +818,12 @@ export function createProjectSupervisor({
       throw new TypeError("Task recovery fence identity is invalid.");
     }
     const { projectRef, taskRef } = command;
+    if (stopping) {
+      throw new ProjectSupervisorError(
+        "Supervisor is releasing its host lock and cannot admit a recovery fence.",
+        "PROJECT_SUPERVISOR_STOPPING"
+      );
+    }
     if (!started || stopped || !lock) {
       throw new ProjectSupervisorError(
         "Supervisor must be started and own its host lock before fencing task execution.",
@@ -908,6 +916,35 @@ export function createProjectSupervisor({
         );
       }
 
+      if (registration.dockerExecutionRecovery) {
+        let rawDockerRecovery;
+        try {
+          rawDockerRecovery = await registration.dockerExecutionRecovery.reconcileTaskExecutions({
+            taskRef,
+            attempt: task.attempt
+          });
+        } catch (error) {
+          token.state = "quarantined";
+          keepQuarantine = true;
+          throw new ProjectSupervisorError(
+            "Docker execution recovery could not prove task quiescence before a recovery decision: " +
+              normalizeErrorCode(error, "DOCKER_RECOVERY_FAILED"),
+            "PROJECT_SUPERVISOR_DOCKER_RECOVERY_FAILED"
+          );
+        }
+        const dockerRecovery = validateDockerExecutionRecoveryOutcome(
+          rawDockerRecovery, registration, task
+        );
+        if (dockerRecovery.results.some(item => !item.quiescent)) {
+          token.state = "quarantined";
+          keepQuarantine = true;
+          throw new ProjectSupervisorError(
+            "Docker execution remains active or unobservable; the task recovery fence stays quarantined.",
+            "PROJECT_SUPERVISOR_DOCKER_RECOVERY_NOT_QUIESCENT"
+          );
+        }
+      }
+
       const finalSnapshot = await registration.taskStore.read();
       const finalTask = finalSnapshot.tasks.find(item => item.taskRef === taskRef);
       if (!finalTask || finalTask.state !== "recovery_required" ||
@@ -998,7 +1035,7 @@ export function createProjectSupervisor({
   }
 
   async function runCycleInternal() {
-    if (!started || stopped || !lock) {
+    if (!started || stopped || stopping || !lock) {
       throw new ProjectSupervisorError("Call start() before scheduling tasks.", "PROJECT_SUPERVISOR_NOT_STARTED");
     }
 
@@ -1147,6 +1184,12 @@ export function createProjectSupervisor({
   }
 
   async function stop() {
+    if (stopping) {
+      throw new ProjectSupervisorError(
+        "Supervisor lock release is already in progress or quarantined.",
+        "PROJECT_SUPERVISOR_STOPPING"
+      );
+    }
     if (cyclePromise || running.size > 0 || startPromise || fencedTasks.size > 0) {
       throw new ProjectSupervisorError(
         "Supervisor cannot release its lock while a scheduling/startup cycle is active.",
@@ -1154,9 +1197,21 @@ export function createProjectSupervisor({
       );
     }
     if (stopped) return Object.freeze({ stopped: true });
-    if (lock) {
-      await lock.release();
-      lock = null;
+    // Close admission synchronously before the asynchronous filesystem lock
+    // release. A new recovery fence must not enter this await window.
+    stopping = true;
+    try {
+      if (lock) {
+        await lock.release();
+        lock = null;
+      }
+    } catch (error) {
+      // Do not reopen admission: release may have closed the handle even if
+      // unlink/ownership verification failed. Host inspection is required.
+      throw new ProjectSupervisorError(
+        "Supervisor lock release failed; admission remains closed for host inspection.",
+        "PROJECT_SUPERVISOR_STOP_FAILED"
+      );
     }
     stopped = true;
     started = false;
@@ -1167,6 +1222,7 @@ export function createProjectSupervisor({
     return Object.freeze({
       started,
       stopped,
+      stopping,
       projectCount: registrations.length,
       globalConcurrency: maxGlobalConcurrency,
       activeCount: running.size,
