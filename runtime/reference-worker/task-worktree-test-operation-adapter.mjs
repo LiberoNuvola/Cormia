@@ -190,6 +190,7 @@ export function createDockerTaskWorktreeTestRunner({
   dockerExecutable = "docker",
   dockerContext = "default",
   detached = false,
+  sigProxy = true,
   stopGraceMs = 2_000,
   processPort,
   executionJournal
@@ -197,6 +198,7 @@ export function createDockerTaskWorktreeTestRunner({
   if (!isText(dockerExecutable, 2_048) ||
       !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(dockerContext) ||
       typeof detached !== "boolean" ||
+      typeof sigProxy !== "boolean" ||
       !Number.isSafeInteger(stopGraceMs) || stopGraceMs < 100 || stopGraceMs > 10_000) {
     throw new TypeError("Docker runner host configuration is invalid.");
   }
@@ -380,7 +382,9 @@ export function createDockerTaskWorktreeTestRunner({
 
     const args = [
       "--context", dockerContext,
-      "run", ...(detached ? ["--detach"] : []), "--pull=never",
+      "run", ...(detached ? ["--detach"] : []),
+      ...(sigProxy ? [] : ["--sig-proxy=false"]),
+      "--pull=never",
       "--name", containerName,
       ...Object.entries(expectedLabels).flatMap(([key, value]) => ["--label", key + "=" + value]),
       "--network", "none",
