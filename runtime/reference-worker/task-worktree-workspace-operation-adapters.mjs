@@ -424,11 +424,13 @@ export function createTaskWorktreeEffectReconciler({
 } = {}) {
   if (!worktreeManager ||
       typeof worktreeManager.resolveTaskWorkspace !== "function" ||
+      typeof worktreeManager.withTaskPathLock !== "function" ||
       !isText(worktreeManager.projectRef, 512) ||
       !effectJournal ||
       effectJournal.contractVersion !== "cormia.task-worktree-effect-journal/0.1" ||
       effectJournal.projectRef !== worktreeManager.projectRef ||
       typeof effectJournal.listPending !== "function" ||
+      typeof effectJournal.getEffect !== "function" ||
       typeof effectJournal.recordReconciliation !== "function") {
     throw new TypeError("Host worktree manager and matching effect journal are required.");
   }
@@ -462,47 +464,72 @@ export function createTaskWorktreeEffectReconciler({
     }
     const results = [];
     for (const intent of pending) {
-      const observed = await observeTarget(workspace.projectRootPath, intent.relativePath);
-      const classification = observed.observationStatus === "unavailable"
-        ? "blocked"
-        : observed.observationStatus === "file" &&
-            observed.observedSha256 === intent.afterSha256
-          ? "confirmed_complete"
-          : observed.observationStatus === "absent" && intent.beforeSha256 === null
-            ? "safe_to_retry"
-            : observed.observationStatus === "file" &&
-                intent.beforeSha256 !== null &&
-                observed.observedSha256 === intent.beforeSha256
-              ? "safe_to_retry"
-              : "blocked";
-      const evidenceRef = "evidence:task-effect-reconciliation:" + sha256(Buffer.from([
-        intent.effectRef,
-        classification,
-        observed.observationStatus,
-        observed.observedSha256 ?? "none"
-      ].join("\\0"), "utf8"));
-      const receipt = await effectJournal.recordReconciliation({
-        effectRef: intent.effectRef,
-        taskRef: intent.taskRef,
-        attempt: intent.attempt,
-        planRef: intent.planRef,
-        planDigest: intent.planDigest,
-        stepRef: intent.stepRef,
-        observedSha256: observed.observedSha256,
-        observationStatus: observed.observationStatus,
-        classification,
-        evidenceRef,
-        actorRef,
-        reasonCode
-      });
-      results.push(Object.freeze({
-        effectRef: intent.effectRef,
+      // Serialize observation and reconciliation with the same task/path lock
+      // used by workspace.create/replace. Re-read the journal after acquiring
+      // the lock so an effect already closed by the writer is never reclassified.
+      const result = await worktreeManager.withTaskPathLock({
+        taskRef,
         relativePath: intent.relativePath,
-        classification,
-        observationStatus: observed.observationStatus,
-        observedSha256: observed.observedSha256,
-        evidenceRef: receipt.evidenceRef
-      }));
+        run: async lockedWorkspace => {
+          if (lockedWorkspace.projectRef !== worktreeManager.projectRef ||
+              lockedWorkspace.taskRef !== taskRef ||
+              lockedWorkspace.state !== "ready" ||
+              lockedWorkspace.projectRootPath !== workspace.projectRootPath ||
+              lockedWorkspace.projectRootRelativePath !== workspace.projectRootRelativePath) {
+            throw new TaskWorkspaceOperationError("TASK_WORKSPACE_RUNTIME_BINDING_MISMATCH");
+          }
+          const current = await effectJournal.getEffect(intent.effectRef);
+          if (!current || current.state !== "pending") return null;
+          if (current.intent.recordDigest !== intent.recordDigest ||
+              current.intent.taskRef !== intent.taskRef ||
+              current.intent.attempt !== intent.attempt ||
+              current.intent.relativePath !== intent.relativePath) {
+            throw new TaskWorkspaceOperationError("TASK_WORKSPACE_EFFECT_BINDING_CHANGED");
+          }
+          const observed = await observeTarget(lockedWorkspace.projectRootPath, intent.relativePath);
+          const classification = observed.observationStatus === "unavailable"
+            ? "blocked"
+            : observed.observationStatus === "file" &&
+                observed.observedSha256 === intent.afterSha256
+              ? "confirmed_complete"
+              : observed.observationStatus === "absent" && intent.beforeSha256 === null
+                ? "safe_to_retry"
+                : observed.observationStatus === "file" &&
+                    intent.beforeSha256 !== null &&
+                    observed.observedSha256 === intent.beforeSha256
+                  ? "safe_to_retry"
+                  : "blocked";
+          const evidenceRef = "evidence:task-effect-reconciliation:" + sha256(Buffer.from([
+            intent.effectRef,
+            classification,
+            observed.observationStatus,
+            observed.observedSha256 ?? "none"
+          ].join("\\0"), "utf8"));
+          const receipt = await effectJournal.recordReconciliation({
+            effectRef: intent.effectRef,
+            taskRef: intent.taskRef,
+            attempt: intent.attempt,
+            planRef: intent.planRef,
+            planDigest: intent.planDigest,
+            stepRef: intent.stepRef,
+            observedSha256: observed.observedSha256,
+            observationStatus: observed.observationStatus,
+            classification,
+            evidenceRef,
+            actorRef,
+            reasonCode
+          });
+          return Object.freeze({
+            effectRef: intent.effectRef,
+            relativePath: intent.relativePath,
+            classification,
+            observationStatus: observed.observationStatus,
+            observedSha256: observed.observedSha256,
+            evidenceRef: receipt.evidenceRef
+          });
+        }
+      });
+      if (result !== null) results.push(result);
     }
     return Object.freeze({
       projectRef: worktreeManager.projectRef,
