@@ -1,5 +1,5 @@
 import test from "node:test";
-import { renameSync } from "node:fs";
+import { existsSync, renameSync } from "node:fs";
 import assert from "node:assert/strict";
 import { execFile as execFileCallback } from "node:child_process";
 import { promisify } from "node:util";
@@ -187,6 +187,65 @@ test("workspace.create records its write-ahead intent before creating missing pa
       "utf8"
     ), "export const ordered = true;\n");
     assert.equal((await journal.getEffect(result.effectRef)).state, "applied");
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("workspace.create keeps a write-ahead receipt when interrupted after parent mkdir", async () => {
+  const f = await fixture({ withEffectJournal: true });
+  const relativePath = "src/attempted-parent/module.mjs";
+  const parentPath = path.join(f.workspace.rootPath, "src", "attempted-parent");
+  const targetPath = path.join(parentPath, "module.mjs");
+  try {
+    const input = f.adapters["workspace.create"].validateInput(
+      { path: relativePath, content: "export const interrupted = true;\\n" },
+      planContext("workspace.create", relativePath)
+    );
+    let parentObserved = false;
+    await assert.rejects(
+      f.adapters["workspace.create"].execute(executeContext(
+        "workspace.create",
+        input,
+        {
+          attempt: 1,
+          planRef: "plan:parent-mkdir-interruption",
+          planDigest: "sha256:" + "d".repeat(64),
+          stepRef: "step:parent-mkdir",
+          assertResourceActive() {
+            if (existsSync(parentPath)) {
+              if (parentObserved) throw new Error("simulated lease loss after parent mkdir");
+              parentObserved = true;
+            }
+          }
+        }
+      )),
+      error => error.code === "TASK_WORKSPACE_RESOURCE_LEASE_LOST"
+    );
+
+    assert.equal(parentObserved, true);
+    assert.equal(existsSync(parentPath), true,
+      "the single parent directory remains after interruption between mkdir and file open");
+    await assert.rejects(
+      lstat(targetPath),
+      error => error.code === "ENOENT"
+    );
+    const pending = await f.effectJournal.listPending({ taskRef: TASK_REF });
+    assert.equal(pending.length, 1);
+    assert.equal(pending[0].operation, "workspace.create");
+    assert.equal(pending[0].relativePath, relativePath);
+
+    const reconciled = await f.reconcilePendingTaskEffects({ taskRef: TASK_REF });
+    assert.equal(reconciled.reconciledCount, 1);
+    assert.equal(reconciled.results[0].classification, "safe_to_retry",
+      "the target file is untouched; this is retryability, not a claim that mkdir had no effect");
+    assert.equal(existsSync(parentPath), true,
+      "reconciliation observes but does not roll back the already-created parent directory");
+    await assert.rejects(
+      lstat(targetPath),
+      error => error.code === "ENOENT"
+    );
+    assert.equal((await f.effectJournal.getEffect(pending[0].effectRef)).state, "safe_to_retry");
   } finally {
     await f.cleanup();
   }
