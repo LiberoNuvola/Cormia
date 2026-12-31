@@ -150,7 +150,11 @@ function createDockerApiFaultProxy({
       let labels = [];
       try {
         const filters = JSON.parse(parsed.searchParams.get("filters") ?? "{}");
-        labels = Array.isArray(filters.label) ? filters.label : [];
+        if (Array.isArray(filters.label)) {
+          labels = filters.label;
+        } else if (filters.label && typeof filters.label === "object") {
+          labels = Object.keys(filters.label);
+        }
       } catch {
         labels = [];
       }
@@ -365,9 +369,10 @@ async function workerMode() {
   const runner = createDockerTaskWorktreeTestRunner({
     executionJournal: journal,
     dockerContext: process.env.CORMIA_DOCKER_FAULT_CONTEXT ?? "default",
-    // Detached run skips attach/wait streaming so the fault shim can hold the
-    // CLI precisely at the real Engine's start acknowledgement boundary.
-    detached: true
+    // Detached run skips attach streaming. Disable signal proxy so recovery can
+    // terminate only docker.exe/docker without implicitly killing the container.
+    detached: true,
+    sigProxy: false
   });
   await runner.run({
     profile: {
