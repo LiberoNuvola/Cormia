@@ -174,7 +174,7 @@ test("workspace.create records its write-ahead intent before creating missing pa
       effectJournal: orderedJournal
     });
     const input = adapters["workspace.create"].validateInput(
-      { path: relativePath, content: "export const ordered = true;\\n" },
+      { path: relativePath, content: "export const ordered = true;\n" },
       planContext("workspace.create", relativePath)
     );
     const result = await adapters["workspace.create"].execute(
@@ -185,7 +185,7 @@ test("workspace.create records its write-ahead intent before creating missing pa
     assert.equal(await readFile(
       path.join(f.workspace.rootPath, "src", "journalled-parent", "nested", "module.mjs"),
       "utf8"
-    ), "export const ordered = true;\\n");
+    ), "export const ordered = true;\n");
     assert.equal((await journal.getEffect(result.effectRef)).state, "applied");
   } finally {
     await f.cleanup();
@@ -198,7 +198,7 @@ test("workspace.create refuses unjournaled implicit parent-directory mutations",
   const parentPath = path.join(f.workspace.rootPath, "src", "untracked-parent");
   try {
     const input = f.adapters["workspace.create"].validateInput(
-      { path: relativePath, content: "must not create parents\\n" },
+      { path: relativePath, content: "must not create parents\n" },
       planContext("workspace.create", relativePath)
     );
     await assert.rejects(
