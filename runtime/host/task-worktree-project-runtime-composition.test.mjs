@@ -64,6 +64,7 @@ async function makeHarness({
   testRunner = undefined,
   testRunnerFactory = undefined,
   enableDockerExecutionJournal = false,
+  attemptActivityJournal = undefined,
   dockerExecutionRecovery = undefined,
   dockerExecutable = "docker",
   dockerContext = "default",
@@ -230,6 +231,7 @@ async function makeHarness({
     readPolicyProvider,
     ...(writePolicyProvider === undefined ? {} : { writePolicyProvider }),
     ...(effectJournal === undefined ? {} : { effectJournal }),
+    ...(attemptActivityJournal === undefined ? {} : { attemptActivityJournal }),
     ...(executionProfiles === undefined ? {} : {
       executionProfiles,
       ...(selectedTestRunner === undefined ? {} : { testRunner: selectedTestRunner })
@@ -260,12 +262,52 @@ async function makeHarness({
     get resourceLeaseCount() { return resourceLeaseCount; },
     effectJournal,
     dockerExecutionJournal,
+    attemptActivityJournal,
     composition,
     async cleanup() {
       await rm(tempRoot, { recursive: true, force: true });
     }
   };
 }
+
+function fakeAttemptActivityJournal(projectRef = PROJECT_REF) {
+  const noop = async () => ({ appended: true });
+  return Object.freeze({
+    contractVersion: "cormia.task-attempt-activity-journal/0.1",
+    projectRef,
+    recordAttemptOpened: noop,
+    recordAttemptInterrupted: noop,
+    recordAttemptClosed: noop,
+    recordInvocationIntent: noop,
+    recordInvocationDispatched: noop,
+    recordInvocationSettled: noop,
+    recordActivityReconciliation: noop,
+    async read() { return { projectRef, revision: 0, attempts: [] }; },
+    async getAttempt() { return null; },
+    async listOpenAttempts() { return []; },
+    async listOutstandingActivities() { return []; }
+  });
+}
+
+test("task worktree composition passes the exact host Attempt Activity Journal into its Project Runtime", async () => {
+  const journal = fakeAttemptActivityJournal(PROJECT_REF);
+  const h = await makeHarness({ attemptActivityJournal: journal });
+  try {
+    assert.equal(h.composition.attemptActivityJournal, journal);
+    assert.equal(h.composition.runtime.attemptActivityJournal, journal);
+    assert.equal((await journal.read()).revision, 0,
+      "B2 binds the port but B3/B4 own event emission.");
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("task worktree composition rejects an Attempt Activity Journal for another project", async () => {
+  await assert.rejects(
+    makeHarness({ attemptActivityJournal: fakeAttemptActivityJournal("project:wrong") }),
+    /bound to this Project Runtime/
+  );
+});
 
 test("host composition exposes a project-bound Docker recovery port and a journal-backed default test runner", async () => {
   const h = await makeHarness({
