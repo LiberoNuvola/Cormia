@@ -8,8 +8,10 @@
  * outcome must remain blocked because the test never produced a terminal result.
  */
 import { spawn, execFile as execFileCallback } from "node:child_process";
+import { createServer, request as httpRequest } from "node:http";
+import net from "node:net";
 import { promisify } from "node:util";
-import { mkdtemp, writeFile, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, writeFile, readFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
@@ -34,6 +36,7 @@ const PLAN_REF = "plan:c06-real-docker-crash";
 const PLAN_DIGEST = "sha256:" + "e".repeat(64);
 const STEP_REF = "step:workspace-test";
 const TEST_FILE = "c06-crash-fixture.test.mjs";
+const FAULT_CONTEXT = "cormia-c06-fault";
 
 async function docker(args, timeout = 10000) {
   return execFile("docker", ["--context", "default", ...args], {
@@ -54,6 +57,181 @@ function waitForClose(child, timeoutMs) {
   });
 }
 
+async function readJsonFileOrNull(filePath) {
+  try {
+    return JSON.parse(await readFile(filePath, "utf8"));
+  } catch (error) {
+    if (error?.code === "ENOENT") return null;
+    throw error;
+  }
+}
+
+async function waitForJsonFile(filePath, timeoutMs) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const value = await readJsonFileOrNull(filePath);
+    if (value !== null) return value;
+    await delay(50);
+  }
+  throw new Error("Timed out waiting for Docker API fault proxy event: " + filePath);
+}
+
+/**
+ * A temporary, single-process HTTP proxy for the real local Docker Engine.
+ * It withholds exactly one successful container-start acknowledgement until
+ * the caller is crashed, then returns one deliberately stale empty container
+ * list to the first recovery pass. All other API traffic is forwarded.
+ */
+function createDockerApiFaultProxy({
+  socketPath,
+  upstreamSocket,
+  startAcceptedPath,
+  visibilityHiddenPath
+}) {
+  let withheldStart = false;
+  let hiddenFirstList = false;
+  const activeSockets = new Set();
+
+  const server = createServer((request, response) => {
+    let parsed;
+    try {
+      parsed = new URL(request.url ?? "/", "http://docker.local");
+    } catch {
+      response.writeHead(400);
+      response.end();
+      return;
+    }
+
+    if (request.method === "GET" &&
+        parsed.pathname.endsWith("/containers/json") &&
+        !hiddenFirstList) {
+      let labels = [];
+      try {
+        const filters = JSON.parse(parsed.searchParams.get("filters") ?? "{}");
+        labels = Array.isArray(filters.label) ? filters.label : [];
+      } catch {
+        labels = [];
+      }
+      if (labels.some(label =>
+        typeof label === "string" && label.startsWith("cormia.execution-ref=")
+      )) {
+        hiddenFirstList = true;
+        request.resume();
+        response.writeHead(200, {
+          "content-type": "application/json",
+          "content-length": "2",
+          "cache-control": "no-store"
+        });
+        response.end("[]");
+        void writeFile(visibilityHiddenPath, JSON.stringify({
+          method: request.method,
+          path: request.url,
+          injectedAt: new Date().toISOString(),
+          result: []
+        }), "utf8");
+        return;
+      }
+    }
+
+    const upstreamRequest = httpRequest({
+      socketPath: upstreamSocket,
+      method: request.method,
+      path: request.url,
+      headers: request.headers,
+      agent: false
+    });
+
+    upstreamRequest.on("response", upstreamResponse => {
+      const isStartRequest = request.method === "POST" &&
+        /\/containers\/[^/]+\/start$/.test(parsed.pathname);
+      if (isStartRequest && upstreamResponse.statusCode === 204 && !withheldStart) {
+        withheldStart = true;
+        upstreamResponse.resume();
+        void writeFile(startAcceptedPath, JSON.stringify({
+          method: request.method,
+          path: request.url,
+          statusCode: upstreamResponse.statusCode,
+          receivedAt: new Date().toISOString(),
+          responseWithheld: true
+        }), "utf8");
+        // Intentionally do not send the 204 to the Docker CLI. The host worker
+        // is killed after this durable marker; recovery terminates that exact
+        // orphan CLI process and queries the real Engine again.
+        return;
+      }
+      response.writeHead(upstreamResponse.statusCode ?? 502, upstreamResponse.headers);
+      upstreamResponse.pipe(response);
+    });
+
+    upstreamRequest.on("error", error => {
+      if (!response.headersSent) {
+        response.writeHead(502, { "content-type": "text/plain" });
+        response.end("Docker API fault proxy upstream error: " + error.message);
+      } else {
+        response.destroy(error);
+      }
+    });
+    request.pipe(upstreamRequest);
+  });
+
+  server.on("connection", socket => {
+    activeSockets.add(socket);
+    socket.once("close", () => activeSockets.delete(socket));
+  });
+
+  // Docker CLI attaches to a running container with an upgraded/hijacked
+  // connection. Preserve those bytes transparently rather than buffering them.
+  server.on("upgrade", (request, clientSocket, head) => {
+    const upstreamSocketStream = net.createConnection(upstreamSocket);
+    activeSockets.add(clientSocket);
+    activeSockets.add(upstreamSocketStream);
+    upstreamSocketStream.once("close", () => activeSockets.delete(upstreamSocketStream));
+    upstreamSocketStream.once("connect", () => {
+      const headers = [];
+      for (let index = 0; index < request.rawHeaders.length; index += 2) {
+        headers.push(request.rawHeaders[index] + ": " + request.rawHeaders[index + 1]);
+      }
+      upstreamSocketStream.write(
+        request.method + " " + request.url + " HTTP/" + request.httpVersion +
+        "\r\n" + headers.join("\r\n") + "\r\n\r\n"
+      );
+      if (head.length > 0) upstreamSocketStream.write(head);
+      clientSocket.pipe(upstreamSocketStream);
+      upstreamSocketStream.pipe(clientSocket);
+    });
+    upstreamSocketStream.on("error", () => clientSocket.destroy());
+    clientSocket.on("error", () => upstreamSocketStream.destroy());
+  });
+
+  return Object.freeze({
+    async listen() {
+      await new Promise((resolve, reject) => {
+        const onError = error => {
+          server.off("listening", onListening);
+          reject(error);
+        };
+        const onListening = () => {
+          server.off("error", onError);
+          resolve();
+        };
+        server.once("error", onError);
+        server.once("listening", onListening);
+        server.listen(socketPath);
+      });
+    },
+    async close() {
+      const closed = new Promise(resolve => {
+        if (!server.listening) return resolve();
+        server.close(() => resolve());
+      });
+      for (const socket of activeSockets) socket.destroy();
+      await closed;
+      await rm(socketPath, { force: true });
+    }
+  });
+}
+
+
 async function workerMode() {
   const image = process.env.CORMIA_DOCKER_TEST_IMAGE;
   const workspaceRoot = process.env.CORMIA_DOCKER_SMOKE_WORKSPACE;
@@ -62,7 +240,10 @@ async function workerMode() {
     throw new Error("Worker mode needs a digest-pinned image, workspace and journal.");
   }
   const journal = createDockerTaskExecutionJournal({ journalPath, projectRef: PROJECT_REF });
-  const runner = createDockerTaskWorktreeTestRunner({ executionJournal: journal });
+  const runner = createDockerTaskWorktreeTestRunner({
+    executionJournal: journal,
+    dockerContext: process.env.CORMIA_DOCKER_FAULT_CONTEXT ?? "default"
+  });
   await runner.run({
     profile: {
       executionProfileId: "c06-real-docker-crash-node22-v1",
@@ -97,7 +278,10 @@ async function recoveryMode() {
     throw new Error("Recovery mode needs the Docker journal, Task Store and Supervisor lock paths.");
   }
   const journal = createDockerTaskExecutionJournal({ journalPath, projectRef: PROJECT_REF });
-  const dockerRecovery = createDockerTaskExecutionRecoveryAdapter({ executionJournal: journal });
+  const dockerRecovery = createDockerTaskExecutionRecoveryAdapter({
+    executionJournal: journal,
+    dockerContext: process.env.CORMIA_DOCKER_FAULT_CONTEXT ?? "default"
+  });
   const taskStore = createProjectTaskStore({
     journalPath: taskStorePath,
     projectRef: PROJECT_REF
@@ -136,24 +320,30 @@ async function recoveryMode() {
     const snapshot = await taskStore.read();
     const recoveredTask = snapshot.tasks.find(item => item.taskRef === TASK_REF);
     const dockerResult = started.recovered[0]?.dockerExecutionRecovery?.[0];
+    const dockerOutcome = dockerResult?.results?.[0];
+    const expectDelayedVisibility = process.argv[3] === "--expect-delayed-visibility";
     if (!recoveredTask ||
         recoveredTask.state !== "recovery_required" ||
         recoveredTask.attempt !== 1 ||
         !dockerResult ||
         dockerResult.results.length !== 1 ||
-        dockerResult.results[0].quiescent !== true ||
-        dockerResult.results[0].outcomeKnown !== false ||
-        dockerResult.results[0].classification !== "blocked") {
+        dockerOutcome?.outcomeKnown !== false ||
+        dockerOutcome?.classification !== "blocked" ||
+        (expectDelayedVisibility
+          ? dockerOutcome.quiescent !== false ||
+            dockerOutcome.reasonCode !== "DOCKER_CONTAINER_ABSENT_DURING_UNCERTAIN_START"
+          : dockerOutcome.quiescent !== true)) {
       throw new Error("Supervisor did not preserve the interrupted task as recovery_required: " +
-        JSON.stringify({ recoveredTask, dockerResult }));
+        JSON.stringify({ recoveredTask, dockerResult, expectDelayedVisibility }));
     }
     const cycle = await application.supervisor.runCycle();
     if (cycle.scheduledCount !== 0) {
       throw new Error("Supervisor scheduled an interrupted Docker task after recovery.");
     }
     const pending = await journal.listPending({ taskRef: TASK_REF, attempt: 1 });
-    if (pending.length !== 0) {
-      throw new Error("Supervisor Docker recovery did not close the verified container lifecycle.");
+    if (pending.length !== (expectDelayedVisibility ? 1 : 0)) {
+      throw new Error("Supervisor Docker recovery closed or retained the wrong lifecycle state: " +
+        JSON.stringify({ pending: pending.length, expectDelayedVisibility }));
     }
     process.stdout.write(JSON.stringify({
       projectRef: PROJECT_REF,
@@ -177,12 +367,24 @@ async function mainMode() {
   }
   await docker(["info"]);
   await docker(["image", "inspect", image]);
+  const contextResult = await docker([
+    "context", "inspect", "default", "--format", "{{json .Endpoints.docker.Host}}"
+  ]);
+  const contextHost = JSON.parse(contextResult.stdout.trim());
+  if (typeof contextHost !== "string" || !contextHost.startsWith("unix://")) {
+    throw new Error("The real Docker fault-injection smoke requires the local Unix socket context.");
+  }
+  const upstreamSocket = contextHost.slice("unix://".length);
 
   const workspaceRoot = await mkdtemp(path.join(process.cwd(), ".cormia-c06-crash-workspace-"));
   const stateRoot = await mkdtemp(path.join(os.tmpdir(), "cormia-c06-crash-state-"));
   const journalPath = path.join(stateRoot, "docker-executions.ndjson");
   const taskStorePath = path.join(stateRoot, "project-tasks.ndjson");
   const supervisorLockPath = path.join(stateRoot, "supervisor.lock");
+  const dockerConfigPath = path.join(stateRoot, "docker-config");
+  const proxySocket = path.join(stateRoot, "docker-api-proxy.sock");
+  const startAcceptedPath = path.join(stateRoot, "docker-start-ack-withheld.json");
+  const visibilityHiddenPath = path.join(stateRoot, "docker-first-list-hidden.json");
   const journal = createDockerTaskExecutionJournal({ journalPath, projectRef: PROJECT_REF });
   const taskStore = createProjectTaskStore({ journalPath: taskStorePath, projectRef: PROJECT_REF });
   await taskStore.enqueue({
@@ -205,8 +407,27 @@ async function mainMode() {
   });
   let worker;
   let recoveryProcess;
+  let faultProxy;
   let cleanupSafe = false;
   try {
+    await mkdir(dockerConfigPath, { recursive: true });
+    faultProxy = createDockerApiFaultProxy({
+      socketPath: proxySocket,
+      upstreamSocket,
+      startAcceptedPath,
+      visibilityHiddenPath
+    });
+    await faultProxy.listen();
+    await execFile("docker", [
+      "--config", dockerConfigPath,
+      "context", "create",
+      "--docker", "host=unix://" + proxySocket,
+      FAULT_CONTEXT
+    ], {
+      encoding: "utf8", timeout: 10000, maxBuffer: 16384,
+      shell: false, windowsHide: true
+    });
+
     await writeFile(path.join(workspaceRoot, TEST_FILE), [
       'import test from "node:test";',
       'test("remains active until the host worker is killed", async () => {',
@@ -222,7 +443,9 @@ async function mainMode() {
       CORMIA_DOCKER_SMOKE_TASK_STORE: taskStorePath,
       CORMIA_DOCKER_SMOKE_SUPERVISOR_LOCK: supervisorLockPath,
       CORMIA_DOCKER_SMOKE_PROJECT_REF: PROJECT_REF,
-      CORMIA_DOCKER_SMOKE_TASK_REF: TASK_REF
+      CORMIA_DOCKER_SMOKE_TASK_REF: TASK_REF,
+      DOCKER_CONFIG: dockerConfigPath,
+      CORMIA_DOCKER_FAULT_CONTEXT: FAULT_CONTEXT
     };
     worker = spawn(process.execPath, [SCRIPT_PATH, "--worker"], {
       cwd: process.cwd(), env: environment, shell: false, windowsHide: true,
@@ -236,33 +459,41 @@ async function mainMode() {
     const deadline = Date.now() + TIMEOUT_MS;
     let observedExecution = null;
     let running = false;
+    let startAcknowledgement = null;
     while (Date.now() < deadline) {
       if (worker.exitCode !== null || worker.signalCode !== null) {
-        throw new Error("Worker exited before a running container was observed: " + workerError);
+        throw new Error("Worker exited before the Docker Engine accepted start: " + workerError);
       }
       const snapshot = await journal.read();
       observedExecution = snapshot.executions.find(item =>
         item.intent.taskRef === TASK_REF && item.intent.attempt === 1
       ) ?? null;
       if (observedExecution?.cliStarted) {
-        try {
-          const stateResult = await docker([
-            "inspect", "--type", "container", "--format", "{{json .State}}",
-            observedExecution.intent.containerName
-          ], 5000);
-          const state = JSON.parse(stateResult.stdout.trim());
-          if (state.Running === true && state.Status === "running") {
-            running = true;
-            break;
+        startAcknowledgement = await readJsonFileOrNull(startAcceptedPath);
+        if (startAcknowledgement?.statusCode === 204) {
+          try {
+            // This query bypasses the fault proxy and verifies the actual
+            // engine state after the proxy has withheld the CLI's start ACK.
+            const stateResult = await docker([
+              "inspect", "--type", "container", "--format", "{{json .State}}",
+              observedExecution.intent.containerName
+            ], 5000);
+            const state = JSON.parse(stateResult.stdout.trim());
+            if (state.Running === true && state.Status === "running") {
+              running = true;
+              break;
+            }
+          } catch {
+            // The real Engine may need a short interval to expose Running.
           }
-        } catch {
-          // Container creation/start may still be in flight.
         }
       }
-      await delay(250);
+      await delay(100);
     }
-    if (!running || !observedExecution?.cliStarted) {
-      throw new Error("Timed out before seeing a running container and durable CLI receipt.");
+    if (!running || !observedExecution?.cliStarted ||
+        startAcknowledgement?.statusCode !== 204 ||
+        startAcknowledgement.responseWithheld !== true) {
+      throw new Error("Timed out before proving a real Engine start ACK was withheld from Docker CLI.");
     }
 
     // Kill only the worker process. Its Docker CLI child is intentionally left
@@ -278,6 +509,44 @@ async function mainMode() {
     const workerExit = await waitForClose(worker, 10000);
     worker = null;
 
+    const executionRef = observedExecution.intent.executionRef;
+    recoveryProcess = spawn(process.execPath, [SCRIPT_PATH, "--recover", "--expect-delayed-visibility"], {
+      cwd: process.cwd(), env: environment, shell: false, windowsHide: true,
+      stdio: ["ignore", "pipe", "pipe"]
+    });
+    let firstRecoveryOutput = "";
+    let firstRecoveryError = "";
+    recoveryProcess.stdout.setEncoding("utf8");
+    recoveryProcess.stderr.setEncoding("utf8");
+    recoveryProcess.stdout.on("data", chunk => { firstRecoveryOutput += chunk; });
+    recoveryProcess.stderr.on("data", chunk => { firstRecoveryError += chunk; });
+    const firstRecoveryExit = await waitForClose(recoveryProcess, 30000);
+    if (firstRecoveryExit.code !== 0) {
+      throw new Error("First delayed-visibility recovery pass failed: " +
+        firstRecoveryError + firstRecoveryOutput);
+    }
+    recoveryProcess = null;
+    const firstRecovery = JSON.parse(
+      firstRecoveryOutput.trim().split(/\r?\n/).filter(Boolean).at(-1)
+    );
+    if (firstRecovery.classification !== "blocked" ||
+        firstRecovery.reasonCode !== "DOCKER_CONTAINER_ABSENT_DURING_UNCERTAIN_START" ||
+        firstRecovery.taskState !== "recovery_required" ||
+        firstRecovery.scheduledAfterRecovery !== 0) {
+      throw new Error("First recovery pass treated the injected stale list as proof of absence: " +
+        JSON.stringify(firstRecovery));
+    }
+    const hiddenListEvent = await waitForJsonFile(visibilityHiddenPath, 5000);
+    const stillPresent = await docker([
+      "ps", "--all", "--quiet", "--no-trunc",
+      "--filter", "label=cormia.execution-ref=" + executionRef
+    ]);
+    if (stillPresent.stdout.trim().split(/\r?\n/).filter(Boolean).length !== 1) {
+      throw new Error("The real Docker Engine no longer reports the execution after the injected stale list.");
+    }
+
+    // A second independent process simulates another host restart after the
+    // daemon's resource listing has become visible again.
     recoveryProcess = spawn(process.execPath, [SCRIPT_PATH, "--recover"], {
       cwd: process.cwd(), env: environment, shell: false, windowsHide: true,
       stdio: ["ignore", "pipe", "pipe"]
@@ -294,7 +563,6 @@ async function mainMode() {
     }
     recoveryProcess = null;
 
-    const executionRef = observedExecution.intent.executionRef;
     const remaining = await docker([
       "ps", "--all", "--quiet", "--no-trunc",
       "--filter", "label=cormia.execution-ref=" + executionRef
@@ -307,7 +575,7 @@ async function mainMode() {
         record.reconciledCount !== 1 ||
         record.taskState !== "recovery_required" ||
         record.scheduledAfterRecovery !== 0) {
-      throw new Error("Supervisor recovery inferred completion or rescheduled the interrupted task: " +
+      throw new Error("Second Supervisor recovery inferred completion or rescheduled the interrupted task: " +
         JSON.stringify(record));
     }
     const taskSnapshot = await taskStore.read();
@@ -315,13 +583,16 @@ async function mainMode() {
     if (!recoveredTask || recoveredTask.state !== "recovery_required" || recoveredTask.attempt !== 1) {
       throw new Error("Task Store did not persist recovery_required for the interrupted attempt.");
     }
-    console.log("[C-06 real Docker + Supervisor crash/restart] PASS", JSON.stringify({
+    console.log("[C-06 real Docker API fault-injection + Supervisor restart] PASS", JSON.stringify({
       image,
       workerPid,
       workerExit: { code: workerExit.code, signal: workerExit.signal },
       dockerCliPid: observedExecution.cliStarted.dockerCliPid,
       executionRef,
-      recovery: record
+      daemonStartAcknowledgement: startAcknowledgement,
+      firstRecovery,
+      injectedVisibilityDelay: hiddenListEvent,
+      secondRecovery: record
     }));
     cleanupSafe = (await journal.listPending()).length === 0;
   } finally {
@@ -340,6 +611,7 @@ async function mainMode() {
       await waitForClose(recoveryProcess, 5000).catch(() => {});
     }
     if (!cleanupSafe) cleanupSafe = (await journal.listPending().catch(() => [null])).length === 0;
+    if (faultProxy) await faultProxy.close().catch(() => {});
     if (cleanupSafe) {
       await rm(workspaceRoot, { recursive: true, force: true });
       await rm(stateRoot, { recursive: true, force: true });
