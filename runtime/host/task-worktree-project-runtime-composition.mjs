@@ -822,6 +822,7 @@ export function createTaskWorktreeProjectRuntimeComposition(options = {}) {
         projectRef,
         taskStore,
         effectJournal,
+        ...(dockerExecutionJournal === undefined ? {} : { dockerExecutionJournal }),
         executionFenceProvider,
         ...(planCoverageVerifier === undefined ? {} : { planCoverageVerifier }),
         ...(taskCompletionVerifier === undefined ? {} : { taskCompletionVerifier })
