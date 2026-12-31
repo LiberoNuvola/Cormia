@@ -491,3 +491,77 @@ test("recovery coordinator releases a raw acquired fence even when its lease sha
     await h.cleanup();
   }
 });
+
+
+test("Docker execution history prevents safe_to_retry even when the filesystem journal is empty", async () => {
+  const h = await makeHarness({ checkpointBoundary: "no_external_effects" });
+  const digest = "sha256:" + "f".repeat(64);
+  const dockerExecutionJournal = Object.freeze({
+    contractVersion: "cormia.docker-task-execution-journal/0.1",
+    projectRef: PROJECT_REF,
+    async read() {
+      return {
+        projectRef: PROJECT_REF,
+        revision: 6,
+        lastEventDigest: digest,
+        executions: [{
+          intent: {
+            executionRef: "execution:recovery-coordinator:docker-test",
+            taskRef: TASK_REF,
+            manifestDigest: MANIFEST_DIGEST,
+            attempt: 1,
+            planRef: "plan:recovery-coordinator:docker-test",
+            planDigest: PLAN_DIGEST,
+            stepRef: "step:workspace-test",
+            containerName: "cormia-test-12345678-1234-4234-8234-123456789abc",
+            imageDigest: "node@sha256:" + "c".repeat(64),
+            recordDigest: digest
+          },
+          startRequested: { recordDigest: digest },
+          cliStarted: { recordDigest: digest },
+          cliReconciled: { recordDigest: digest },
+          terminal: null,
+          reconciled: {
+            resolution: "stopped_after_cli_exit",
+            recordDigest: digest
+          },
+          removed: { recordDigest: digest },
+          state: "closed",
+          quiescent: true
+        }]
+      };
+    }
+  });
+
+  try {
+    const coordinator = makeCoordinator(h, { dockerExecutionJournal });
+    const inspected = await coordinator.inspectRecovery({ taskRef: TASK_REF });
+    assert.equal(inspected.effects.effectCount, 0);
+    assert.equal(inspected.dockerExecutionCount, 1);
+    assert.equal(inspected.dockerExecutionStates[0].state, "closed");
+    assert.equal(inspected.decisionReadiness.safe_to_retry.status, "not_established");
+    assert.equal(
+      inspected.decisionReadiness.safe_to_retry.reasonCode,
+      "DOCKER_EXECUTION_HISTORY_REQUIRES_INDEPENDENT_COMPLETION_REVIEW"
+    );
+
+    const beforeRetry = await h.taskStore.read();
+    await assert.rejects(
+      coordinator.resolveRecovery(decisionCommand(beforeRetry, "safe_to_retry")),
+      error => error.code === "PROJECT_TASK_RECOVERY_DOCKER_EXECUTION_HISTORY_NOT_RETRY_SAFE"
+    );
+    assert.equal((await h.taskStore.read()).revision, beforeRetry.revision,
+      "a denied Docker-backed retry must not mutate the Task Store");
+
+    const beforeBlocked = await h.taskStore.read();
+    const blocked = await coordinator.resolveRecovery(decisionCommand(beforeBlocked, "blocked"));
+    assert.equal(blocked.toState, "blocked");
+    assert.ok(blocked.evidenceRefs.some(reference =>
+      reference.startsWith("evidence:docker-execution-snapshot:sha256:")
+    ));
+    assert.equal(blocked.dockerExecutionJournalRevision, 6);
+    assert.equal(h.releaseCount, 2);
+  } finally {
+    await h.cleanup();
+  }
+});
