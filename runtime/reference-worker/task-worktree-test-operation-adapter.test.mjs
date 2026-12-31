@@ -1254,7 +1254,9 @@ test("legacy pending Docker executions without daemon identity remain blocked du
 test("recovery blocks when a local context name is retargeted to another local endpoint", async () => {
   const h = await makeDurableRecoveryJournal();
   const fake = createFakeRecoveryProcessPort({
-    host: "unix:///var/run/other-docker.sock",
+    host: process.platform === "win32"
+      ? "npipe:////./pipe/cormia-other-docker-engine"
+      : "unix:///var/run/other-docker.sock",
     daemonInfo: TEST_DAEMON_INFO
   });
   let lifecycleCalls = 0;
