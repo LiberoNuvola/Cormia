@@ -653,3 +653,40 @@ test("task execution fence quarantines on timeout and can be adopted after admit
   assert.equal(executed.executed, true);
   assert.equal(dispatches.length, 1);
 });
+
+
+test("a READY plan is discarded when the verified route changes during preparation", async () => {
+  const dispatches = [];
+  const runtimeA = makeRuntime({
+    projectRef: PROJECT_A,
+    taskRef: TASK_A,
+    manifestDigest: DIGEST_A,
+    planRef: "plan:route-change-discard",
+    dispatches,
+    maxPlanRecords: 1
+  });
+  let resolveCount = 0;
+  const registry = makeRegistry({
+    runtimes: [{ projectRef: PROJECT_A, runtime: runtimeA }],
+    resolveRouteOverride: async () => {
+      resolveCount += 1;
+      return resolveCount === 2
+        ? route(TASK_A, PROJECT_B, DIGEST_A, ROUTE_B)
+        : route(TASK_A, PROJECT_A, DIGEST_A, ROUTE_A);
+    }
+  });
+
+  const rejected = await registry.prepareTaskPlan({ taskRef: TASK_A, proposal: proposal() });
+  assert.equal(rejected.accepted, false);
+  assert.equal(rejected.reason, "TASK_ROUTE_CHANGED_DURING_PREPARATION");
+  assert.equal(rejected.discardedPlanRef, "plan:route-change-discard");
+  assert.equal(runtimeA.getPlanStatus({
+    taskRef: TASK_A,
+    planRef: "plan:route-change-discard"
+  }), null);
+
+  const accepted = await registry.prepareTaskPlan({ taskRef: TASK_A, proposal: proposal() });
+  assert.equal(accepted.accepted, true,
+    "discarding the unbound READY plan releases the broker record capacity");
+  assert.deepEqual(dispatches, []);
+});
