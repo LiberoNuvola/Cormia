@@ -118,9 +118,32 @@ function createDockerApiFaultProxy({
       return;
     }
 
-    // Foreground Docker CLI attach/start/wait traffic is forwarded to the
-    // real Engine. Only the successful start acknowledgement is withheld;
-    // no synthetic wait response can be mistaken for test completion.
+    // Docker CLI's foreground "run" registers ContainerWait before it
+    // issues ContainerStart. This deterministic harness answers only that
+    // preparatory wait locally so the start-acknowledgement boundary can be
+    // isolated. The response is never used as the task/test result; foreground
+    // attach remains open and all lifecycle mutations reach the real Engine.
+    const apiPathSegments = parsed.pathname.split("/").filter(Boolean);
+    if (request.method === "POST" &&
+        apiPathSegments.at(-1) === "wait" &&
+        apiPathSegments.at(-3) === "containers") {
+      request.resume();
+      const waitBody = Buffer.from(JSON.stringify({ StatusCode: 0 }), "utf8");
+      trace({
+        phase: "pre_start_wait_answered",
+        method: request.method,
+        url: request.url,
+        statusCode: 200,
+        response: { StatusCode: 0 }
+      });
+      response.writeHead(200, {
+        "content-type": "application/json",
+        "content-length": String(waitBody.length),
+        "cache-control": "no-store"
+      });
+      response.end(waitBody);
+      return;
+    }
 
     if (request.method === "GET" &&
         parsed.pathname.endsWith("/containers/json") &&
