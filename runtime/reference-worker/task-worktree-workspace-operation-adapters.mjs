@@ -664,6 +664,10 @@ export function createTaskWorktreeWorkspaceOperationAdapters({
             const createDesiredSha256 = operation === "workspace.create"
               ? sha256(contentBuffer)
               : null;
+            // Keep the receipt identity alive through the post-write
+            // observation below; the write-ahead and terminal records belong
+            // to the same admitted workspace.create activity.
+            let effectIdentity = null;
             let parentPath = null;
             if (operation === "workspace.create") {
               // Inspect without mutation first. If the parent chain exists,
@@ -708,7 +712,6 @@ export function createTaskWorktreeWorkspaceOperationAdapters({
 
             assertActive();
             if (operation === "workspace.create") {
-              let effectIdentity = null;
               if (effectJournal) {
                 await ensureEffectPathCanProceed(effectJournal, context.taskRef, relativePath);
                 effectIdentity = effectJournalCommand(
