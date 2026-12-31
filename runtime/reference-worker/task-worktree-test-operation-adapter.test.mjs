@@ -659,7 +659,6 @@ test("Docker recovery cleans a terminal container without re-probing the already
     });
     const recovery = createDockerTaskExecutionRecoveryAdapter({
       processPort: fake.processPort,
-      processLifecycle: explicitTestProcessLifecycle(),
       executionJournal: h.journal,
       processLifecycle: {
         async terminateDockerCliProcess() {
