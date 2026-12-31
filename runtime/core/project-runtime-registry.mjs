@@ -14,6 +14,9 @@ import { randomUUID } from "node:crypto";
 import {
   createPlanExecuteCapabilityBroker
 } from "./plan-execute-capability-broker.mjs";
+import {
+  TASK_ATTEMPT_ACTIVITY_JOURNAL_CONTRACT_VERSION
+} from "./task-attempt-activity-journal.mjs";
 
 export const PROJECT_RUNTIME_CONTRACT_VERSION = "cormia.project-runtime/0.1";
 export const PROJECT_RUNTIME_REGISTRY_VERSION = "cormia.project-runtime-registry/0.1";
@@ -104,6 +107,7 @@ export function createProjectRuntime({
   resourceAdmissionProvider,
   resourceProvider,
   operationAdapters,
+  attemptActivityJournal,
   clock,
   idFactory,
   maxSteps,
@@ -118,6 +122,22 @@ export function createProjectRuntime({
   requireFunction(taskAuthorityProvider, "loadVerifiedTask", "taskAuthorityProvider");
   requireFunction(taskAuthorityProvider, "revalidateVerifiedTask", "taskAuthorityProvider");
   requireFunction(resourceAdmissionProvider, "resolveRequirement", "resourceAdmissionProvider");
+  if (attemptActivityJournal !== undefined &&
+      (attemptActivityJournal.contractVersion !== TASK_ATTEMPT_ACTIVITY_JOURNAL_CONTRACT_VERSION ||
+       attemptActivityJournal.projectRef !== projectRef ||
+       typeof attemptActivityJournal.recordAttemptOpened !== "function" ||
+       typeof attemptActivityJournal.recordAttemptInterrupted !== "function" ||
+       typeof attemptActivityJournal.recordAttemptClosed !== "function" ||
+       typeof attemptActivityJournal.recordInvocationIntent !== "function" ||
+       typeof attemptActivityJournal.recordInvocationDispatched !== "function" ||
+       typeof attemptActivityJournal.recordInvocationSettled !== "function" ||
+       typeof attemptActivityJournal.recordActivityReconciliation !== "function" ||
+       typeof attemptActivityJournal.read !== "function" ||
+       typeof attemptActivityJournal.getAttempt !== "function" ||
+       typeof attemptActivityJournal.listOpenAttempts !== "function" ||
+       typeof attemptActivityJournal.listOutstandingActivities !== "function")) {
+    throw new TypeError("attemptActivityJournal must be a complete host-owned port bound to this Project Runtime.");
+  }
 
   const broker = createPlanExecuteCapabilityBroker({
     trustedProjectResolver,
@@ -125,6 +145,7 @@ export function createProjectRuntime({
     resourceAdmissionProvider,
     resourceProvider,
     operationAdapters,
+    ...(attemptActivityJournal === undefined ? {} : { attemptActivityJournal }),
     ...(clock === undefined ? {} : { clock }),
     ...(idFactory === undefined ? {} : { idFactory }),
     ...(maxSteps === undefined ? {} : { maxSteps }),
@@ -222,6 +243,9 @@ export function createProjectRuntime({
   return Object.freeze({
     contractVersion: PROJECT_RUNTIME_CONTRACT_VERSION,
     projectRef,
+    ...(broker.attemptActivityJournal === undefined
+      ? {}
+      : { attemptActivityJournal: broker.attemptActivityJournal }),
     preparePlan,
     executePlan,
     getPlanStatus,
@@ -711,8 +735,16 @@ export function createProjectRuntimeRegistry({
     return Object.freeze([...runtimes.keys()].sort());
   }
 
+  function matchesAttemptActivityJournal(projectRef, journal) {
+    if (!isText(projectRef, MAX_PROJECT_REF_LENGTH)) return false;
+    const runtime = runtimes.get(projectRef);
+    if (!runtime) return false;
+    return (runtime.attemptActivityJournal ?? null) === journal;
+  }
+
   return Object.freeze({
     contractVersion: PROJECT_RUNTIME_REGISTRY_VERSION,
+    matchesAttemptActivityJournal,
     prepareTaskPlan,
     executeTaskPlan,
     getTaskPlanStatus,
