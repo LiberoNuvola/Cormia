@@ -653,7 +653,7 @@ test("Docker runner validates the selected context, not a local default context"
       executionJournal: makeFakeExecutionJournal()
     });
     await assert.rejects(runner.run(dockerRunContext(workspace)),
-      error => error.code === "DOCKER_REMOTE_CONTEXT_DENIED");
+      error => error.code === "DOCKER_CONTEXT_NOT_LOCAL");
     assert.ok(fake.calls.some(call =>
       call.args[0] === "context" && call.args[2] === "remote"
     ));
