@@ -28,7 +28,7 @@ const DAEMON_IDENTITY = createDockerDaemonIdentity({
   }
 });
 
-async function makeJournal() {
+async function makeJournal({ maxEvents = undefined, idFactory = undefined } = {}) {
   const directory = await mkdtemp(path.join(os.tmpdir(), "cormia-docker-execution-journal-"));
   const journalPath = path.join(directory, "executions.ndjson");
   let nextId = 0;
@@ -36,14 +36,15 @@ async function makeJournal() {
     journalPath,
     projectRef: PROJECT_REF,
     clock: () => new Date("2026-12-30T00:00:00.000Z"),
-    idFactory: () => "event:docker-journal:" + (++nextId)
+    idFactory: idFactory ?? (() => "event:docker-journal:" + (++nextId)),
+    ...(maxEvents === undefined ? {} : { maxEvents })
   });
   return { directory, journal, journalPath, async cleanup() {
     await rm(directory, { recursive: true, force: true });
   } };
 }
 
-function intent() {
+function intent(overrides = {}) {
   return {
     executionRef: EXECUTION_REF,
     taskRef: TASK_REF,
@@ -56,7 +57,8 @@ function intent() {
     imageDigest: IMAGE_DIGEST,
     daemonIdentity: DAEMON_IDENTITY,
     actorRef: "actor:docker-runner",
-    reasonCode: "docker_execution_requested"
+    reasonCode: "docker_execution_requested",
+    ...overrides
   };
 }
 
@@ -388,6 +390,61 @@ test("legacy journal intent without daemon identity remains readable but is not 
     const pending = await reopened.listPending();
     assert.equal(pending.length, 1);
     assert.equal(pending[0].intent.daemonIdentity, undefined);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+
+test("Docker journal validates the full next replay before appending", async () => {
+  const h = await makeJournal({ idFactory: () => "event:duplicate" });
+  try {
+    await h.journal.recordIntent(intent());
+    await assert.rejects(
+      h.journal.recordStartRequested({ executionRef: EXECUTION_REF }),
+      error => /Duplicate Docker execution eventId/.test(error.message)
+    );
+    const snapshot = await h.journal.read();
+    assert.equal(snapshot.revision, 1);
+    assert.equal(snapshot.executions.length, 1);
+    assert.equal(snapshot.executions[0].startRequested, null);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("Docker journal reserves lifecycle receipts before admitting an execution", async () => {
+  const h = await makeJournal({ maxEvents: 6 });
+  try {
+    await h.journal.recordIntent(intent());
+    await h.journal.recordStartRequested({ executionRef: EXECUTION_REF });
+    await h.journal.recordCliStarted({
+      executionRef: EXECUTION_REF,
+      dockerCliPid: 12345
+    });
+    await h.journal.recordTerminal({
+      executionRef: EXECUTION_REF,
+      containerId: CONTAINER_ID,
+      exitCode: 0,
+      signal: null,
+      terminalReason: null
+    });
+    await h.journal.recordContainerRemoved({
+      executionRef: EXECUTION_REF,
+      containerId: CONTAINER_ID,
+      removalStatus: "removed"
+    });
+
+    await assert.rejects(
+      h.journal.recordIntent(intent({
+        executionRef: "execution:docker-journal:2",
+        containerName: "cormia-test-22345678-1234-4234-8234-123456789abc"
+      })),
+      error => error.code === "DOCKER_EXECUTION_JOURNAL_CAPACITY_REACHED"
+    );
+    const snapshot = await h.journal.read();
+    assert.equal(snapshot.revision, 5);
+    assert.equal(snapshot.executions[0].state, "closed");
   } finally {
     await h.cleanup();
   }
