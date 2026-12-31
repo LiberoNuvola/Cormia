@@ -298,21 +298,21 @@ async function enqueue(harness) {
 
 function fakeAttemptActivityJournal(projectRef = PROJECT_REF) {
   const calls = [];
-  const noop = async event => {
-    calls.push(event);
+  const record = kind => async command => {
+    calls.push({ kind, command });
     return { appended: true };
   };
   return Object.freeze({
     contractVersion: "cormia.task-attempt-activity-journal/0.1",
     projectRef,
     calls,
-    recordAttemptOpened: noop,
-    recordAttemptInterrupted: noop,
-    recordAttemptClosed: noop,
-    recordInvocationIntent: noop,
-    recordInvocationDispatched: noop,
-    recordInvocationSettled: noop,
-    recordActivityReconciliation: noop,
+    recordAttemptOpened: record("attempt_opened"),
+    recordAttemptInterrupted: record("attempt_interrupted"),
+    recordAttemptClosed: record("attempt_closed"),
+    recordInvocationIntent: record("capability_invocation_intended"),
+    recordInvocationDispatched: record("capability_invocation_dispatched"),
+    recordInvocationSettled: record("capability_invocation_settled"),
+    recordActivityReconciliation: record("activity_reconciled"),
     async read() {
       return { projectRef, revision: 0, lastEventDigest: null, attempts: [] };
     },
@@ -361,7 +361,7 @@ test("outer host composition wires durable Task Store → Supervisor → Runtime
 
 
 
-test("outer composition passes the exact Project Runtime Attempt Activity Journal to the Supervisor without invoking it yet", async () => {
+test("outer composition wires the exact host Attempt Activity Journal and records Supervisor lifecycle without Broker events", async () => {
   const journal = fakeAttemptActivityJournal(PROJECT_REF);
   const harness = await makeHarness({ attemptActivityJournal: journal });
   try {
@@ -373,9 +373,24 @@ test("outer composition passes the exact Project Runtime Attempt Activity Journa
     await harness.composition.supervisor.start();
     const cycle = await harness.composition.supervisor.runCycle();
     assert.equal(cycle.results[0].state, "completed");
-    assert.deepEqual(journal.calls, [],
-      "B2 only binds the host port; B3/B4 add runtime event writes.");
-    assert.equal((await journal.read()).revision, 0);
+    assert.deepEqual(journal.calls.map(item => item.kind), [
+      "attempt_opened", "attempt_closed"
+    ]);
+    assert.deepEqual(journal.calls[0].command, {
+      taskRef: TASK_REF,
+      manifestDigest: MANIFEST_DIGEST,
+      attempt: 1,
+      workerRef: "worker:host-root-test",
+      executorArtifactDigest: null,
+      capabilityCatalogDigest: null,
+      actorRef: "actor:host-root-test",
+      reasonCode: "SUPERVISOR_TASK_ATTEMPT_OPENED"
+    });
+    assert.equal(journal.calls[1].command.taskRef, TASK_REF);
+    assert.equal(journal.calls[1].command.attempt, 1);
+    assert.equal(journal.calls[1].command.taskState, "completed");
+    assert.equal(Number.isSafeInteger(journal.calls[1].command.taskStoreRevision), true);
+    assert.match(journal.calls[1].command.taskStoreEventDigest, /^sha256:[a-f0-9]{64}$/);
     await harness.composition.supervisor.stop();
   } finally {
     await harness.cleanup();
