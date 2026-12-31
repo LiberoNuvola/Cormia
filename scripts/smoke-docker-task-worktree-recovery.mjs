@@ -660,6 +660,8 @@ async function mainMode() {
       await waitForClose(recoveryProcess, 5000).catch(() => {});
     }
     if (!cleanupSafe && observedExecution?.cliStarted) {
+      const previousDockerConfig = process.env.DOCKER_CONFIG;
+      process.env.DOCKER_CONFIG = dockerConfigPath;
       try {
         const recovery = createDockerTaskExecutionRecoveryAdapter({
           executionJournal: journal,
@@ -675,6 +677,9 @@ async function mainMode() {
         }
       } catch (error) {
         console.error("[C-06 failure cleanup] blocked:", error.code ?? error.name, error.message);
+      } finally {
+        if (previousDockerConfig === undefined) delete process.env.DOCKER_CONFIG;
+        else process.env.DOCKER_CONFIG = previousDockerConfig;
       }
     }
     if (!cleanupSafe) cleanupSafe = (await journal.listPending().catch(() => [null])).length === 0;
