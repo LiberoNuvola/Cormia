@@ -751,7 +751,6 @@ test("Docker recovery trusts re-inspection, not a lost stop response, when stop 
     await h.markStartAttempted();
     const recovery = createDockerTaskExecutionRecoveryAdapter({
       processPort: fake.processPort,
-      processLifecycle: explicitTestProcessLifecycle(),
       executionJournal: h.journal,
       processLifecycle: {
         async terminateDockerCliProcess() {
