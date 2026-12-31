@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { execFile as execFileCallback } from "node:child_process";
 import { promisify } from "node:util";
 import {
-  mkdtemp, mkdir, rm, writeFile, readFile, symlink
+  mkdtemp, mkdir, lstat, rm, writeFile, readFile, symlink
 } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -119,7 +119,7 @@ function digest(content) {
 }
 
 test("workspace.create writes only inside the selected task worktree and returns content digest", async () => {
-  const f = await fixture();
+  const f = await fixture({ withEffectJournal: true });
   try {
     const input = f.adapters["workspace.create"].validateInput(
       { path: "src/new/module.mjs", content: "export const added = true;\n" },
@@ -141,13 +141,81 @@ test("workspace.create writes only inside the selected task worktree and returns
       error => error.code === "ENOENT"
     );
     assert.equal(result.manifestDigest, MANIFEST_DIGEST);
+    assert.match(result.effectEvidenceRef, /^task-effect:sha256:[a-f0-9]{64}$/);
+    assert.equal((await f.effectJournal.getEffect(result.effectRef)).state, "applied");
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("workspace.create records its write-ahead intent before creating missing parent directories", async () => {
+  const f = await fixture({ withEffectJournal: true });
+  const relativePath = "src/journalled-parent/nested/module.mjs";
+  const firstMissingParent = path.join(f.workspace.rootPath, "src", "journalled-parent");
+  const journal = f.effectJournal;
+  try {
+    const orderedJournal = Object.freeze({
+      contractVersion: journal.contractVersion,
+      projectRef: journal.projectRef,
+      async recordIntent(command) {
+        await assert.rejects(
+          lstat(firstMissingParent),
+          error => error.code === "ENOENT"
+        );
+        return journal.recordIntent(command);
+      },
+      recordOutcome: command => journal.recordOutcome(command),
+      recordReconciliation: command => journal.recordReconciliation(command),
+      listPending: command => journal.listPending(command),
+      read: () => journal.read()
+    });
+    const adapters = createTaskWorktreeWorkspaceOperationAdapters({
+      worktreeManager: f.manager,
+      effectJournal: orderedJournal
+    });
+    const input = adapters["workspace.create"].validateInput(
+      { path: relativePath, content: "export const ordered = true;\\n" },
+      planContext("workspace.create", relativePath)
+    );
+    const result = await adapters["workspace.create"].execute(
+      executeContext("workspace.create", input)
+    );
+
+    assert.equal(result.created, true);
+    assert.equal(await readFile(
+      path.join(f.workspace.rootPath, "src", "journalled-parent", "nested", "module.mjs"),
+      "utf8"
+    ), "export const ordered = true;\\n");
+    assert.equal((await journal.getEffect(result.effectRef)).state, "applied");
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("workspace.create refuses unjournaled implicit parent-directory mutations", async () => {
+  const f = await fixture();
+  const relativePath = "src/untracked-parent/nested/module.mjs";
+  const parentPath = path.join(f.workspace.rootPath, "src", "untracked-parent");
+  try {
+    const input = f.adapters["workspace.create"].validateInput(
+      { path: relativePath, content: "must not create parents\\n" },
+      planContext("workspace.create", relativePath)
+    );
+    await assert.rejects(
+      f.adapters["workspace.create"].execute(executeContext("workspace.create", input)),
+      error => error.code === "TASK_WORKSPACE_PARENT_CREATION_REQUIRES_EFFECT_JOURNAL"
+    );
+    await assert.rejects(
+      lstat(parentPath),
+      error => error.code === "ENOENT"
+    );
   } finally {
     await f.cleanup();
   }
 });
 
 test("workspace.create is create-only and never overwrites an existing file", async () => {
-  const f = await fixture();
+  const f = await fixture({ withEffectJournal: true });
   try {
     const input = f.adapters["workspace.create"].validateInput(
       { path: "src/main.mjs", content: "export const version = 2;\n" },
@@ -161,6 +229,8 @@ test("workspace.create is create-only and never overwrites an existing file", as
       await readFile(path.join(f.workspace.rootPath, "src", "main.mjs"), "utf8"),
       "export const version = 1;\n"
     );
+    assert.equal((await f.effectJournal.read()).revision, 0,
+      "an already-existing target must be rejected before a create intent is appended");
   } finally {
     await f.cleanup();
   }
