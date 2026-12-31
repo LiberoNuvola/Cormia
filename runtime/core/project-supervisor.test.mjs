@@ -1422,3 +1422,139 @@ test("Failed attempt_closed append is never reported as closed and startup recon
     await restarted.stop();
   }finally{await env.cleanup();}
 });
+
+
+test("startup keeps a dispatched activity unresolved until explicit unknown reconciliation", async () => {
+  const env = await makeEnvironment();
+  try {
+    const store = env.stores.get(PROJECT_A);
+    await enqueue(store, TASK_A1, MANIFEST_A, 0);
+    const claim = await store.claim({
+      taskRef: TASK_A1,
+      workerRef: "worker:crashed-after-dispatch",
+      expectedRevision: 1,
+      actorRef: "actor:supervisor-test",
+      reasonCode: "test_claim_before_interruption"
+    });
+
+    const journal = createTaskAttemptActivityJournal({
+      journalPath: path.join(env.directory, "alpha", "attempt-activity.ndjson"),
+      projectRef: PROJECT_A,
+      clock: () => new Date(NOW)
+    });
+    await journal.recordAttemptOpened({
+      taskRef: TASK_A1,
+      manifestDigest: MANIFEST_A,
+      attempt: claim.task.attempt,
+      workerRef: claim.task.workerRef,
+      executorArtifactDigest: null,
+      capabilityCatalogDigest: null,
+      actorRef: "actor:cormia-project-supervisor",
+      reasonCode: "SUPERVISOR_TASK_ATTEMPT_OPENED"
+    });
+
+    const activity = {
+      taskRef: TASK_A1,
+      manifestDigest: MANIFEST_A,
+      attempt: claim.task.attempt,
+      activityRef: "activity:crash-boundary:plan-1:step-1",
+      planRef: "plan:crash-boundary",
+      planDigest: "sha256:" + "9".repeat(64),
+      stepRef: "step:1",
+      capabilityRef: "operation-adapter:workspace.create",
+      operation: "workspace.create",
+      effectClass: "workspace_mutation",
+      actorRef: "actor:cormia-plan-execute-capability-broker"
+    };
+    await journal.recordInvocationIntent({
+      ...activity,
+      reasonCode: "BROKER_CAPABILITY_INVOCATION_INTENDED"
+    });
+    await journal.recordInvocationDispatched({
+      taskRef: TASK_A1,
+      manifestDigest: MANIFEST_A,
+      attempt: claim.task.attempt,
+      activityRef: activity.activityRef,
+      actorRef: activity.actorRef,
+      reasonCode: "BROKER_CAPABILITY_INVOCATION_DISPATCHED"
+    });
+
+    const crashed = makeSupervisor(env, { attemptActivityJournal: journal });
+    await assert.rejects(
+      crashed.start(),
+      error => error.code === "PROJECT_SUPERVISOR_STARTUP_RECOVERY_FAILED"
+    );
+
+    const unresolved = await journal.getAttempt({ taskRef: TASK_A1, attempt: 1 });
+    const unresolvedSnapshot = await journal.read();
+    assert.equal(unresolved.status, "interrupted");
+    assert.equal(unresolved.closed, null);
+    assert.equal(unresolved.activities[0].executionState, "dispatched");
+    assert.equal(unresolvedSnapshot.outstandingActivityCount, 1);
+    assert.equal((await store.read()).tasks[0].state, "recovery_required");
+
+    await journal.recordActivityReconciliation({
+      taskRef: TASK_A1,
+      manifestDigest: MANIFEST_A,
+      attempt: 1,
+      activityRef: activity.activityRef,
+      dispatchStatus: "dispatched",
+      effectDisposition: "unknown",
+      evidenceRefs: [],
+      actorRef: "actor:cormia-host-recovery",
+      reasonCode: "RECOVERY_OUTCOME_REMAINS_UNKNOWN"
+    });
+
+    const restarted = makeSupervisor(env, { attemptActivityJournal: journal });
+    const startup = await restarted.start();
+    assert.equal(startup.started, true);
+
+    const reconciled = await journal.getAttempt({ taskRef: TASK_A1, attempt: 1 });
+    const finalSnapshot = await journal.read();
+    assert.equal(reconciled.status, "closed");
+    assert.equal(reconciled.closed.taskState, "recovery_required");
+    assert.equal(reconciled.activities[0].effectDisposition, "unknown");
+    assert.equal(finalSnapshot.outstandingActivityCount, 0);
+    assert.equal(finalSnapshot.unknownEffectDispositionCount, 1);
+    assert.equal((await store.read()).tasks[0].state, "recovery_required");
+    await restarted.stop();
+  } finally {
+    await env.cleanup();
+  }
+});
+
+test("startup does not close an activity attempt whose manifest disagrees with the Task Store", async () => {
+  const env = await makeEnvironment();
+  try {
+    await enqueue(env.stores.get(PROJECT_A), TASK_A1, MANIFEST_A, 0);
+    const journal = createTaskAttemptActivityJournal({
+      journalPath: path.join(env.directory, "alpha", "attempt-activity.ndjson"),
+      projectRef: PROJECT_A,
+      clock: () => new Date(NOW)
+    });
+    await journal.recordAttemptOpened({
+      taskRef: TASK_A1,
+      manifestDigest: MANIFEST_B,
+      attempt: 1,
+      workerRef: "worker:wrong-manifest",
+      executorArtifactDigest: null,
+      capabilityCatalogDigest: null,
+      actorRef: "actor:cormia-project-supervisor",
+      reasonCode: "SUPERVISOR_TASK_ATTEMPT_OPENED"
+    });
+
+    const supervisor = makeSupervisor(env, { attemptActivityJournal: journal });
+    await assert.rejects(
+      supervisor.start(),
+      error => error.code === "PROJECT_SUPERVISOR_STARTUP_RECOVERY_FAILED"
+    );
+
+    const attempt = await journal.getAttempt({ taskRef: TASK_A1, attempt: 1 });
+    assert.equal(attempt.manifestDigest, MANIFEST_B);
+    assert.equal(attempt.status, "open");
+    assert.equal(attempt.closed, null);
+    assert.equal((await env.stores.get(PROJECT_A).read()).tasks[0].state, "queued");
+  } finally {
+    await env.cleanup();
+  }
+});
