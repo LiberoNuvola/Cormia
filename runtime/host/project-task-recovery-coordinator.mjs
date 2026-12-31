@@ -412,6 +412,7 @@ export function createProjectTaskRecoveryCoordinator({
   effectJournal,
   dockerExecutionJournal,
   executionFenceProvider,
+  attemptCoverageVerifier,
   planCoverageVerifier,
   taskCompletionVerifier
 } = {}) {
@@ -434,6 +435,13 @@ export function createProjectTaskRecoveryCoordinator({
         (dockerExecutionJournal.contractVersion !== "cormia.docker-task-execution-journal/0.1" ||
          dockerExecutionJournal.projectRef !== projectRef ||
          typeof dockerExecutionJournal.read !== "function")) ||
+      (attemptCoverageVerifier !== undefined &&
+        (!hasOnlyDataKeys(attemptCoverageVerifier, [
+          "contractVersion", "projectRef", "verifyNoEffectAttempt"
+        ]) ||
+         attemptCoverageVerifier.contractVersion !== "cormia.task-recovery-no-effect-attempt-verifier/0.1" ||
+         attemptCoverageVerifier.projectRef !== projectRef ||
+         typeof attemptCoverageVerifier.verifyNoEffectAttempt !== "function")) ||
       (planCoverageVerifier !== undefined &&
         (!hasOnlyDataKeys(planCoverageVerifier, [
           "contractVersion", "projectRef", "verifyRetryCoverage"
@@ -464,11 +472,27 @@ export function createProjectTaskRecoveryCoordinator({
       : validateDockerExecutionSnapshot(
           await dockerExecutionJournal.read(), projectRef, task
         );
+    const planMap = new Map(effectState.plans.map(plan => [planKey(plan), plan]));
+    for (const execution of dockerState.matching) {
+      const intent = execution.intent;
+      const plan = {
+        attempt: intent.attempt,
+        planRef: intent.planRef,
+        planDigest: intent.planDigest
+      };
+      planMap.set(planKey(plan), plan);
+    }
+    const plans = [...planMap.values()].sort((left, right) =>
+      left.attempt - right.attempt ||
+      left.planRef.localeCompare(right.planRef) ||
+      left.planDigest.localeCompare(right.planDigest)
+    );
     return {
       taskStoreSnapshot,
       task,
       effectSnapshot,
       ...effectState,
+      plans,
       dockerSnapshot: dockerState.snapshot,
       dockerExecutions: dockerState.matching
     };
@@ -502,6 +526,7 @@ export function createProjectTaskRecoveryCoordinator({
       context.matching.length === 0 &&
       context.dockerExecutions.length === 0 &&
       context.task.lastEffectBoundary === "no_external_effects" &&
+      attemptCoverageVerifier !== undefined &&
       context.task.attempt < context.task.maxAttempts;
     const journalRetryReady = recoveryEligible &&
       context.matching.length > 0 &&
@@ -529,12 +554,14 @@ export function createProjectTaskRecoveryCoordinator({
       decisionReadiness: Object.freeze({
         safe_to_retry: Object.freeze({
           status: noEffectRetryReady || journalRetryReady ? "candidate_requires_fence_and_final_verification" : "not_established",
-          reasonCode: context.dockerExecutions.length > 0
-            ? "DOCKER_EXECUTION_HISTORY_REQUIRES_INDEPENDENT_COMPLETION_REVIEW"
+          reasonCode: context.matching.length === 0 &&
+            context.task.lastEffectBoundary === "no_external_effects" &&
+            attemptCoverageVerifier === undefined
+            ? "NO_EFFECT_ATTEMPT_VERIFIER_REQUIRED"
             : noEffectRetryReady
-              ? "NO_EXTERNAL_EFFECTS_CHECKPOINT"
+              ? "NO_EXTERNAL_EFFECTS_AND_ATTEMPT_COVERAGE_VERIFIED"
               : journalRetryReady
-                ? "ALL_EFFECTS_RECONCILED_AND_PLAN_COVERAGE_PORT_CONFIGURED"
+                ? "ALL_EFFECTS_AND_DOCKER_EXECUTIONS_COVERED_BY_PLAN_VERIFIER"
                 : "TASK_OR_EFFECT_STATE_NOT_PROVEN_RETRY_SAFE"
         }),
         confirmed_complete: Object.freeze({
@@ -617,12 +644,6 @@ export function createProjectTaskRecoveryCoordinator({
           );
 
       if (command.decision === "safe_to_retry") {
-        if (context.dockerExecutions.length > 0) {
-          throw new ProjectTaskRecoveryCoordinatorError(
-            "Docker test executions have writable task-worktree access and are not covered by the filesystem Effect Journal; automatic retry is denied until an independent whole-task recovery proof exists.",
-            "PROJECT_TASK_RECOVERY_DOCKER_EXECUTION_HISTORY_NOT_RETRY_SAFE"
-          );
-        }
         if (context.task.attempt >= context.task.maxAttempts) {
           throw new ProjectTaskRecoveryCoordinatorError(
             "Task exhausted maxAttempts and cannot be requeued.",
@@ -636,6 +657,50 @@ export function createProjectTaskRecoveryCoordinator({
               "PROJECT_TASK_RECOVERY_NO_EFFECT_BOUNDARY_UNPROVEN"
             );
           }
+          if (attemptCoverageVerifier === undefined) {
+            throw new ProjectTaskRecoveryCoordinatorError(
+              "A no_external_effects checkpoint can become stale within the same task attempt. An independent verifier must cover every executor and Docker execution after that checkpoint before retry.",
+              "PROJECT_TASK_RECOVERY_ATTEMPT_COVERAGE_VERIFIER_REQUIRED"
+            );
+          }
+          let proof;
+          try {
+            proof = await attemptCoverageVerifier.verifyNoEffectAttempt({
+              projectRef,
+              taskRef: command.taskRef,
+              manifestDigest: context.task.manifestDigest,
+              attempt: context.task.attempt,
+              task: context.task,
+              plans: context.plans,
+              effects: [],
+              dockerExecutions: context.dockerExecutions,
+              taskStoreRevision: context.taskStoreSnapshot.revision,
+              effectJournalRevision: context.effectSnapshot.revision,
+              dockerExecutionJournalRevision: context.dockerSnapshot?.revision ?? null
+            });
+          } catch {
+            throw new ProjectTaskRecoveryCoordinatorError(
+              "Independent no-effect attempt verification failed.",
+              "PROJECT_TASK_RECOVERY_ATTEMPT_COVERAGE_UNVERIFIED"
+            );
+          }
+          if (!hasOnlyDataKeys(proof, [
+            "contractVersion", "projectRef", "taskRef", "manifestDigest",
+            "attempt", "noUnaccountedEffects", "evidenceRef"
+          ]) ||
+              proof.contractVersion !== "cormia.task-recovery-no-effect-attempt/0.1" ||
+              proof.projectRef !== projectRef ||
+              proof.taskRef !== command.taskRef ||
+              proof.manifestDigest !== context.task.manifestDigest ||
+              proof.attempt !== context.task.attempt ||
+              proof.noUnaccountedEffects !== true ||
+              !isText(proof.evidenceRef, 512)) {
+            throw new ProjectTaskRecoveryCoordinatorError(
+              "Independent no-effect attempt coverage proof is invalid or denies retry.",
+              "PROJECT_TASK_RECOVERY_ATTEMPT_COVERAGE_UNVERIFIED"
+            );
+          }
+          verifierEvidence.push(proof.evidenceRef);
         } else {
           if (!effects.every(item => item.state === "safe_to_retry")) {
             throw new ProjectTaskRecoveryCoordinatorError(
@@ -658,6 +723,7 @@ export function createProjectTaskRecoveryCoordinator({
               attempt: context.task.attempt,
               task: context.task,
               plans: context.plans,
+              dockerExecutions: context.dockerExecutions,
               effects: effects.map(item => Object.freeze({
                 intent: item.intent,
                 terminal: item.terminal,
