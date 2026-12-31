@@ -196,6 +196,50 @@ test("one registry routes tasks to isolated project runtimes without caller-sele
   ]);
 });
 
+test("registry rejects execution when the requested attempt differs from the prepared plan", async () => {
+  const dispatches = [];
+  const runtime = makeRuntime({
+    projectRef: PROJECT_A,
+    taskRef: TASK_A,
+    manifestDigest: DIGEST_A,
+    planRef: "plan:attempt-bound",
+    dispatches
+  });
+  const routeMap = new Map([
+    [TASK_A, route(TASK_A, PROJECT_A, DIGEST_A, ROUTE_A)]
+  ]);
+  const registry = makeRegistry({
+    routeMap,
+    runtimes: [{ projectRef: PROJECT_A, runtime }]
+  });
+
+  const prepared = await registry.prepareTaskPlan({
+    taskRef: TASK_A,
+    proposal: proposal(),
+    attempt: 1
+  });
+  assert.equal(prepared.accepted, true);
+
+  const mismatched = await registry.executeTaskPlan({
+    taskRef: TASK_A,
+    planRef: prepared.planRef,
+    expectedPlanDigest: prepared.planDigest,
+    attempt: 2
+  });
+  assert.equal(mismatched.executed, false);
+  assert.equal(mismatched.reason, "REGISTRY_PLAN_BINDING_MISMATCH");
+  assert.deepEqual(dispatches, []);
+
+  const matching = await registry.executeTaskPlan({
+    taskRef: TASK_A,
+    planRef: prepared.planRef,
+    expectedPlanDigest: prepared.planDigest,
+    attempt: 1
+  });
+  assert.equal(matching.executed, true);
+  assert.equal(dispatches.length, 1);
+});
+
 test("registry retains terminal status until the Supervisor supplies durable evidence", async () => {
   let sequence = 0;
   const dispatches = [];
