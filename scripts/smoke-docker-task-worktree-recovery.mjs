@@ -338,7 +338,10 @@ async function workerMode() {
   const journal = createDockerTaskExecutionJournal({ journalPath, projectRef: PROJECT_REF });
   const runner = createDockerTaskWorktreeTestRunner({
     executionJournal: journal,
-    dockerContext: process.env.CORMIA_DOCKER_FAULT_CONTEXT ?? "default"
+    dockerContext: process.env.CORMIA_DOCKER_FAULT_CONTEXT ?? "default",
+    // Detached run skips attach/wait streaming so the fault shim can hold the
+    // CLI precisely at the real Engine's start acknowledgement boundary.
+    detached: true
   });
   await runner.run({
     profile: {
