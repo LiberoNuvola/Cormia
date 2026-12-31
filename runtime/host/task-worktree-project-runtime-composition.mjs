@@ -816,6 +816,7 @@ export function createTaskWorktreeProjectRuntimeComposition(options = {}) {
       createTaskRecoveryCoordinator: ({
         taskStore,
         executionFenceProvider,
+        attemptCoverageVerifier,
         planCoverageVerifier,
         taskCompletionVerifier
       } = {}) => createProjectTaskRecoveryCoordinator({
@@ -824,6 +825,7 @@ export function createTaskWorktreeProjectRuntimeComposition(options = {}) {
         effectJournal,
         ...(dockerExecutionJournal === undefined ? {} : { dockerExecutionJournal }),
         executionFenceProvider,
+        ...(attemptCoverageVerifier === undefined ? {} : { attemptCoverageVerifier }),
         ...(planCoverageVerifier === undefined ? {} : { planCoverageVerifier }),
         ...(taskCompletionVerifier === undefined ? {} : { taskCompletionVerifier })
       })
