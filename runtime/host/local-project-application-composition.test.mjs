@@ -361,7 +361,7 @@ test("outer host composition wires durable Task Store → Supervisor → Runtime
 
 
 
-test("outer composition wires the exact host Attempt Activity Journal and records Supervisor plus Broker lifecycle", async () => {
+test("outer composition wires the exact host Attempt Activity Journal and records Supervisor lifecycle with the host runtime adapter", async () => {
   const journal = fakeAttemptActivityJournal(PROJECT_REF);
   const harness = await makeHarness({ attemptActivityJournal: journal });
   try {
@@ -374,12 +374,7 @@ test("outer composition wires the exact host Attempt Activity Journal and record
     const cycle = await harness.composition.supervisor.runCycle();
     assert.equal(cycle.results[0].state, "completed");
     assert.deepEqual(journal.calls.map(item => item.kind), [
-      "attempt_opened",
-      "capability_invocation_intended",
-      "capability_invocation_dispatched",
-      "capability_invocation_settled",
-      "activity_reconciled",
-      "attempt_closed"
+      "attempt_opened", "attempt_closed"
     ]);
     assert.deepEqual(journal.calls[0].command, {
       taskRef: TASK_REF,
@@ -391,20 +386,7 @@ test("outer composition wires the exact host Attempt Activity Journal and record
       actorRef: "actor:host-root-test",
       reasonCode: "SUPERVISOR_TASK_ATTEMPT_OPENED"
     });
-    const intent = journal.calls[1].command;
-    assert.equal(intent.taskRef, TASK_REF);
-    assert.equal(intent.manifestDigest, MANIFEST_DIGEST);
-    assert.equal(intent.attempt, 1);
-    assert.equal(intent.stepRef, "step:1");
-    assert.equal(intent.operation, "workspace.read");
-    assert.equal(intent.effectClass, "read_observation");
-    assert.match(intent.activityRef, /^activity:/);
-    assert.equal(journal.calls[2].command.activityRef, intent.activityRef);
-    assert.equal(journal.calls[3].command.activityRef, intent.activityRef);
-    assert.equal(journal.calls[3].command.invocationOutcome, "returned");
-    assert.equal(journal.calls[4].command.activityRef, intent.activityRef);
-    assert.equal(journal.calls[4].command.effectDisposition, "unknown");
-    const closed = journal.calls[5].command;
+    const closed = journal.calls[1].command;
     assert.equal(closed.taskRef, TASK_REF);
     assert.equal(closed.attempt, 1);
     assert.equal(closed.taskState, "completed");
