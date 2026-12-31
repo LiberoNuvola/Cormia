@@ -493,7 +493,8 @@ export function createProjectSupervisor({
       executePlan: (planRef, expectedPlanDigest) => runtimeRegistry.executeTaskPlan({
         taskRef: task.taskRef,
         planRef,
-        expectedPlanDigest
+        expectedPlanDigest,
+        attempt: task.attempt
       }),
       checkpoint: async ({ checkpointRef, effectBoundary, evidenceRefs = [], reasonCode = "task_checkpointed" }) =>
         mutateWithRevision(registration, "checkpoint", {
