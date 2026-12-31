@@ -139,6 +139,7 @@ test("journal records a complete invocation trace, replays its hash chain and su
   assert.equal(snapshot.revision, 6);
   assert.equal(snapshot.eventCount, 6);
   assert.equal(snapshot.outstandingActivityCount, 0);
+  assert.equal(snapshot.unknownEffectDispositionCount, 1);
   assert.equal(snapshot.attempts.length, 1);
   assert.equal(snapshot.attempts[0].status, "closed");
   assert.equal(snapshot.attempts[0].activities[0].executionState, "reconciled");
@@ -215,6 +216,15 @@ test("an intent-only invocation can be reconciled as not dispatched after interr
     taskRef: TASK, manifestDigest: MANIFEST, attempt: 1,
     actorRef: ACTOR, reasonCode: "WORKER_PROCESS_EXITED"
   });
+  await assert.rejects(
+    f.journal.recordActivityReconciliation({
+      taskRef: TASK, manifestDigest: MANIFEST, attempt: 1,
+      activityRef: invocation().activityRef, dispatchStatus: "not_dispatched",
+      effectDisposition: "unknown", evidenceRefs: [],
+      actorRef: ACTOR, reasonCode: "unsupported_dispatch_assertion"
+    }),
+    error => error.code === "TASK_ACTIVITY_DISPATCH_RECONCILIATION_EVIDENCE_REQUIRED"
+  );
   await f.journal.recordActivityReconciliation({
     taskRef: TASK, manifestDigest: MANIFEST, attempt: 1,
     activityRef: invocation().activityRef, dispatchStatus: "not_dispatched",
