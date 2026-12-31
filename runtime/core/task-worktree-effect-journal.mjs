@@ -328,7 +328,7 @@ async function acquireLock(lockPath, timeoutMs) {
   }
 }
 
-async function readEventsUnlocked(journalPath, projectRef) {
+async function readEventsUnlocked(journalPath, projectRef, maxEvents = MAX_EVENTS) {
   const exists = await assertSafeJournalFile(journalPath);
   if (!exists) return [];
   const bytes = await readFile(journalPath);
@@ -341,7 +341,7 @@ async function readEventsUnlocked(journalPath, projectRef) {
   const lines = text.split("\n");
   if (lines.at(-1) !== "") throw new TaskWorktreeEffectJournalCorruptionError("Effect journal tail is malformed.");
   lines.pop();
-  if (lines.length > MAX_EVENTS) {
+  if (lines.length > maxEvents) {
     throw new TaskWorktreeEffectJournalError("Effect journal event cap reached.", "TASK_EFFECT_JOURNAL_CAPACITY_REACHED");
   }
   const events = lines.map((line, index) => {
@@ -424,16 +424,19 @@ export function createTaskWorktreeEffectJournal({
   projectRef,
   clock = () => new Date(),
   idFactory = randomUUID,
-  lockTimeoutMs = DEFAULT_LOCK_TIMEOUT_MS
+  lockTimeoutMs = DEFAULT_LOCK_TIMEOUT_MS,
+  maxEvents = MAX_EVENTS
 } = {}) {
   if (typeof journalPath !== "string" || !path.isAbsolute(journalPath) ||
       !isText(projectRef, 512) ||
       typeof clock !== "function" || typeof idFactory !== "function" ||
-      !Number.isSafeInteger(lockTimeoutMs) || lockTimeoutMs < 100 || lockTimeoutMs > 30_000) {
+      !Number.isSafeInteger(lockTimeoutMs) || lockTimeoutMs < 100 || lockTimeoutMs > 30_000 ||
+      !Number.isSafeInteger(maxEvents) || maxEvents < 2 || maxEvents > MAX_EVENTS) {
     throw new TypeError("Task Worktree Effect Journal host configuration is invalid.");
   }
   const absolutePath = path.resolve(journalPath);
   const lockPath = absolutePath + ".lock";
+  const eventLimit = maxEvents;
 
   async function withLock(callback) {
     await ensureJournalDirectory(absolutePath);
@@ -443,7 +446,7 @@ export function createTaskWorktreeEffectJournal({
   }
 
   async function loadUnlocked() {
-    const events = await readEventsUnlocked(absolutePath, projectRef);
+    const events = await readEventsUnlocked(absolutePath, projectRef, eventLimit);
     return { events, state: replay(events, projectRef) };
   }
 
@@ -482,7 +485,7 @@ export function createTaskWorktreeEffectJournal({
           .filter(effect => effect.terminal === null).length;
         // Every admitted intent reserves one future terminal journal record.
         // This keeps an already-performed filesystem effect reconcilable at cap.
-        if (loaded.events.length + pendingEffectCount + 2 > MAX_EVENTS) {
+        if (loaded.events.length + pendingEffectCount + 2 > eventLimit) {
           throw new TaskWorktreeEffectJournalError(
             "Effect journal has no capacity for a new intent and its terminal receipt.",
             "TASK_EFFECT_JOURNAL_CAPACITY_REACHED"
@@ -500,7 +503,7 @@ export function createTaskWorktreeEffectJournal({
           relativePath: command.relativePath,
           beforeSha256: command.beforeSha256,
           afterSha256: command.afterSha256
-        });
+        }, eventLimit);
       });
     },
     async recordOutcome(command) {
@@ -541,7 +544,7 @@ export function createTaskWorktreeEffectJournal({
           stepRef: command.stepRef,
           observedSha256: command.observedSha256,
           evidenceRef: command.evidenceRef
-        });
+        }, eventLimit);
       });
     },
     async recordReconciliation(command) {
@@ -594,7 +597,7 @@ export function createTaskWorktreeEffectJournal({
           classification: command.classification,
           observationStatus: command.observationStatus,
           evidenceRef: command.evidenceRef
-        });
+        }, eventLimit);
       });
     },
     async verifyAppliedEvidence(command) {
@@ -699,11 +702,11 @@ export function createTaskWorktreeEffectJournal({
     }
   });
 
-  async function appendWhileLocked(command, loaded, eventType, intent) {
+  async function appendWhileLocked(command, loaded, eventType, intent, eventLimit = MAX_EVENTS) {
     const eventId = command.eventId ?? idFactory();
     if (!isText(eventId, 512)) throw new TypeError("Effect journal idFactory returned an invalid eventId.");
     const occurredAt = command.occurredAt ?? nowIso(clock);
-    if (loaded.events.length >= MAX_EVENTS) {
+    if (loaded.events.length >= eventLimit) {
       throw new TaskWorktreeEffectJournalError("Effect journal reached its event cap.", "TASK_EFFECT_JOURNAL_CAPACITY_REACHED");
     }
     const event = {
