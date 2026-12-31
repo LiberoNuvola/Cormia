@@ -609,7 +609,7 @@ test("Docker runner terminates when the task resource lease is revoked", async (
       profile: { ...PROFILE, maxRuntimeMs: 8_000 },
       assertResourceActive() {
         checks += 1;
-        if (checks >= 3) throw new Error("revoked");
+        if (checks >= 4) throw new Error("revoked");
         return true;
       }
     }), error => error.code === "TEST_RESOURCE_LEASE_LOST");
