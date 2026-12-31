@@ -44,7 +44,33 @@ const STEP_KEYS = Object.freeze([
   ...AUTHORIZATION_FIELDS
 ]);
 
-export class PlanExecuteBrokerError extends Error {
+
+const ATTEMPT_ACTIVITY_EFFECT_CLASSES = Object.freeze({
+  "workspace.list": "read_observation",
+  "workspace.read": "read_observation",
+  "workspace.diff": "read_observation",
+  "workspace.verify": "read_observation",
+  "workspace.create": "workspace_mutation",
+  "workspace.replace": "workspace_mutation",
+  "workspace.patch": "workspace_mutation",
+  "workspace.test": "process_container_execution",
+  "workspace.build": "process_container_execution",
+  "git.branch.create": "workspace_mutation",
+  "git.commit.local": "workspace_mutation",
+  "git.push.feature-branch": "remote_mutation",
+  "github.pull-request.create": "remote_mutation",
+  "github.pull-request.update": "remote_mutation"
+});
+
+function attemptActivityEffectClass(operation) {
+  const effectClass = ATTEMPT_ACTIVITY_EFFECT_CLASSES[operation];
+  if (!effectClass) {
+    throw new PlanExecuteBrokerError("ATTEMPT_ACTIVITY_EFFECT_CLASS_UNMAPPED");
+  }
+  return effectClass;
+}
+
+export class PlanExecuteBrokerError extends Error {export class PlanExecuteBrokerError extends Error {
   constructor(code) {
     super(code);
     this.name = "PlanExecuteBrokerError";
@@ -338,6 +364,7 @@ export function createPlanExecuteCapabilityBroker({
   resourceProvider,
   operationAdapters,
   attemptActivityJournal,
+  actorRef = "actor:cormia-plan-execute-capability-broker",
   clock = () => new Date(),
   idFactory = randomUUID,
   maxSteps = DEFAULT_MAX_STEPS,
@@ -379,6 +406,10 @@ export function createPlanExecuteCapabilityBroker({
   }
   if (typeof clock !== "function" || typeof idFactory !== "function") {
     throw new TypeError("clock and idFactory must be trusted host functions.");
+  }
+  if (typeof actorRef !== "string" || actorRef.trim() !== actorRef ||
+      actorRef.length < 1 || actorRef.length > 512) {
+    throw new TypeError("actorRef must be a bounded host-owned reference.");
   }
   if (!Number.isSafeInteger(maxSteps) || maxSteps < 1 || maxSteps > 128 ||
       !Number.isSafeInteger(maxPlanBytes) || maxPlanBytes < 1_024 || maxPlanBytes > 2_000_000 ||
@@ -581,6 +612,9 @@ export function createPlanExecuteCapabilityBroker({
         preparedSteps.push({
           stepRef: "step:" + (index + 1),
           operation: proposed.operation,
+          ...(attemptActivityJournal === undefined ? {} : {
+            effectClass: attemptActivityEffectClass(proposed.operation)
+          }),
           authorization: authorizationRequest(proposed),
           input,
           adapter
@@ -658,6 +692,19 @@ export function createPlanExecuteCapabilityBroker({
       return { executed: false, state: "BLOCKED", reason: "PLAN_DIGEST_MISMATCH" };
     }
 
+    if (attemptActivityJournal && record.attempt === null) {
+      record.state = "FAILED";
+      return Object.freeze({
+        executed: false,
+        state: "BLOCKED",
+        planRef: record.planRef,
+        planDigest: record.planDigest,
+        reason: "ATTEMPT_ACTIVITY_ATTEMPT_BINDING_REQUIRED",
+        completedStepCount: 0,
+        dispatchedStepCount: 0
+      });
+    }
+
     // This synchronous state change fences concurrent and duplicate requests
     // before the first await or any external side effect.
     record.state = "EXECUTING";
@@ -715,10 +762,36 @@ export function createPlanExecuteCapabilityBroker({
             leaseContext.assertActive();
           }
 
-          // Count the adapter boundary before entering user/project code.
-          // A denied Resource Provider that never calls dispatch leaves this at zero.
-          dispatchedStepCount += 1;
-          const result = await step.adapter.execute(Object.freeze({
+          const activity = attemptActivityJournal === undefined ? null : {
+            activityRef: "activity:" + record.planRef + ":" + step.stepRef,
+            taskRef: record.task.taskId,
+            manifestDigest: record.task.manifestDigest,
+            attempt: record.attempt,
+            actorRef,
+            resourceRef: requirement.required ? requirement.offerId : null,
+            leaseRef: leaseContext?.lease?.leaseId ?? null
+          };
+
+          // The write-ahead intent follows the last authority/lease checks and
+          // is durable before the adapter function is entered.
+          if (activity) {
+            try {
+              await attemptActivityJournal.recordInvocationIntent({
+                ...activity,
+                planRef: record.planRef,
+                planDigest: record.planDigest,
+                stepRef: step.stepRef,
+                capabilityRef: "operation-adapter:" + step.operation,
+                operation: step.operation,
+                effectClass: step.effectClass,
+                reasonCode: "BROKER_CAPABILITY_INVOCATION_INTENDED"
+              });
+            } catch {
+              throw new PlanExecuteBrokerError("ATTEMPT_ACTIVITY_INTENT_APPEND_FAILED");
+            }
+          }
+
+          const adapterContext = Object.freeze({
             taskRef: record.task.taskId,
             manifestDigest: record.task.manifestDigest,
             planRef: record.planRef,
@@ -737,8 +810,98 @@ export function createPlanExecuteCapabilityBroker({
               typeof leaseContext.assertActive === "function"
               ? leaseContext.assertActive
               : () => true
-          }));
-          return deepFreeze(copyJsonData(result, { maxBytes: maxResultBytes }));
+          });
+
+          // Count the boundary and invoke the adapter before writing the
+          // dispatched receipt: the receipt therefore never claims a dispatch
+          // that did not cross into adapter code.
+          dispatchedStepCount += 1;
+          let adapterPromise;
+          let synchronousAdapterError = null;
+          try {
+            adapterPromise = step.adapter.execute(adapterContext);
+          } catch (error) {
+            synchronousAdapterError = error;
+          }
+
+          if (activity) {
+            try {
+              await attemptActivityJournal.recordInvocationDispatched({
+                taskRef: activity.taskRef,
+                manifestDigest: activity.manifestDigest,
+                attempt: activity.attempt,
+                activityRef: activity.activityRef,
+                actorRef,
+                reasonCode: "BROKER_CAPABILITY_INVOCATION_DISPATCHED"
+              });
+            } catch {
+              // The adapter may already be running. Drain its promise to avoid
+              // an unobserved rejection, but leave the durable intent open.
+              try { await adapterPromise; } catch {}
+              throw new PlanExecuteBrokerError("ATTEMPT_ACTIVITY_DISPATCH_APPEND_FAILED");
+            }
+          }
+
+          async function recordSettledAndUnknown(invocationOutcome, resultDigest) {
+            if (!activity) return;
+            try {
+              await attemptActivityJournal.recordInvocationSettled({
+                taskRef: activity.taskRef,
+                manifestDigest: activity.manifestDigest,
+                attempt: activity.attempt,
+                activityRef: activity.activityRef,
+                invocationOutcome,
+                resultDigest,
+                actorRef,
+                reasonCode: invocationOutcome === "returned"
+                  ? "BROKER_CAPABILITY_INVOCATION_RETURNED"
+                  : "BROKER_CAPABILITY_INVOCATION_THROWN"
+              });
+            } catch {
+              throw new PlanExecuteBrokerError("ATTEMPT_ACTIVITY_SETTLEMENT_APPEND_FAILED");
+            }
+            try {
+              await attemptActivityJournal.recordActivityReconciliation({
+                taskRef: activity.taskRef,
+                manifestDigest: activity.manifestDigest,
+                attempt: activity.attempt,
+                activityRef: activity.activityRef,
+                dispatchStatus: "dispatched",
+                effectDisposition: "unknown",
+                evidenceRefs: [],
+                actorRef,
+                reasonCode: "BROKER_ACTIVITY_EFFECT_REMAINS_UNKNOWN"
+              });
+            } catch {
+              throw new PlanExecuteBrokerError("ATTEMPT_ACTIVITY_UNKNOWN_CLASSIFICATION_APPEND_FAILED");
+            }
+          }
+
+          if (synchronousAdapterError !== null) {
+            await recordSettledAndUnknown("threw", null);
+            throw synchronousAdapterError;
+          }
+
+          let adapterValue;
+          try {
+            adapterValue = await adapterPromise;
+          } catch (error) {
+            await recordSettledAndUnknown("threw", null);
+            throw error;
+          }
+
+          let normalizedResult;
+          try {
+            normalizedResult = deepFreeze(copyJsonData(adapterValue, { maxBytes: maxResultBytes }));
+          } catch (error) {
+            // The adapter returned, but its value cannot be admitted as a
+            // bounded JSON result. Persist the return observation first.
+            await recordSettledAndUnknown("returned", null);
+            throw error;
+          }
+
+          await recordSettledAndUnknown("returned", digest(normalizedResult));
+          return normalizedResult;
         };
 
         let result;

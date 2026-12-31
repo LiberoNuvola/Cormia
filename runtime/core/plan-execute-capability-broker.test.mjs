@@ -1,5 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { createTaskAttemptActivityJournal } from "./task-attempt-activity-journal.mjs";
 
 import { createTrustedProjectResolver } from "./trusted-project-context-resolver.mjs";
 import {
@@ -268,6 +272,8 @@ function fixture({
   requirement = { required: false },
   resourceProvider,
   adapterOverrides = {},
+  attemptActivityJournal,
+  actorRef,
   maxPlanRecords = 10_000,
   idFactory = (() => {
     let counter = 0;
@@ -333,6 +339,8 @@ function fixture({
     resourceAdmissionProvider,
     resourceProvider,
     operationAdapters,
+    ...(attemptActivityJournal === undefined ? {} : { attemptActivityJournal }),
+    ...(actorRef === undefined ? {} : { actorRef }),
     clock: () => state.now,
     idFactory,
     maxPlanRecords
@@ -341,7 +349,54 @@ function fixture({
   return { broker, state };
 }
 
-test("PLAN validates an inert proposal without dispatch; EXECUTE dispatches only through the host adapter", async () => {
+
+async function withOpenedAttemptActivityJournal(run) {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "cormia-broker-activity-"));
+  const journalPath = path.join(directory, "attempt-activity.ndjson");
+  const actorRef = "actor:cormia-plan-execute-capability-broker";
+  const journal = createTaskAttemptActivityJournal({
+    journalPath,
+    projectRef: PROJECT_REF,
+    clock: () => new Date(NOW)
+  });
+  await journal.recordAttemptOpened({
+    taskRef: "task:broker-test-1",
+    manifestDigest: MANIFEST_DIGEST,
+    attempt: 1,
+    workerRef: "worker:broker-test-1",
+    executorArtifactDigest: null,
+    capabilityCatalogDigest: null,
+    actorRef: "actor:cormia-project-supervisor",
+    reasonCode: "SUPERVISOR_TASK_ATTEMPT_OPENED"
+  });
+  try {
+    await run({ journal, actorRef, directory });
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+}
+
+function observingAttemptActivityJournal(journal, order, failMethod = null) {
+  const wrap = method => async command => {
+    if (failMethod === method) {
+      throw Object.assign(new Error("synthetic journal append failure"), {
+        code: "TEST_" + method.toUpperCase() + "_FAILED"
+      });
+    }
+    const result = await journal[method](command);
+    order.push("journal:" + method);
+    return result;
+  };
+  return Object.freeze({
+    ...journal,
+    recordInvocationIntent: wrap("recordInvocationIntent"),
+    recordInvocationDispatched: wrap("recordInvocationDispatched"),
+    recordInvocationSettled: wrap("recordInvocationSettled"),
+    recordActivityReconciliation: wrap("recordActivityReconciliation")
+  });
+}
+
+test("PLAN validates an inert proposal without dispatch; EXECUTE dispatches only through the host adapter", async () => {test("PLAN validates an inert proposal without dispatch; EXECUTE dispatches only through the host adapter", async () => {
   const { broker, state } = fixture();
   const prepared = await broker.preparePlan({
     taskRef: "task:broker-test-1",
@@ -855,4 +910,236 @@ test("Task Manifest projection cannot change after PLAN even when task ID is unc
   assert.equal(executed.executed, false);
   assert.equal(executed.reason, "TASK_AUTHORITY_CHANGED");
   assert.equal(state.dispatches.length, 0);
+});
+
+
+test("B4 records intent before adapter entry, dispatch after entry, settlement and an explicit unknown effect disposition", async () => {
+  await withOpenedAttemptActivityJournal(async ({ journal, actorRef }) => {
+    const order = [];
+    const observed = observingAttemptActivityJournal(journal, order);
+    const { broker } = fixture({ attemptActivityJournal: observed, actorRef });
+    const prepared = await broker.preparePlan({
+      taskRef: "task:broker-test-1",
+      attempt: 1,
+      proposal: proposal([readStep()])
+    });
+    assert.equal(prepared.accepted, true);
+    const originalFixture = broker;
+    const statusBefore = originalFixture.getPlanStatus(prepared.planRef);
+    assert.equal(statusBefore.state, "READY");
+
+    // The default adapter is replaced by an explicit adapter so its entry is
+    // ordered against durable journal appends.
+    const tracked = fixture({
+      attemptActivityJournal: observed,
+      actorRef,
+      adapterOverrides: {
+        "workspace.read": {
+          validateInput(input) { return input; },
+          async execute(context) {
+            order.push("adapter:entered");
+            assert.equal(context.attempt, 1);
+            return { observed: true, taskRef: context.taskRef };
+          }
+        }
+      }
+    });
+    const plan = await tracked.broker.preparePlan({
+      taskRef: "task:broker-test-1",
+      attempt: 1,
+      proposal: proposal([readStep()])
+    });
+    const executed = await tracked.broker.executePlan({
+      planRef: plan.planRef,
+      expectedPlanDigest: plan.planDigest
+    });
+    assert.equal(executed.executed, true);
+    assert.deepEqual(order, [
+      "adapter:entered",
+      "journal:recordInvocationIntent",
+      "journal:recordInvocationDispatched",
+      "journal:recordInvocationSettled",
+      "journal:recordActivityReconciliation"
+    ].slice(1, 5));
+    const attempt = await journal.getAttempt({ taskRef: "task:broker-test-1", attempt: 1 });
+    assert.equal(attempt.activities.length, 1);
+    assert.equal(attempt.activities[0].intent.planRef, plan.planRef);
+    assert.equal(attempt.activities[0].intent.stepRef, "step:1");
+    assert.equal(attempt.activities[0].intent.operation, "workspace.read");
+    assert.equal(attempt.activities[0].intent.effectClass, "read_observation");
+    assert.equal(attempt.activities[0].intent.capabilityRef, "operation-adapter:workspace.read");
+    assert.ok(attempt.activities[0].dispatched);
+    assert.equal(attempt.activities[0].settled.invocationOutcome, "returned");
+    assert.equal(attempt.activities[0].reconciliation.dispatchStatus, "dispatched");
+    assert.equal(attempt.activities[0].reconciliation.effectDisposition, "unknown");
+    assert.equal((await journal.read()).unknownEffectDispositionCount, 1);
+    assert.equal((await journal.read()).outstandingActivityCount, 0);
+  });
+});
+
+test("B4 refuses to dispatch a plan without a persisted Supervisor attempt binding", async () => {
+  await withOpenedAttemptActivityJournal(async ({ journal, actorRef }) => {
+    let adapterCalls = 0;
+    const { broker } = fixture({
+      attemptActivityJournal: journal,
+      actorRef,
+      adapterOverrides: {
+        "workspace.read": {
+          validateInput(input) { return input; },
+          async execute() { adapterCalls += 1; return { ok: true }; }
+        }
+      }
+    });
+    const prepared = await broker.preparePlan({
+      taskRef: "task:broker-test-1",
+      proposal: proposal([readStep()])
+    });
+    assert.equal(prepared.accepted, true);
+    const result = await broker.executePlan({
+      planRef: prepared.planRef,
+      expectedPlanDigest: prepared.planDigest
+    });
+    assert.equal(result.executed, false);
+    assert.equal(result.reason, "ATTEMPT_ACTIVITY_ATTEMPT_BINDING_REQUIRED");
+    assert.equal(adapterCalls, 0);
+    assert.equal((await journal.getAttempt({taskRef:"task:broker-test-1",attempt:1})).activities.length,0);
+  });
+});
+
+test("B4 intent append failure prevents adapter entry", async () => {
+  await withOpenedAttemptActivityJournal(async ({ journal, actorRef }) => {
+    let adapterCalls=0;
+    const observed=observingAttemptActivityJournal(journal,[],"recordInvocationIntent");
+    const {broker}=fixture({
+      attemptActivityJournal:observed,actorRef,
+      adapterOverrides:{"workspace.read":{
+        validateInput(input){return input;},
+        async execute(){adapterCalls++;return {ok:true};}
+      }}
+    });
+    const plan=await broker.preparePlan({taskRef:"task:broker-test-1",attempt:1,proposal:proposal([readStep()])});
+    const result=await broker.executePlan({planRef:plan.planRef,expectedPlanDigest:plan.planDigest});
+    assert.equal(result.executed,false);
+    assert.equal(result.reason,"ATTEMPT_ACTIVITY_INTENT_APPEND_FAILED");
+    assert.equal(adapterCalls,0);
+    assert.equal((await journal.getAttempt({taskRef:"task:broker-test-1",attempt:1})).activities.length,0);
+  });
+});
+
+test("B4 dispatch append failure leaves the already-entered adapter activity unresolved", async () => {
+  await withOpenedAttemptActivityJournal(async ({ journal, actorRef }) => {
+    let adapterCalls=0;
+    const observed=observingAttemptActivityJournal(journal,[],"recordInvocationDispatched");
+    const {broker}=fixture({
+      attemptActivityJournal:observed,actorRef,
+      adapterOverrides:{"workspace.read":{
+        validateInput(input){return input;},
+        async execute(){adapterCalls++;return {ok:true};}
+      }}
+    });
+    const plan=await broker.preparePlan({taskRef:"task:broker-test-1",attempt:1,proposal:proposal([readStep()])});
+    const result=await broker.executePlan({planRef:plan.planRef,expectedPlanDigest:plan.planDigest});
+    assert.equal(result.executed,false);
+    assert.equal(result.reason,"ATTEMPT_ACTIVITY_DISPATCH_APPEND_FAILED");
+    assert.equal(adapterCalls,1);
+    const attempt=await journal.getAttempt({taskRef:"task:broker-test-1",attempt:1});
+    assert.equal(attempt.activities.length,1);
+    assert.equal(attempt.activities[0].dispatched,null);
+    assert.equal(attempt.activities[0].settled,null);
+    assert.equal(attempt.activities[0].reconciliation,null);
+    assert.equal((await journal.read()).outstandingActivityCount,1);
+  });
+});
+
+test("B4 settlement append failure retains the dispatched activity as unresolved", async () => {
+  await withOpenedAttemptActivityJournal(async ({ journal, actorRef }) => {
+    let adapterCalls=0;
+    const observed=observingAttemptActivityJournal(journal,[],"recordInvocationSettled");
+    const {broker}=fixture({
+      attemptActivityJournal:observed,actorRef,
+      adapterOverrides:{"workspace.read":{
+        validateInput(input){return input;},
+        async execute(){adapterCalls++;return {ok:true};}
+      }}
+    });
+    const plan=await broker.preparePlan({taskRef:"task:broker-test-1",attempt:1,proposal:proposal([readStep()])});
+    const result=await broker.executePlan({planRef:plan.planRef,expectedPlanDigest:plan.planDigest});
+    assert.equal(result.executed,false);
+    assert.equal(result.reason,"ATTEMPT_ACTIVITY_SETTLEMENT_APPEND_FAILED");
+    assert.equal(adapterCalls,1);
+    const attempt=await journal.getAttempt({taskRef:"task:broker-test-1",attempt:1});
+    assert.ok(attempt.activities[0].dispatched);
+    assert.equal(attempt.activities[0].settled,null);
+    assert.equal(attempt.activities[0].reconciliation,null);
+    assert.equal((await journal.read()).outstandingActivityCount,1);
+  });
+});
+
+test("B4 records thrown adapter invocation as settled-but-effect-unknown", async () => {
+  await withOpenedAttemptActivityJournal(async ({ journal, actorRef }) => {
+    const {broker}=fixture({
+      attemptActivityJournal:journal,actorRef,
+      adapterOverrides:{"workspace.read":{
+        validateInput(input){return input;},
+        async execute(){throw Object.assign(new Error("adapter threw"),{code:"TEST_ADAPTER_THROWN"});}
+      }}
+    });
+    const plan=await broker.preparePlan({taskRef:"task:broker-test-1",attempt:1,proposal:proposal([readStep()])});
+    const result=await broker.executePlan({planRef:plan.planRef,expectedPlanDigest:plan.planDigest});
+    assert.equal(result.executed,false);
+    assert.equal(result.reason,"TEST_ADAPTER_THROWN");
+    const activity=(await journal.getAttempt({taskRef:"task:broker-test-1",attempt:1})).activities[0];
+    assert.ok(activity.dispatched);
+    assert.equal(activity.settled.invocationOutcome,"threw");
+    assert.equal(activity.settled.resultDigest,null);
+    assert.equal(activity.reconciliation.effectDisposition,"unknown");
+    assert.equal((await journal.read()).unknownEffectDispositionCount,1);
+  });
+});
+
+test("B4 classifies every plan step and uses distinct stable activity references", async () => {
+  await withOpenedAttemptActivityJournal(async ({ journal, actorRef }) => {
+    const {broker}=fixture({attemptActivityJournal:journal,actorRef});
+    const plan=await broker.preparePlan({
+      taskRef:"task:broker-test-1",attempt:1,
+      proposal:proposal([readStep(),readStep({relativePath:"src/other.mjs"})])
+    });
+    assert.equal(plan.accepted,true);
+    const result=await broker.executePlan({planRef:plan.planRef,expectedPlanDigest:plan.planDigest});
+    assert.equal(result.executed,true);
+    const attempt=await journal.getAttempt({taskRef:"task:broker-test-1",attempt:1});
+    assert.deepEqual(attempt.activities.map(x=>x.intent.activityRef),[
+      "activity:"+plan.planRef+":step:1",
+      "activity:"+plan.planRef+":step:2"
+    ]);
+    assert.deepEqual(attempt.activities.map(x=>x.intent.stepRef),["step:1","step:2"]);
+  });
+});
+
+test("B4 refuses an unmapped adapter effect class before creating an executable plan", async () => {
+  await withOpenedAttemptActivityJournal(async ({ journal, actorRef }) => {
+    const {broker}=fixture({
+      attemptActivityJournal:journal,
+      actorRef,
+      adapterOverrides: {
+        "workspace.read": undefined
+      }
+    });
+    // The operation registry remains validated as host-owned and does not
+    // accept undefined adapters; instead use a valid adapter under an
+    // operation whose effect class is not declared by this B4 profile.
+    const unsupported=fixture({
+      attemptActivityJournal:journal,actorRef,
+      adapterOverrides:{ "wallet.sign":{
+        validateInput(input){return input;},
+        async execute(){throw new Error("must not be called");}
+      }}
+    });
+    const result=await unsupported.broker.preparePlan({
+      taskRef:"task:broker-test-1",attempt:1,
+      proposal:proposal([{operation:"wallet.sign",input:{}}])
+    });
+    assert.equal(result.accepted,false);
+    assert.equal(result.reason,"ATTEMPT_ACTIVITY_EFFECT_CLASS_UNMAPPED");
+  });
 });
