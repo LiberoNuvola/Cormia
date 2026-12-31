@@ -982,6 +982,7 @@ export function createDockerTaskExecutionRecoveryAdapter({
             processResult = await processLifecyclePort.terminateDockerCliProcess({
               pid: execution.cliStarted.dockerCliPid,
               contextName: dockerContext,
+              expectedExecutable: path.basename(dockerExecutable),
               executionRef,
               containerName: execution.intent.containerName,
               imageDigest: execution.intent.imageDigest,
