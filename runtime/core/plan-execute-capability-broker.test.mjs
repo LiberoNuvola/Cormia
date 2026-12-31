@@ -396,7 +396,7 @@ function observingAttemptActivityJournal(journal, order, failMethod = null) {
   });
 }
 
-test("PLAN validates an inert proposal without dispatch; EXECUTE dispatches only through the host adapter", async () => {test("PLAN validates an inert proposal without dispatch; EXECUTE dispatches only through the host adapter", async () => {
+test("PLAN validates an inert proposal without dispatch; EXECUTE dispatches only through the host adapter", async () => {
   const { broker, state } = fixture();
   const prepared = await broker.preparePlan({
     taskRef: "task:broker-test-1",
