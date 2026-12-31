@@ -228,7 +228,8 @@ async function makeHarness({
     },
     ...(resourceProvider === undefined ? {} : { resourceProvider }),
     readPolicyProvider,
-    ...(writePolicyProvider === undefined ? {} : { writePolicyProvider, effectJournal }),
+    ...(writePolicyProvider === undefined ? {} : { writePolicyProvider }),
+    ...(effectJournal === undefined ? {} : { effectJournal }),
     ...(executionProfiles === undefined ? {} : {
       executionProfiles,
       ...(selectedTestRunner === undefined ? {} : { testRunner: selectedTestRunner })
@@ -1162,7 +1163,7 @@ test("workspace create rechecks the verified write policy after acquiring the pa
     replaceableFiles: []
   };
   const h = await makeHarness({
-    requestedOperations: ["workspace.create"],
+    requestedOperations: ["workspace.list", "workspace.create"],
     writePolicySequence: [allowed, allowed, allowed, revoked]
   });
   try {
