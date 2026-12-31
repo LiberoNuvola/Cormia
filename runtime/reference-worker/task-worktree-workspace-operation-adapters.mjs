@@ -794,7 +794,6 @@ export function createTaskWorktreeWorkspaceOperationAdapters({
               throw new TaskWorkspaceOperationError("TASK_WORKSPACE_EXPECTED_SHA_MISMATCH");
             }
             const desiredSha256 = sha256(contentBuffer);
-            let effectIdentity = null;
             if (effectJournal) {
               await ensureEffectPathCanProceed(effectJournal, context.taskRef, relativePath);
               effectIdentity = effectJournalCommand(
