@@ -118,6 +118,30 @@ function createDockerApiFaultProxy({
       return;
     }
 
+    // Docker CLI's detached "run" opens its asynchronous wait channel
+    // before issuing ContainerStart. This smoke isolates the start ACK boundary,
+    // so answer only that preparatory wait request locally; the task outcome is
+    // never taken from it and all lifecycle mutations still reach the real Engine.
+    if (request.method === "POST" &&
+        /\\/containers\\/[^/]+\\/wait$/.test(parsed.pathname)) {
+      request.resume();
+      const waitBody = Buffer.from(JSON.stringify({ StatusCode: 0 }), "utf8");
+      trace({
+        phase: "wait_short_circuited",
+        method: request.method,
+        url: request.url,
+        statusCode: 200,
+        response: { StatusCode: 0 }
+      });
+      response.writeHead(200, {
+        "content-type": "application/json",
+        "content-length": String(waitBody.length),
+        "cache-control": "no-store"
+      });
+      response.end(waitBody);
+      return;
+    }
+
     if (request.method === "GET" &&
         parsed.pathname.endsWith("/containers/json") &&
         !hiddenFirstList) {
