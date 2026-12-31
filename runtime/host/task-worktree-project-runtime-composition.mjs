@@ -441,6 +441,22 @@ export function createTaskWorktreeProjectRuntimeComposition(options = {}) {
       typeof baseRef !== "string" || baseRef.length === 0) {
     throw new TypeError("Project, repository, worktree and base references are required.");
   }
+  if (attemptActivityJournal !== undefined &&
+      (attemptActivityJournal.contractVersion !== TASK_ATTEMPT_ACTIVITY_JOURNAL_CONTRACT_VERSION ||
+       attemptActivityJournal.projectRef !== projectRef ||
+       typeof attemptActivityJournal.recordAttemptOpened !== "function" ||
+       typeof attemptActivityJournal.recordAttemptInterrupted !== "function" ||
+       typeof attemptActivityJournal.recordAttemptClosed !== "function" ||
+       typeof attemptActivityJournal.recordInvocationIntent !== "function" ||
+       typeof attemptActivityJournal.recordInvocationDispatched !== "function" ||
+       typeof attemptActivityJournal.recordInvocationSettled !== "function" ||
+       typeof attemptActivityJournal.recordActivityReconciliation !== "function" ||
+       typeof attemptActivityJournal.read !== "function" ||
+       typeof attemptActivityJournal.getAttempt !== "function" ||
+       typeof attemptActivityJournal.listOpenAttempts !== "function" ||
+       typeof attemptActivityJournal.listOutstandingActivities !== "function")) {
+    throw new TypeError("attemptActivityJournal must be a complete port bound to this Project Runtime.");
+  }
   if (!trustedProjectResolver ||
       typeof trustedProjectResolver.createTaskSession !== "function" ||
       !taskAuthorityProvider ||
@@ -451,20 +467,6 @@ export function createTaskWorktreeProjectRuntimeComposition(options = {}) {
       !readPolicyProvider ||
       typeof readPolicyProvider.resolveVerifiedReadPolicy !== "function" ||
       typeof clock !== "function" ||
-      (attemptActivityJournal !== undefined &&
-        (attemptActivityJournal.contractVersion !== TASK_ATTEMPT_ACTIVITY_JOURNAL_CONTRACT_VERSION ||
-         attemptActivityJournal.projectRef !== projectRef ||
-         typeof attemptActivityJournal.recordAttemptOpened !== "function" ||
-         typeof attemptActivityJournal.recordAttemptInterrupted !== "function" ||
-         typeof attemptActivityJournal.recordAttemptClosed !== "function" ||
-         typeof attemptActivityJournal.recordInvocationIntent !== "function" ||
-         typeof attemptActivityJournal.recordInvocationDispatched !== "function" ||
-         typeof attemptActivityJournal.recordInvocationSettled !== "function" ||
-         typeof attemptActivityJournal.recordActivityReconciliation !== "function" ||
-         typeof attemptActivityJournal.read !== "function" ||
-         typeof attemptActivityJournal.getAttempt !== "function" ||
-         typeof attemptActivityJournal.listOpenAttempts !== "function" ||
-         typeof attemptActivityJournal.listOutstandingActivities !== "function")) ||
       (writePolicyProvider !== undefined &&
         (typeof writePolicyProvider?.resolveVerifiedWritePolicy !== "function" ||
          effectJournal?.contractVersion !== "cormia.task-worktree-effect-journal/0.1" ||
