@@ -21,7 +21,7 @@ const AFTER = "replacement bytes\\n";
 const beforeSha = createHash("sha256").update(BEFORE).digest("hex");
 const afterSha = createHash("sha256").update(AFTER).digest("hex");
 
-async function fixture() {
+async function fixture({ maxEvents = undefined } = {}) {
   const directory = await mkdtemp(path.join(os.tmpdir(), "cormia-effect-journal-"));
   const journalPath = path.join(directory, "effects", "project.ndjson");
   let sequence = 0;
@@ -29,7 +29,8 @@ async function fixture() {
     journalPath,
     projectRef: PROJECT,
     clock: () => new Date("2026-12-30T00:00:00.000Z"),
-    idFactory: () => "event:effect-journal:" + (++sequence)
+    idFactory: () => "event:effect-journal:" + (++sequence),
+    ...(maxEvents === undefined ? {} : { maxEvents })
   });
   return {
     directory,
@@ -341,4 +342,65 @@ test("refuses plan retirement while a matching effect remains pending reconcilia
     verified: false,
     reason: "TASK_EFFECT_RECEIPT_PENDING"
   });
+});
+
+
+test("effect intent admission reserves room for every admitted terminal receipt", async t => {
+  const f = await fixture({ maxEvents: 4 });
+  t.after(f.cleanup);
+  const first = intent({ effectRef: "effect:capacity:first", relativePath: "src/first.mjs" });
+  const second = intent({ effectRef: "effect:capacity:second", relativePath: "src/second.mjs" });
+  const third = intent({ effectRef: "effect:capacity:third", relativePath: "src/third.mjs" });
+
+  await f.journal.recordIntent(first);
+  await f.journal.recordIntent(second);
+  await assert.rejects(
+    f.journal.recordIntent(third),
+    error => error.code === "TASK_EFFECT_JOURNAL_CAPACITY_REACHED"
+  );
+
+  await f.journal.recordOutcome(receipt({ effectRef: first.effectRef }));
+  await f.journal.recordOutcome(receipt({ effectRef: second.effectRef }));
+  const snapshot = await f.journal.read();
+  assert.equal(snapshot.revision, 4);
+  assert.equal(snapshot.effects.length, 2);
+  assert.equal(snapshot.effects.every(effect => effect.terminal !== null), true);
+});
+
+test("duplicate effect terminal replies return the original evidence reference", async t => {
+  const f = await fixture();
+  t.after(f.cleanup);
+  await f.journal.recordIntent(intent());
+
+  const first = await f.journal.recordOutcome(receipt());
+  const duplicate = await f.journal.recordOutcome(receipt());
+  assert.equal(duplicate.duplicate, true);
+  assert.equal(duplicate.evidenceRef, first.evidenceRef);
+  assert.match(duplicate.evidenceRef, /^task-effect:sha256:[a-f0-9]{64}$/);
+
+  const other = await fixture();
+  try {
+    await other.journal.recordIntent(intent());
+    const reconciliation = {
+      effectRef: intent().effectRef,
+      taskRef: TASK,
+      attempt: 1,
+      planRef: PLAN,
+      planDigest: PLAN_DIGEST,
+      stepRef: "step:1",
+      observedSha256: beforeSha,
+      observationStatus: "file",
+      classification: "safe_to_retry",
+      evidenceRef: "evidence:duplicate-reconciliation",
+      actorRef: ACTOR,
+      reasonCode: "reconciliation_duplicate_test"
+    };
+    const firstReconciliation = await other.journal.recordReconciliation(reconciliation);
+    const duplicateReconciliation = await other.journal.recordReconciliation(reconciliation);
+    assert.equal(duplicateReconciliation.duplicate, true);
+    assert.equal(duplicateReconciliation.evidenceRef, firstReconciliation.evidenceRef);
+    assert.match(duplicateReconciliation.evidenceRef, /^task-effect:sha256:[a-f0-9]{64}$/);
+  } finally {
+    await other.cleanup();
+  }
 });

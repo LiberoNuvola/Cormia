@@ -64,7 +64,8 @@ function offer() {
 async function makeHarness({
   invalidRoute = false,
   storeProjectRef = PROJECT_REF,
-  modelTaskExecutionRouter
+  modelTaskExecutionRouter,
+  attemptActivityJournal
 } = {}) {
   const directory = await mkdtemp(path.join(os.tmpdir(), "cormia-host-root-"));
   const calls = {
@@ -118,6 +119,7 @@ async function makeHarness({
   const projectRuntime = Object.freeze({
     contractVersion: "cormia.project-runtime/0.1",
     projectRef: PROJECT_REF,
+    ...(attemptActivityJournal === undefined ? {} : { attemptActivityJournal }),
     async preparePlan({ taskRef, proposal: planProposal }) {
       calls.prepared += 1;
       assert.equal(taskRef, TASK_REF);
@@ -145,6 +147,14 @@ async function makeHarness({
     getPlanStatus({ taskRef, planRef }) {
       if (!currentPlan || taskRef !== currentPlan.taskRef || planRef !== currentPlan.planRef) return null;
       return { taskRef, planDigest: currentPlan.planDigest, state: "READY" };
+    },
+    discardPreparedPlan({ taskRef, planRef, expectedPlanDigest }) {
+      if (!currentPlan || taskRef !== currentPlan.taskRef ||
+          planRef !== currentPlan.planRef || expectedPlanDigest !== currentPlan.planDigest) {
+        return { discarded: false, reason: "PLAN_BINDING_MISMATCH" };
+      }
+      currentPlan = null;
+      return { discarded: true, taskRef, planRef, planDigest: expectedPlanDigest };
     },
     async retirePlan() {
       return { retired: true };
@@ -286,6 +296,32 @@ async function enqueue(harness) {
   });
 }
 
+function fakeAttemptActivityJournal(projectRef = PROJECT_REF) {
+  const calls = [];
+  const record = kind => async command => {
+    calls.push({ kind, command });
+    return { appended: true };
+  };
+  return Object.freeze({
+    contractVersion: "cormia.task-attempt-activity-journal/0.1",
+    projectRef,
+    calls,
+    recordAttemptOpened: record("attempt_opened"),
+    recordAttemptInterrupted: record("attempt_interrupted"),
+    recordAttemptClosed: record("attempt_closed"),
+    recordInvocationIntent: record("capability_invocation_intended"),
+    recordInvocationDispatched: record("capability_invocation_dispatched"),
+    recordInvocationSettled: record("capability_invocation_settled"),
+    recordActivityReconciliation: record("activity_reconciled"),
+    async read() {
+      return { projectRef, revision: 0, lastEventDigest: null, attempts: [] };
+    },
+    async getAttempt() { return null; },
+    async listOpenAttempts() { return []; },
+    async listOutstandingActivities() { return []; }
+  });
+}
+
 test("outer host composition wires durable Task Store → Supervisor → Runtime Registry → local Model Task Executor", async () => {
   const harness = await makeHarness();
   try {
@@ -325,6 +361,43 @@ test("outer host composition wires durable Task Store → Supervisor → Runtime
 
 
 
+test("outer composition wires the exact host Attempt Activity Journal and records Supervisor lifecycle with the host runtime adapter", async () => {
+  const journal = fakeAttemptActivityJournal(PROJECT_REF);
+  const harness = await makeHarness({ attemptActivityJournal: journal });
+  try {
+    assert.equal(
+      harness.composition.runtimeRegistry.matchesAttemptActivityJournal(PROJECT_REF, journal),
+      true
+    );
+    await enqueue(harness);
+    await harness.composition.supervisor.start();
+    const cycle = await harness.composition.supervisor.runCycle();
+    assert.equal(cycle.results[0].state, "completed");
+    assert.deepEqual(journal.calls.map(item => item.kind), [
+      "attempt_opened", "attempt_closed"
+    ]);
+    assert.deepEqual(journal.calls[0].command, {
+      taskRef: TASK_REF,
+      manifestDigest: MANIFEST_DIGEST,
+      attempt: 1,
+      workerRef: "worker:host-root-test",
+      executorArtifactDigest: null,
+      capabilityCatalogDigest: null,
+      actorRef: "actor:host-root-test",
+      reasonCode: "SUPERVISOR_TASK_ATTEMPT_OPENED"
+    });
+    const closed = journal.calls[1].command;
+    assert.equal(closed.taskRef, TASK_REF);
+    assert.equal(closed.attempt, 1);
+    assert.equal(closed.taskState, "completed");
+    assert.equal(Number.isSafeInteger(closed.taskStoreRevision), true);
+    assert.match(closed.taskStoreEventDigest, /^sha256:[a-f0-9]{64}$/);
+    await harness.composition.supervisor.stop();
+  } finally {
+    await harness.cleanup();
+  }
+});
+
 test("outer composition binds Docker recovery from each Project Runtime composition into its matching Task Store", async () => {
   const directory = await mkdtemp(path.join(os.tmpdir(), "cormia-host-docker-recovery-binding-"));
   const taskStore = createProjectTaskStore({
@@ -360,6 +433,9 @@ test("outer composition binds Docker recovery from each Project Runtime composit
       async preparePlan() { throw new Error("No task plan should be prepared during startup recovery."); },
       async executePlan() { throw new Error("No task plan should execute during startup recovery."); },
       getPlanStatus() { return null; },
+      discardPreparedPlan() {
+        return { discarded: false, reason: "FIXTURE_HAS_NO_PREPARED_PLAN" };
+      },
       async retirePlan() { return { retired: true }; }
     });
     const dockerExecutionRecovery = Object.freeze({

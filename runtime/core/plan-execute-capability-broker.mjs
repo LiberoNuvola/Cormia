@@ -15,6 +15,9 @@
  */
 
 import { createHash, randomUUID } from "node:crypto";
+import {
+  TASK_ATTEMPT_ACTIVITY_JOURNAL_CONTRACT_VERSION
+} from "./task-attempt-activity-journal.mjs";
 
 export const PLAN_PROPOSAL_CONTRACT_VERSION = "cormia.plan-proposal/0.1";
 export const PLAN_EXECUTE_BROKER_VERSION = "cormia.plan-execute-broker/0.1";
@@ -40,6 +43,32 @@ const STEP_KEYS = Object.freeze([
   "input",
   ...AUTHORIZATION_FIELDS
 ]);
+
+
+const ATTEMPT_ACTIVITY_EFFECT_CLASSES = Object.freeze({
+  "workspace.list": "read_observation",
+  "workspace.read": "read_observation",
+  "workspace.diff": "read_observation",
+  "workspace.verify": "read_observation",
+  "workspace.create": "workspace_mutation",
+  "workspace.replace": "workspace_mutation",
+  "workspace.patch": "workspace_mutation",
+  "workspace.test": "process_container_execution",
+  "workspace.build": "process_container_execution",
+  "git.branch.create": "workspace_mutation",
+  "git.commit.local": "workspace_mutation",
+  "git.push.feature-branch": "remote_mutation",
+  "github.pull-request.create": "remote_mutation",
+  "github.pull-request.update": "remote_mutation"
+});
+
+function attemptActivityEffectClass(operation) {
+  const effectClass = ATTEMPT_ACTIVITY_EFFECT_CLASSES[operation];
+  if (!effectClass) {
+    throw new PlanExecuteBrokerError("ATTEMPT_ACTIVITY_EFFECT_CLASS_UNMAPPED");
+  }
+  return effectClass;
+}
 
 export class PlanExecuteBrokerError extends Error {
   constructor(code) {
@@ -334,6 +363,8 @@ export function createPlanExecuteCapabilityBroker({
   resourceAdmissionProvider,
   resourceProvider,
   operationAdapters,
+  attemptActivityJournal,
+  actorRef = "actor:cormia-plan-execute-capability-broker",
   clock = () => new Date(),
   idFactory = randomUUID,
   maxSteps = DEFAULT_MAX_STEPS,
@@ -358,8 +389,27 @@ export function createPlanExecuteCapabilityBroker({
       typeof resourceProvider.withLease !== "function") {
     throw new TypeError("resourceProvider.withLease must be callable when configured.");
   }
+  if (attemptActivityJournal !== undefined &&
+      (attemptActivityJournal.contractVersion !== TASK_ATTEMPT_ACTIVITY_JOURNAL_CONTRACT_VERSION ||
+       typeof attemptActivityJournal.recordAttemptOpened !== "function" ||
+       typeof attemptActivityJournal.recordAttemptInterrupted !== "function" ||
+       typeof attemptActivityJournal.recordAttemptClosed !== "function" ||
+       typeof attemptActivityJournal.recordInvocationIntent !== "function" ||
+       typeof attemptActivityJournal.recordInvocationDispatched !== "function" ||
+       typeof attemptActivityJournal.recordInvocationSettled !== "function" ||
+       typeof attemptActivityJournal.recordActivityReconciliation !== "function" ||
+       typeof attemptActivityJournal.read !== "function" ||
+       typeof attemptActivityJournal.getAttempt !== "function" ||
+       typeof attemptActivityJournal.listOpenAttempts !== "function" ||
+       typeof attemptActivityJournal.listOutstandingActivities !== "function")) {
+    throw new TypeError("attemptActivityJournal must implement the host-owned Attempt Activity Journal contract.");
+  }
   if (typeof clock !== "function" || typeof idFactory !== "function") {
     throw new TypeError("clock and idFactory must be trusted host functions.");
+  }
+  if (typeof actorRef !== "string" || actorRef.trim() !== actorRef ||
+      actorRef.length < 1 || actorRef.length > 512) {
+    throw new TypeError("actorRef must be a bounded host-owned reference.");
   }
   if (!Number.isSafeInteger(maxSteps) || maxSteps < 1 || maxSteps > 128 ||
       !Number.isSafeInteger(maxPlanBytes) || maxPlanBytes < 1_024 || maxPlanBytes > 2_000_000 ||
@@ -384,6 +434,36 @@ export function createPlanExecuteCapabilityBroker({
     // Capacity is reclaimed only through an explicit host retirement after
     // the Supervisor has durably checkpointed the terminal plan evidence.
     return plans.size < maxPlanRecords;
+  }
+
+  function discardPreparedPlan(command) {
+    if (!exactDataObject(command, ["taskRef", "planRef", "expectedPlanDigest"]) ||
+        typeof command.taskRef !== "string" || command.taskRef.trim() !== command.taskRef ||
+        command.taskRef.length < 1 || command.taskRef.length > 256 ||
+        typeof command.planRef !== "string" || command.planRef.trim() !== command.planRef ||
+        command.planRef.length < 1 || command.planRef.length > 256 ||
+        typeof command.expectedPlanDigest !== "string" ||
+        !DIGEST_PATTERN.test(command.expectedPlanDigest)) {
+      return Object.freeze({ discarded: false, reason: "DISCARD_COMMAND_INVALID" });
+    }
+    const record = activePlan(command.planRef);
+    if (!record) return Object.freeze({ discarded: false, reason: "PLAN_NOT_FOUND" });
+    if (record.task.taskId !== command.taskRef ||
+        record.planDigest !== command.expectedPlanDigest) {
+      return Object.freeze({ discarded: false, reason: "PLAN_BINDING_MISMATCH" });
+    }
+    // executePlan changes READY to EXECUTING synchronously before its first
+    // await. Therefore only an unstarted plan can be discarded here.
+    if (record.state !== "READY") {
+      return Object.freeze({ discarded: false, reason: "PLAN_NOT_READY", state: record.state });
+    }
+    plans.delete(record.planRef);
+    return Object.freeze({
+      discarded: true,
+      planRef: record.planRef,
+      taskRef: record.task.taskId,
+      planDigest: record.planDigest
+    });
   }
 
   function retirePlan(command) {
@@ -496,6 +576,9 @@ export function createPlanExecuteCapabilityBroker({
             stepIndex: index
           };
         }
+        const effectClass = attemptActivityJournal === undefined
+          ? null
+          : attemptActivityEffectClass(proposed.operation);
 
         let input;
         try {
@@ -532,6 +615,7 @@ export function createPlanExecuteCapabilityBroker({
         preparedSteps.push({
           stepRef: "step:" + (index + 1),
           operation: proposed.operation,
+          ...(effectClass === null ? {} : { effectClass }),
           authorization: authorizationRequest(proposed),
           input,
           adapter
@@ -564,6 +648,7 @@ export function createPlanExecuteCapabilityBroker({
       const record = {
         planRef,
         planDigest,
+        activityNamespaceRef: attemptActivityJournal === undefined ? null : randomUUID(),
         task,
         session,
         preparedSteps,
@@ -607,6 +692,19 @@ export function createPlanExecuteCapabilityBroker({
     }
     if (record.planDigest !== command.expectedPlanDigest) {
       return { executed: false, state: "BLOCKED", reason: "PLAN_DIGEST_MISMATCH" };
+    }
+
+    if (attemptActivityJournal && record.attempt === null) {
+      record.state = "FAILED";
+      return Object.freeze({
+        executed: false,
+        state: "BLOCKED",
+        planRef: record.planRef,
+        planDigest: record.planDigest,
+        reason: "ATTEMPT_ACTIVITY_ATTEMPT_BINDING_REQUIRED",
+        completedStepCount: 0,
+        dispatchedStepCount: 0
+      });
     }
 
     // This synchronous state change fences concurrent and duplicate requests
@@ -666,10 +764,37 @@ export function createPlanExecuteCapabilityBroker({
             leaseContext.assertActive();
           }
 
-          // Count the adapter boundary before entering user/project code.
-          // A denied Resource Provider that never calls dispatch leaves this at zero.
-          dispatchedStepCount += 1;
-          const result = await step.adapter.execute(Object.freeze({
+          const activity = attemptActivityJournal === undefined ? null : {
+            activityRef: "activity:" + record.activityNamespaceRef + ":" +
+              record.planRef + ":" + step.stepRef,
+            taskRef: record.task.taskId,
+            manifestDigest: record.task.manifestDigest,
+            attempt: record.attempt,
+            actorRef,
+            resourceRef: requirement.required ? requirement.offerId : null,
+            leaseRef: leaseContext?.lease?.leaseId ?? null
+          };
+
+          // The write-ahead intent follows the last authority/lease checks and
+          // is durable before the adapter function is entered.
+          if (activity) {
+            try {
+              await attemptActivityJournal.recordInvocationIntent({
+                ...activity,
+                planRef: record.planRef,
+                planDigest: record.planDigest,
+                stepRef: step.stepRef,
+                capabilityRef: "operation-adapter:" + step.operation,
+                operation: step.operation,
+                effectClass: step.effectClass,
+                reasonCode: "BROKER_CAPABILITY_INVOCATION_INTENDED"
+              });
+            } catch {
+              throw new PlanExecuteBrokerError("ATTEMPT_ACTIVITY_INTENT_APPEND_FAILED");
+            }
+          }
+
+          const adapterContext = Object.freeze({
             taskRef: record.task.taskId,
             manifestDigest: record.task.manifestDigest,
             planRef: record.planRef,
@@ -688,8 +813,107 @@ export function createPlanExecuteCapabilityBroker({
               typeof leaseContext.assertActive === "function"
               ? leaseContext.assertActive
               : () => true
-          }));
-          return deepFreeze(copyJsonData(result, { maxBytes: maxResultBytes }));
+          });
+
+          // Count the boundary and invoke the adapter before writing the
+          // dispatched receipt: the receipt therefore never claims a dispatch
+          // that did not cross into adapter code.
+          dispatchedStepCount += 1;
+          let adapterPromise;
+          let synchronousAdapterThrew = false;
+          let synchronousAdapterError;
+          try {
+            adapterPromise = step.adapter.execute(adapterContext);
+          } catch (error) {
+            synchronousAdapterThrew = true;
+            synchronousAdapterError = error;
+          }
+          // Attach a rejection handler immediately after adapter entry so a
+          // fast rejection cannot become unhandled while the dispatch receipt
+          // is being durably appended.
+          const adapterObservation = synchronousAdapterThrew
+            ? Promise.resolve({ outcome: "threw", error: synchronousAdapterError })
+            : Promise.resolve(adapterPromise).then(
+              value => ({ outcome: "returned", value }),
+              error => ({ outcome: "threw", error })
+            );
+
+          if (activity) {
+            try {
+              await attemptActivityJournal.recordInvocationDispatched({
+                taskRef: activity.taskRef,
+                manifestDigest: activity.manifestDigest,
+                attempt: activity.attempt,
+                activityRef: activity.activityRef,
+                actorRef,
+                reasonCode: "BROKER_CAPABILITY_INVOCATION_DISPATCHED"
+              });
+            } catch {
+              // The adapter may already be running. Drain its observed result
+              // but leave the durable intent open and unsettled.
+              await adapterObservation;
+              throw new PlanExecuteBrokerError("ATTEMPT_ACTIVITY_DISPATCH_APPEND_FAILED");
+            }
+          }
+
+          async function recordSettledAndUnknown(invocationOutcome, resultDigest) {
+            if (!activity) return;
+            try {
+              await attemptActivityJournal.recordInvocationSettled({
+                taskRef: activity.taskRef,
+                manifestDigest: activity.manifestDigest,
+                attempt: activity.attempt,
+                activityRef: activity.activityRef,
+                invocationOutcome,
+                resultDigest,
+                actorRef,
+                reasonCode: invocationOutcome === "returned"
+                  ? "BROKER_CAPABILITY_INVOCATION_RETURNED"
+                  : "BROKER_CAPABILITY_INVOCATION_THROWN"
+              });
+            } catch {
+              throw new PlanExecuteBrokerError("ATTEMPT_ACTIVITY_SETTLEMENT_APPEND_FAILED");
+            }
+            // The Broker can record only that the invocation returned/threw;
+            // it has no independent evidence of the effect's disposition.
+            // Persist explicit unknown so the attempt can close without any
+            // no-effect assertion and the snapshot retains the unknown count.
+            try {
+              await attemptActivityJournal.recordActivityReconciliation({
+                taskRef: activity.taskRef,
+                manifestDigest: activity.manifestDigest,
+                attempt: activity.attempt,
+                activityRef: activity.activityRef,
+                dispatchStatus: "dispatched",
+                effectDisposition: "unknown",
+                evidenceRefs: [],
+                actorRef,
+                reasonCode: "BROKER_ACTIVITY_EFFECT_REMAINS_UNKNOWN"
+              });
+            } catch {
+              throw new PlanExecuteBrokerError("ATTEMPT_ACTIVITY_UNKNOWN_CLASSIFICATION_APPEND_FAILED");
+            }
+          }
+
+          const observed = await adapterObservation;
+          if (observed.outcome === "threw") {
+            await recordSettledAndUnknown("threw", null);
+            throw observed.error;
+          }
+          const adapterValue = observed.value;
+
+          let normalizedResult;
+          try {
+            normalizedResult = deepFreeze(copyJsonData(adapterValue, { maxBytes: maxResultBytes }));
+          } catch (error) {
+            // The adapter returned, but its value cannot be admitted as a
+            // bounded JSON result. Persist the return observation first.
+            await recordSettledAndUnknown("returned", null);
+            throw error;
+          }
+
+          await recordSettledAndUnknown("returned", digest(normalizedResult));
+          return normalizedResult;
         };
 
         let result;
@@ -759,9 +983,11 @@ export function createPlanExecuteCapabilityBroker({
 
   return Object.freeze({
     contractVersion: PLAN_EXECUTE_BROKER_VERSION,
+    ...(attemptActivityJournal === undefined ? {} : { attemptActivityJournal }),
     preparePlan,
     executePlan,
     getPlanStatus,
+    discardPreparedPlan,
     retirePlan
   });
 }

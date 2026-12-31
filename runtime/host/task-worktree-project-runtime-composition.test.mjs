@@ -58,10 +58,13 @@ async function makeHarness({
   requestedOperations = ["workspace.list", "workspace.read"],
   expiresAt = null,
   writePolicy = null,
+  writePolicySequence = null,
+  enableEffectJournal = false,
   executionProfiles = undefined,
   testRunner = undefined,
   testRunnerFactory = undefined,
   enableDockerExecutionJournal = false,
+  attemptActivityJournal = undefined,
   dockerExecutionRecovery = undefined,
   dockerExecutable = "docker",
   dockerContext = "default",
@@ -145,17 +148,22 @@ async function makeHarness({
       return policies[index];
     }
   };
-  const writePolicyProvider = writePolicy === null ? undefined : {
+  const writePolicies = writePolicySequence ?? [writePolicy];
+  let writePolicyReadCount = 0;
+  const writePolicyProvider = writePolicy === null && writePolicySequence === null ? undefined : {
     resolveVerifiedWritePolicy({ taskRef }) {
+      const index = Math.min(writePolicyReadCount, writePolicies.length - 1);
+      const selectedPolicy = writePolicies[index];
+      writePolicyReadCount += 1;
       return {
         taskRef,
         manifestDigest: MANIFEST_DIGEST,
-        creatableFiles: [...writePolicy.creatableFiles],
-        replaceableFiles: [...writePolicy.replaceableFiles]
+        creatableFiles: [...selectedPolicy.creatableFiles],
+        replaceableFiles: [...selectedPolicy.replaceableFiles]
       };
     }
   };
-  const effectJournal = writePolicyProvider === undefined ? undefined :
+  const effectJournal = writePolicyProvider === undefined && !enableEffectJournal ? undefined :
     createTaskWorktreeEffectJournal({
       journalPath: path.join(tempRoot, "effects", "task-worktree-effects.ndjson"),
       projectRef: PROJECT_REF,
@@ -221,7 +229,9 @@ async function makeHarness({
     },
     ...(resourceProvider === undefined ? {} : { resourceProvider }),
     readPolicyProvider,
-    ...(writePolicyProvider === undefined ? {} : { writePolicyProvider, effectJournal }),
+    ...(writePolicyProvider === undefined ? {} : { writePolicyProvider }),
+    ...(effectJournal === undefined ? {} : { effectJournal }),
+    ...(attemptActivityJournal === undefined ? {} : { attemptActivityJournal }),
     ...(executionProfiles === undefined ? {} : {
       executionProfiles,
       ...(selectedTestRunner === undefined ? {} : { testRunner: selectedTestRunner })
@@ -248,15 +258,56 @@ async function makeHarness({
     readPolicyProvider,
     authorizationCalls,
     get policyReadCount() { return policyReadCount; },
+    get writePolicyReadCount() { return writePolicyReadCount; },
     get resourceLeaseCount() { return resourceLeaseCount; },
     effectJournal,
     dockerExecutionJournal,
+    attemptActivityJournal,
     composition,
     async cleanup() {
       await rm(tempRoot, { recursive: true, force: true });
     }
   };
 }
+
+function fakeAttemptActivityJournal(projectRef = PROJECT_REF) {
+  const noop = async () => ({ appended: true });
+  return Object.freeze({
+    contractVersion: "cormia.task-attempt-activity-journal/0.1",
+    projectRef,
+    recordAttemptOpened: noop,
+    recordAttemptInterrupted: noop,
+    recordAttemptClosed: noop,
+    recordInvocationIntent: noop,
+    recordInvocationDispatched: noop,
+    recordInvocationSettled: noop,
+    recordActivityReconciliation: noop,
+    async read() { return { projectRef, revision: 0, attempts: [] }; },
+    async getAttempt() { return null; },
+    async listOpenAttempts() { return []; },
+    async listOutstandingActivities() { return []; }
+  });
+}
+
+test("task worktree composition passes the exact host Attempt Activity Journal into its Project Runtime", async () => {
+  const journal = fakeAttemptActivityJournal(PROJECT_REF);
+  const h = await makeHarness({ attemptActivityJournal: journal });
+  try {
+    assert.equal(h.composition.attemptActivityJournal, journal);
+    assert.equal(h.composition.runtime.attemptActivityJournal, journal);
+    assert.equal((await journal.read()).revision, 0,
+      "B2 binds the port but B3/B4 own event emission.");
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("task worktree composition rejects an Attempt Activity Journal for another project", async () => {
+  await assert.rejects(
+    makeHarness({ attemptActivityJournal: fakeAttemptActivityJournal("project:wrong") }),
+    /bound to this Project Runtime/
+  );
+});
 
 test("host composition exposes a project-bound Docker recovery port and a journal-backed default test runner", async () => {
   const h = await makeHarness({
@@ -1120,6 +1171,70 @@ test("host composition exposes the explicitly paired recovery adapter for a cust
     });
     assert.equal(result.projectRef, PROJECT_REF);
     assert.equal(result.reconciledCount, 0);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+
+test("effect recovery remains composed when new workspace writes are disabled", async () => {
+  const h = await makeHarness({
+    requestedOperations: ["workspace.list", "workspace.read"],
+    enableEffectJournal: true
+  });
+  try {
+    assert.equal(h.composition.operationIds.includes("workspace.create"), false);
+    assert.equal(h.composition.operationIds.includes("workspace.replace"), false);
+    assert.equal(h.composition.effectRecovery.contractVersion, "cormia.task-worktree-effect-recovery/0.1");
+    assert.equal(typeof h.composition.effectRecovery.reconcileTaskEffects, "function");
+    const result = await h.composition.effectRecovery.reconcileTaskEffects({ taskRef: TASK_REF });
+    assert.equal(result.projectRef, PROJECT_REF);
+    assert.equal(result.taskRef, TASK_REF);
+    assert.equal(result.reconciledCount, 0);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("workspace create rechecks the verified write policy after acquiring the path lock", async () => {
+  const allowed = {
+    creatableFiles: ["generated/policy-race.mjs"],
+    replaceableFiles: []
+  };
+  const revoked = {
+    creatableFiles: [],
+    replaceableFiles: []
+  };
+  const h = await makeHarness({
+    requestedOperations: ["workspace.list", "workspace.read", "workspace.create"],
+    writePolicySequence: [allowed, allowed, allowed, revoked]
+  });
+  try {
+    await h.composition.prepareTaskWorkspace({ taskRef: TASK_REF });
+    const prepared = await h.composition.runtime.preparePlan({
+      taskRef: TASK_REF,
+      proposal: {
+        contractVersion: PLAN_PROPOSAL_CONTRACT_VERSION,
+        steps: [{
+          operation: "workspace.create",
+          relativePath: "generated/policy-race.mjs",
+          input: {
+            path: "generated/policy-race.mjs",
+            content: "export const policy = 'allowed';\\n"
+          }
+        }]
+      }
+    });
+    assert.equal(prepared.accepted, true);
+    const executed = await h.composition.runtime.executePlan({
+      taskRef: TASK_REF,
+      planRef: prepared.planRef,
+      expectedPlanDigest: prepared.planDigest
+    });
+    assert.equal(executed.executed, false);
+    assert.equal(executed.reason, "TASK_WORKSPACE_CREATE_NOT_ALLOWLISTED");
+    assert.equal(h.writePolicyReadCount, 4,
+      "policy is re-resolved during planning, before execution, before lock acquisition and inside the path lock");
   } finally {
     await h.cleanup();
   }

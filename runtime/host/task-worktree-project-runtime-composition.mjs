@@ -13,6 +13,9 @@
  */
 
 import { createProjectRuntime } from "../core/project-runtime-registry.mjs";
+import {
+  TASK_ATTEMPT_ACTIVITY_JOURNAL_CONTRACT_VERSION
+} from "../core/task-attempt-activity-journal.mjs";
 import { createTaskWorktreeManager } from "../reference-worker/git-task-worktree-manager.mjs";
 import {
   createTaskWorktreeReadOnlyOperationAdapters
@@ -45,6 +48,7 @@ const OPTION_KEYS = Object.freeze([
   "readPolicyProvider",
   "writePolicyProvider",
   "effectJournal",
+  "attemptActivityJournal",
   "dockerExecutionJournal",
   "dockerExecutionRecovery",
   "dockerExecutable",
@@ -318,15 +322,32 @@ function bindWritePolicy(adapter, provider, operation) {
       return normalized;
     },
     execute(context) {
-      const policy = resolveVerifiedWritePolicy(
-        provider,
-        context.taskRef,
-        context.manifestDigest
-      );
-      if (!policy[pathsField].includes(context.input?.path)) {
-        throw new TaskWorktreeProjectRuntimeCompositionError(deniedCode);
+      const assertPolicyActive = () => {
+        const policy = resolveVerifiedWritePolicy(
+          provider,
+          context.taskRef,
+          context.manifestDigest
+        );
+        if (!policy[pathsField].includes(context.input?.path)) {
+          throw new TaskWorktreeProjectRuntimeCompositionError(deniedCode);
+        }
+      };
+      assertPolicyActive();
+      if (typeof context.assertResourceActive !== "function") {
+        throw new TaskWorktreeProjectRuntimeCompositionError(
+          "MUTATING_WORKSPACE_RESOURCE_LEASE_REQUIRED"
+        );
       }
-      return adapter.execute(context);
+      const assertActiveAndPolicy = () => {
+        context.assertResourceActive();
+        // The workspace adapter invokes this callback again after acquiring
+        // its per-path lock and immediately before each mutation boundary.
+        assertPolicyActive();
+      };
+      return adapter.execute(Object.freeze({
+        ...context,
+        assertResourceActive: assertActiveAndPolicy
+      }));
     }
   });
 }
@@ -393,6 +414,7 @@ export function createTaskWorktreeProjectRuntimeComposition(options = {}) {
     readPolicyProvider,
     writePolicyProvider,
     effectJournal,
+    attemptActivityJournal,
     dockerExecutionJournal,
     dockerExecutionRecovery: providedDockerExecutionRecovery,
     dockerExecutable = "docker",
@@ -418,6 +440,22 @@ export function createTaskWorktreeProjectRuntimeComposition(options = {}) {
       typeof worktreeBasePath !== "string" || worktreeBasePath.length === 0 ||
       typeof baseRef !== "string" || baseRef.length === 0) {
     throw new TypeError("Project, repository, worktree and base references are required.");
+  }
+  if (attemptActivityJournal !== undefined &&
+      (attemptActivityJournal.contractVersion !== TASK_ATTEMPT_ACTIVITY_JOURNAL_CONTRACT_VERSION ||
+       attemptActivityJournal.projectRef !== projectRef ||
+       typeof attemptActivityJournal.recordAttemptOpened !== "function" ||
+       typeof attemptActivityJournal.recordAttemptInterrupted !== "function" ||
+       typeof attemptActivityJournal.recordAttemptClosed !== "function" ||
+       typeof attemptActivityJournal.recordInvocationIntent !== "function" ||
+       typeof attemptActivityJournal.recordInvocationDispatched !== "function" ||
+       typeof attemptActivityJournal.recordInvocationSettled !== "function" ||
+       typeof attemptActivityJournal.recordActivityReconciliation !== "function" ||
+       typeof attemptActivityJournal.read !== "function" ||
+       typeof attemptActivityJournal.getAttempt !== "function" ||
+       typeof attemptActivityJournal.listOpenAttempts !== "function" ||
+       typeof attemptActivityJournal.listOutstandingActivities !== "function")) {
+    throw new TypeError("attemptActivityJournal must be a complete port bound to this Project Runtime.");
   }
   if (!trustedProjectResolver ||
       typeof trustedProjectResolver.createTaskSession !== "function" ||
@@ -490,16 +528,20 @@ export function createTaskWorktreeProjectRuntimeComposition(options = {}) {
   });
   const operationAdapters = { ...readonlyAdapters };
   let reconcilePendingTaskEffects = null;
+  if (effectJournal !== undefined) {
+    // Host reconciliation is independent of whether new write operations are
+    // currently enabled; recovery must remain available for old intents.
+    reconcilePendingTaskEffects = createTaskWorktreeEffectReconciler({
+      worktreeManager,
+      effectJournal
+    });
+  }
 
   if (writePolicyProvider !== undefined) {
     const writeAdapters = createTaskWorktreeWorkspaceOperationAdapters({
       worktreeManager,
       effectJournal,
       ...(maxWriteFileBytes === undefined ? {} : { maxFileBytes: maxWriteFileBytes })
-    });
-    reconcilePendingTaskEffects = createTaskWorktreeEffectReconciler({
-      worktreeManager,
-      effectJournal
     });
     operationAdapters["workspace.create"] = bindWritePolicy(
       writeAdapters["workspace.create"], writePolicyProvider, "workspace.create"
@@ -559,6 +601,7 @@ export function createTaskWorktreeProjectRuntimeComposition(options = {}) {
     taskAuthorityProvider,
     resourceAdmissionProvider: composedResourceAdmissionProvider,
     ...(resourceProvider === undefined ? {} : { resourceProvider }),
+    ...(attemptActivityJournal === undefined ? {} : { attemptActivityJournal }),
     operationAdapters,
     clock,
     ...(idFactory === undefined ? {} : { idFactory }),
@@ -769,6 +812,7 @@ export function createTaskWorktreeProjectRuntimeComposition(options = {}) {
     projectRef,
     repositoryRef,
     runtime,
+    ...(attemptActivityJournal === undefined ? {} : { attemptActivityJournal }),
     operationIds: Object.freeze(Object.keys(operationAdapters)),
     prepareTaskWorkspace,
     removeTaskWorkspace,
@@ -795,13 +839,16 @@ export function createTaskWorktreeProjectRuntimeComposition(options = {}) {
       createTaskRecoveryCoordinator: ({
         taskStore,
         executionFenceProvider,
+        attemptCoverageVerifier,
         planCoverageVerifier,
         taskCompletionVerifier
       } = {}) => createProjectTaskRecoveryCoordinator({
         projectRef,
         taskStore,
         effectJournal,
+        ...(dockerExecutionJournal === undefined ? {} : { dockerExecutionJournal }),
         executionFenceProvider,
+        ...(attemptCoverageVerifier === undefined ? {} : { attemptCoverageVerifier }),
         ...(planCoverageVerifier === undefined ? {} : { planCoverageVerifier }),
         ...(taskCompletionVerifier === undefined ? {} : { taskCompletionVerifier })
       })

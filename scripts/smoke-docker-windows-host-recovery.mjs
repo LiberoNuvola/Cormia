@@ -182,6 +182,9 @@ async function recoveryMode() {
     async preparePlan() { throw new Error("An interrupted task must not be replanned."); },
     async executePlan() { throw new Error("An interrupted task must not be replayed."); },
     getPlanStatus() { return null; },
+    discardPreparedPlan() {
+      return { discarded: false, reason: "FIXTURE_HAS_NO_PREPARED_PLAN" };
+    },
     async retirePlan() { return { retired: true }; }
   });
   const application = createLocalProjectApplicationComposition({

@@ -13,6 +13,9 @@
 import { randomUUID } from "node:crypto";
 import { open, lstat, mkdir, unlink } from "node:fs/promises";
 import path from "node:path";
+import {
+  TASK_ATTEMPT_ACTIVITY_JOURNAL_CONTRACT_VERSION
+} from "./task-attempt-activity-journal.mjs";
 
 const DIGEST_PATTERN = /^sha256:[a-f0-9]{64}$/;
 const DEFAULT_CAS_RETRIES = 4;
@@ -331,7 +334,10 @@ export function createProjectSupervisor({
   const byProject = new Map();
   const journalPaths = new Set();
   for (const entry of projectStores) {
-    if (!hasOnlyDataKeys(entry, ["projectRef", "taskStore"], ["maxConcurrency", "effectReceiptVerifier", "effectRecovery", "dockerExecutionRecovery"]) ||
+    if (!hasOnlyDataKeys(entry, ["projectRef", "taskStore"], [
+      "maxConcurrency", "effectReceiptVerifier", "effectRecovery",
+      "dockerExecutionRecovery", "attemptActivityJournal"
+    ]) ||
         !isText(entry.projectRef, PROJECT_REF_MAX) ||
         !entry.taskStore ||
         entry.taskStore.projectRef !== entry.projectRef ||
@@ -378,6 +384,36 @@ export function createProjectSupervisor({
     if (entry.effectReceiptVerifier !== undefined && entry.effectRecovery === undefined) {
       throw new TypeError("A project effect receipt verifier requires startup effect recovery.");
     }
+    if (entry.attemptActivityJournal !== undefined &&
+        (entry.attemptActivityJournal.contractVersion !== TASK_ATTEMPT_ACTIVITY_JOURNAL_CONTRACT_VERSION ||
+         entry.attemptActivityJournal.projectRef !== entry.projectRef ||
+         typeof entry.attemptActivityJournal.recordAttemptOpened !== "function" ||
+         typeof entry.attemptActivityJournal.recordAttemptInterrupted !== "function" ||
+         typeof entry.attemptActivityJournal.recordAttemptClosed !== "function" ||
+         typeof entry.attemptActivityJournal.recordInvocationIntent !== "function" ||
+         typeof entry.attemptActivityJournal.recordInvocationDispatched !== "function" ||
+         typeof entry.attemptActivityJournal.recordInvocationSettled !== "function" ||
+         typeof entry.attemptActivityJournal.recordActivityReconciliation !== "function" ||
+         typeof entry.attemptActivityJournal.read !== "function" ||
+         typeof entry.attemptActivityJournal.getAttempt !== "function" ||
+         typeof entry.attemptActivityJournal.listOpenAttempts !== "function" ||
+         typeof entry.attemptActivityJournal.listOutstandingActivities !== "function")) {
+      throw new TypeError("Each Attempt Activity Journal must be a complete host-owned port bound to its project.");
+    }
+    if (typeof runtimeRegistry.matchesAttemptActivityJournal === "function") {
+      if (!runtimeRegistry.matchesAttemptActivityJournal(
+        entry.projectRef,
+        entry.attemptActivityJournal ?? null
+      )) {
+        throw new TypeError(
+          "Project Supervisor and Project Runtime Registry must use the exact same Attempt Activity Journal instance."
+        );
+      }
+    } else if (entry.attemptActivityJournal !== undefined) {
+      throw new TypeError(
+        "A Project Runtime Registry identity check is required when an Attempt Activity Journal is configured."
+      );
+    }
     if (byProject.has(entry.projectRef)) {
       throw new TypeError("Duplicate task store registration for " + entry.projectRef + ".");
     }
@@ -398,7 +434,8 @@ export function createProjectSupervisor({
         : Object.freeze({ ...entry.effectRecovery }),
       dockerExecutionRecovery: entry.dockerExecutionRecovery === undefined
         ? null
-        : Object.freeze({ ...entry.dockerExecutionRecovery })
+        : Object.freeze({ ...entry.dockerExecutionRecovery }),
+      attemptActivityJournal: entry.attemptActivityJournal ?? null
     });
     registrations.push(registration);
     byProject.set(entry.projectRef, registration);
@@ -478,8 +515,181 @@ export function createProjectSupervisor({
     return { ok: true, route };
   }
 
+
+  const attemptClosingTaskEvents = new Set([
+    "task_interrupted", "task_completed", "task_failed", "task_blocked",
+    "task_recovery_reconciled"
+  ]);
+  const attemptClosedTaskStates = new Set([
+    "queued", "recovery_required", "blocked", "completed", "failed"
+  ]);
+
+  async function appendAttemptClosedForTaskEvent(
+    registration, taskIdentity, taskStoreEvent, interruptionEvent = null
+  ) {
+    const journal = registration.attemptActivityJournal;
+    if (!journal) return;
+    if (!taskStoreEvent ||
+        taskStoreEvent.projectRef !== registration.projectRef ||
+        taskStoreEvent.taskRef !== taskIdentity.taskRef ||
+        taskStoreEvent.attempt !== taskIdentity.attempt ||
+        !attemptClosingTaskEvents.has(taskStoreEvent.eventType) ||
+        !attemptClosedTaskStates.has(taskStoreEvent.toState) ||
+        !Number.isSafeInteger(taskStoreEvent.sequence) || taskStoreEvent.sequence < 1 ||
+        !DIGEST_PATTERN.test(taskStoreEvent.recordDigest) ||
+        !isText(taskStoreEvent.reasonCode, 128)) {
+      throw new ProjectSupervisorError(
+        "Task Store did not return the exact durable transition receipt required to close this attempt.",
+        "PROJECT_SUPERVISOR_ATTEMPT_ACTIVITY_TASK_STORE_RECEIPT_INVALID"
+      );
+    }
+    const identity = {
+      taskRef: taskIdentity.taskRef,
+      manifestDigest: taskIdentity.manifestDigest,
+      attempt: taskIdentity.attempt
+    };
+    if (interruptionEvent !== null) {
+      if (interruptionEvent.projectRef !== registration.projectRef ||
+          interruptionEvent.taskRef !== taskIdentity.taskRef ||
+          interruptionEvent.attempt !== taskIdentity.attempt ||
+          interruptionEvent.eventType !== "task_interrupted" ||
+          interruptionEvent.toState !== "recovery_required" ||
+          !Number.isSafeInteger(interruptionEvent.sequence) ||
+          interruptionEvent.sequence > taskStoreEvent.sequence ||
+          !isText(interruptionEvent.reasonCode, 128)) {
+        throw new ProjectSupervisorError(
+          "Task Store interruption receipt does not match the activity attempt.",
+          "PROJECT_SUPERVISOR_ATTEMPT_ACTIVITY_INTERRUPTION_RECEIPT_INVALID"
+        );
+      }
+      await journal.recordAttemptInterrupted({
+        ...identity, actorRef, reasonCode: interruptionEvent.reasonCode
+      });
+    }
+    await journal.recordAttemptClosed({
+      ...identity,
+      taskState: taskStoreEvent.toState,
+      taskStoreRevision: taskStoreEvent.sequence,
+      taskStoreEventDigest: taskStoreEvent.recordDigest,
+      actorRef,
+      reasonCode: taskStoreEvent.reasonCode
+    });
+  }
+
+  async function reconcileAttemptActivityJournal(registration, taskStoreSnapshot) {
+    const journal = registration.attemptActivityJournal;
+    if (!journal) return;
+    if (!Array.isArray(taskStoreSnapshot?.tasks) ||
+        !Array.isArray(taskStoreSnapshot?.events)) {
+      throw new ProjectSupervisorError(
+        "Task Store recovery did not return its event history for Attempt Activity reconciliation.",
+        "PROJECT_SUPERVISOR_ATTEMPT_ACTIVITY_TASK_HISTORY_UNAVAILABLE"
+      );
+    }
+    let openAttempts;
+    try {
+      openAttempts = await journal.listOpenAttempts();
+    } catch (error) {
+      throw new ProjectSupervisorError(
+        "Attempt Activity Journal could not enumerate open attempts: " +
+          normalizeErrorCode(error, "TASK_ACTIVITY_JOURNAL_UNAVAILABLE"),
+        "PROJECT_SUPERVISOR_ATTEMPT_ACTIVITY_RECOVERY_FAILED"
+      );
+    }
+    if (!Array.isArray(openAttempts)) {
+      throw new ProjectSupervisorError(
+        "Attempt Activity Journal returned an invalid open-attempt collection.",
+        "PROJECT_SUPERVISOR_ATTEMPT_ACTIVITY_RECOVERY_FAILED"
+      );
+    }
+    for (const attempt of openAttempts) {
+      if (!attempt || !isText(attempt.taskRef, TASK_REF_MAX) ||
+          !DIGEST_PATTERN.test(attempt.manifestDigest) ||
+          !Number.isSafeInteger(attempt.attempt) || attempt.attempt < 1 ||
+          !["open", "interrupted"].includes(attempt.status)) {
+        throw new ProjectSupervisorError(
+          "Attempt Activity Journal returned an invalid open-attempt identity.",
+          "PROJECT_SUPERVISOR_ATTEMPT_ACTIVITY_RECOVERY_FAILED"
+        );
+      }
+      const task = taskStoreSnapshot.tasks.find(item => item.taskRef === attempt.taskRef);
+      if (!task || task.manifestDigest !== attempt.manifestDigest ||
+          !Number.isSafeInteger(task.attempt) || task.attempt < attempt.attempt) {
+        throw new ProjectSupervisorError(
+          "Open activity attempt has no matching Task Store task/manifest history.",
+          "PROJECT_SUPERVISOR_ATTEMPT_ACTIVITY_TASK_IDENTITY_MISMATCH"
+        );
+      }
+      const attemptEvents = taskStoreSnapshot.events.filter(event =>
+        event.projectRef === registration.projectRef &&
+        event.taskRef === attempt.taskRef &&
+        event.attempt === attempt.attempt &&
+        attemptClosingTaskEvents.has(event.eventType)
+      );
+      const taskStoreEvent = attemptEvents.at(-1) ?? null;
+      if (!taskStoreEvent) {
+        throw new ProjectSupervisorError(
+          "Open activity attempt has no durable Task Store outcome; no outcome is fabricated.",
+          "PROJECT_SUPERVISOR_ATTEMPT_ACTIVITY_TASK_OUTCOME_NOT_FOUND"
+        );
+      }
+      const interruptionEvent = attemptEvents
+        .filter(event => event.eventType === "task_interrupted").at(-1) ?? null;
+      if ((attempt.status === "interrupted" ||
+           taskStoreEvent.eventType === "task_recovery_reconciled") &&
+          !interruptionEvent) {
+        throw new ProjectSupervisorError(
+          "Attempt recovery lacks the Task Store interruption receipt.",
+          "PROJECT_SUPERVISOR_ATTEMPT_ACTIVITY_INTERRUPTION_RECEIPT_NOT_FOUND"
+        );
+      }
+      try {
+        await appendAttemptClosedForTaskEvent(
+          registration,
+          { taskRef: attempt.taskRef, manifestDigest: attempt.manifestDigest, attempt: attempt.attempt },
+          taskStoreEvent,
+          attempt.status === "open" ? interruptionEvent : null
+        );
+      } catch (error) {
+        throw new ProjectSupervisorError(
+          "Attempt Activity recovery could not close the attempt from its exact Task Store event: " +
+            normalizeErrorCode(error, "TASK_ACTIVITY_CLOSE_FAILED"),
+          "PROJECT_SUPERVISOR_ATTEMPT_ACTIVITY_RECOVERY_FAILED"
+        );
+      }
+    }
+  }
+
+  async function recordAttemptActivityOpened(registration, task, workerRef) {
+    if (!registration.attemptActivityJournal) return;
+    await registration.attemptActivityJournal.recordAttemptOpened({
+      taskRef: task.taskRef,
+      manifestDigest: task.manifestDigest,
+      attempt: task.attempt,
+      workerRef,
+      executorArtifactDigest: null,
+      capabilityCatalogDigest: null,
+      actorRef,
+      reasonCode: "SUPERVISOR_TASK_ATTEMPT_OPENED"
+    });
+  }
+
   async function runClaimedTask(registration, task, workerRef) {
     const store = registration.taskStore;
+    if (registration.attemptActivityJournal) {
+      try {
+        await recordAttemptActivityOpened(registration, task, workerRef);
+      } catch (error) {
+        return Object.freeze({
+          taskRef: task.taskRef,
+          projectRef: registration.projectRef,
+          state: "running",
+          reason: normalizeErrorCode(error, "ATTEMPT_ACTIVITY_OPEN_FAILED"),
+          recoveryRequiredOnNextStartup: true,
+          attemptActivityJournalUnresolved: true
+        });
+      }
+    }
     const runnerContext = Object.freeze({
       projectRef: registration.projectRef,
       task: Object.freeze({ ...task }),
@@ -493,7 +703,8 @@ export function createProjectSupervisor({
       executePlan: (planRef, expectedPlanDigest) => runtimeRegistry.executeTaskPlan({
         taskRef: task.taskRef,
         planRef,
-        expectedPlanDigest
+        expectedPlanDigest,
+        attempt: task.attempt
       }),
       checkpoint: async ({ checkpointRef, effectBoundary, evidenceRefs = [], reasonCode = "task_checkpointed" }) =>
         mutateWithRevision(registration, "checkpoint", {
@@ -586,93 +797,105 @@ export function createProjectSupervisor({
     try {
       outcome = validateExecutorOutcome(await taskExecutor.executeTask(runnerContext));
     } catch (error) {
-      let interruption = null;
+      const interruptionReason = normalizeErrorCode(error, "TASK_EXECUTOR_INTERRUPTED");
+      let interruption;
       try {
         interruption = await mutateWithRevision(registration, "interrupt", {
-          taskRef: task.taskRef,
-          workerRef,
-          attempt: task.attempt,
-          reasonCode: normalizeErrorCode(error, "TASK_EXECUTOR_INTERRUPTED"),
-          evidenceRefs: []
+          taskRef: task.taskRef, workerRef, attempt: task.attempt,
+          reasonCode: interruptionReason, evidenceRefs: []
         });
       } catch (interruptError) {
         return Object.freeze({
-          taskRef: task.taskRef,
-          projectRef: registration.projectRef,
-          state: "running",
+          taskRef: task.taskRef, projectRef: registration.projectRef, state: "running",
           reason: normalizeErrorCode(interruptError, "TASK_INTERRUPT_RECORD_FAILED"),
           recoveryRequiredOnNextStartup: true
         });
       }
+      let activityFailure = null;
+      if (registration.attemptActivityJournal) {
+        try {
+          await appendAttemptClosedForTaskEvent(registration, task, interruption.event, interruption.event);
+        } catch (activityError) {
+          activityFailure = normalizeErrorCode(activityError, "ATTEMPT_ACTIVITY_INTERRUPTION_RECORD_FAILED");
+        }
+      }
       return Object.freeze({
-        taskRef: task.taskRef,
-        projectRef: registration.projectRef,
-        state: "recovery_required",
-        reason: normalizeErrorCode(error, "TASK_EXECUTOR_INTERRUPTED"),
-        revision: interruption.snapshot.revision
+        taskRef: task.taskRef, projectRef: registration.projectRef, state: "recovery_required",
+        reason: interruptionReason, revision: interruption.snapshot.revision,
+        ...(activityFailure === null ? {} : {
+          attemptActivityJournalUnresolved: true, attemptActivityJournalReason: activityFailure
+        })
       });
     }
 
+    let result;
     try {
-      let result;
       if (outcome.state === "completed") {
         result = await mutateWithRevision(registration, "complete", {
-          taskRef: task.taskRef,
-          workerRef,
-          attempt: task.attempt,
-          reasonCode: "TASK_COMPLETED_WITH_EVIDENCE",
-          evidenceRefs: outcome.evidenceRefs
+          taskRef: task.taskRef, workerRef, attempt: task.attempt,
+          reasonCode: "TASK_COMPLETED_WITH_EVIDENCE", evidenceRefs: outcome.evidenceRefs
         });
       } else if (outcome.state === "failed") {
         result = await mutateWithRevision(registration, "fail", {
-          taskRef: task.taskRef,
-          workerRef,
-          attempt: task.attempt,
-          reasonCode: outcome.reasonCode,
-          evidenceRefs: outcome.evidenceRefs
+          taskRef: task.taskRef, workerRef, attempt: task.attempt,
+          reasonCode: outcome.reasonCode, evidenceRefs: outcome.evidenceRefs
         });
       } else {
         result = await mutateWithRevision(registration, "block", {
-          taskRef: task.taskRef,
-          workerRef,
-          attempt: task.attempt,
-          reasonCode: outcome.reasonCode,
-          evidenceRefs: outcome.evidenceRefs
+          taskRef: task.taskRef, workerRef, attempt: task.attempt,
+          reasonCode: outcome.reasonCode, evidenceRefs: outcome.evidenceRefs
         });
       }
-      return Object.freeze({
-        taskRef: task.taskRef,
-        projectRef: registration.projectRef,
-        state: result.task.state,
-        revision: result.snapshot.revision,
-        evidenceRefs: result.task.evidenceRefs
-      });
     } catch (error) {
+      const persistenceReason = normalizeErrorCode(error, "TASK_OUTCOME_PERSISTENCE_FAILED");
       try {
         const interrupted = await mutateWithRevision(registration, "interrupt", {
-          taskRef: task.taskRef,
-          workerRef,
-          attempt: task.attempt,
-          reasonCode: normalizeErrorCode(error, "TASK_OUTCOME_PERSISTENCE_FAILED"),
-          evidenceRefs: outcome.evidenceRefs
+          taskRef: task.taskRef, workerRef, attempt: task.attempt,
+          reasonCode: persistenceReason, evidenceRefs: outcome.evidenceRefs
         });
+        let activityFailure = null;
+        if (registration.attemptActivityJournal) {
+          try {
+            await appendAttemptClosedForTaskEvent(registration, task, interrupted.event, interrupted.event);
+          } catch (activityError) {
+            activityFailure = normalizeErrorCode(activityError, "ATTEMPT_ACTIVITY_INTERRUPTION_RECORD_FAILED");
+          }
+        }
         return Object.freeze({
-          taskRef: task.taskRef,
-          projectRef: registration.projectRef,
-          state: "recovery_required",
-          reason: normalizeErrorCode(error, "TASK_OUTCOME_PERSISTENCE_FAILED"),
-          revision: interrupted.snapshot.revision
+          taskRef: task.taskRef, projectRef: registration.projectRef, state: "recovery_required",
+          reason: persistenceReason, revision: interrupted.snapshot.revision,
+          ...(activityFailure === null ? {} : {
+            attemptActivityJournalUnresolved: true, attemptActivityJournalReason: activityFailure
+          })
         });
       } catch (interruptError) {
         return Object.freeze({
-          taskRef: task.taskRef,
-          projectRef: registration.projectRef,
-          state: "running",
+          taskRef: task.taskRef, projectRef: registration.projectRef, state: "running",
           reason: normalizeErrorCode(interruptError, "TASK_INTERRUPT_RECORD_FAILED"),
           recoveryRequiredOnNextStartup: true
         });
       }
     }
+
+    if (registration.attemptActivityJournal) {
+      try {
+        await appendAttemptClosedForTaskEvent(registration, task, result.event);
+      } catch (error) {
+        throw new ProjectSupervisorError(
+          "Task Store outcome " + String(result.event?.toState ?? "unknown") +
+            " is durable, but the Attempt Activity close receipt is unresolved: " +
+            normalizeErrorCode(error, "TASK_ACTIVITY_CLOSE_FAILED"),
+          "PROJECT_SUPERVISOR_ATTEMPT_ACTIVITY_CLOSE_FAILED"
+        );
+      }
+    }
+    return Object.freeze({
+      taskRef: task.taskRef,
+      projectRef: registration.projectRef,
+      state: result.task?.state ?? result.event.toState,
+      revision: result.snapshot.revision,
+      evidenceRefs: result.task?.evidenceRefs ?? outcome.evidenceRefs
+    });
   }
 
   async function pickAndClaim(registration, task) {
@@ -782,6 +1005,7 @@ export function createProjectSupervisor({
             reasonCode: "SUPERVISOR_STARTUP_RECOVERY",
             eventId: makeId(eventIdFactory, "recoveryEventId")
           });
+          await reconcileAttemptActivityJournal(registration, result.snapshot);
           recovered.push(Object.freeze({
             projectRef: registration.projectRef,
             taskRefs: result.recovered,

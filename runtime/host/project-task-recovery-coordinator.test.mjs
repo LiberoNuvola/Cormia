@@ -20,7 +20,8 @@ const NOW = new Date("2026-12-30T00:00:00.000Z");
 async function makeHarness({
   checkpointBoundary = null,
   maxAttempts = 3,
-  effectStates = []
+  effectStates = [],
+  queued = false
 } = {}) {
   const directory = await mkdtemp(path.join(os.tmpdir(), "cormia-task-recovery-"));
   const taskStore = createProjectTaskStore({
@@ -46,14 +47,16 @@ async function makeHarness({
     actorRef: "actor:operator",
     reasonCode: "operator_requested"
   });
-  await taskStore.claim({
-    taskRef: TASK_REF,
-    workerRef: "worker:recovery-test",
-    expectedRevision: revision++,
-    actorRef: "actor:supervisor",
-    reasonCode: "task_claimed"
-  });
-  if (checkpointBoundary !== null) {
+  if (!queued) {
+    await taskStore.claim({
+      taskRef: TASK_REF,
+      workerRef: "worker:recovery-test",
+      expectedRevision: revision++,
+      actorRef: "actor:supervisor",
+      reasonCode: "task_claimed"
+    });
+  }
+  if (!queued && checkpointBoundary !== null) {
     await taskStore.checkpoint({
       taskRef: TASK_REF,
       workerRef: "worker:recovery-test",
@@ -66,14 +69,16 @@ async function makeHarness({
       reasonCode: "checkpoint_written"
     });
   }
-  await taskStore.interrupt({
-    taskRef: TASK_REF,
-    workerRef: "worker:recovery-test",
-    attempt: 1,
-    expectedRevision: revision++,
-    actorRef: "actor:supervisor",
-    reasonCode: "worker_interrupted"
-  });
+  if (!queued) {
+    await taskStore.interrupt({
+      taskRef: TASK_REF,
+      workerRef: "worker:recovery-test",
+      attempt: 1,
+      expectedRevision: revision++,
+      actorRef: "actor:supervisor",
+      reasonCode: "worker_interrupted"
+    });
+  }
 
   let effectIndex = 0;
   for (const state of effectStates) {
@@ -211,10 +216,35 @@ function decisionCommand(snapshot, decision) {
   };
 }
 
+function makeNoEffectAttemptVerifier({
+  noUnaccountedEffects = true,
+  onVerify = () => {}
+} = {}) {
+  return Object.freeze({
+    contractVersion: "cormia.task-recovery-no-effect-attempt-verifier/0.1",
+    projectRef: PROJECT_REF,
+    async verifyNoEffectAttempt(command) {
+      onVerify(command);
+      return {
+        contractVersion: "cormia.task-recovery-no-effect-attempt/0.1",
+        projectRef: command.projectRef,
+        taskRef: command.taskRef,
+        manifestDigest: command.manifestDigest,
+        attempt: command.attempt,
+        noUnaccountedEffects,
+        coverageDigest: "sha256:" + "d".repeat(64),
+        evidenceRef: "evidence:no-effect-attempt-coverage"
+      };
+    }
+  });
+}
+
 test("read-only recovery inspection reports candidates without changing Task Store state", async () => {
   const h = await makeHarness({ checkpointBoundary: "no_external_effects" });
   try {
-    const coordinator = makeCoordinator(h);
+    const coordinator = makeCoordinator(h, {
+      attemptCoverageVerifier: makeNoEffectAttemptVerifier()
+    });
     const before = await h.taskStore.read();
     const inspected = await coordinator.inspectRecovery({ taskRef: TASK_REF });
     const after = await h.taskStore.read();
@@ -233,7 +263,9 @@ test("read-only recovery inspection reports candidates without changing Task Sto
 test("safe_to_retry requires a no-effects checkpoint when the journal is empty", async () => {
   const h = await makeHarness({ checkpointBoundary: "no_external_effects" });
   try {
-    const coordinator = makeCoordinator(h);
+    const coordinator = makeCoordinator(h, {
+      attemptCoverageVerifier: makeNoEffectAttemptVerifier()
+    });
     const before = await h.taskStore.read();
     const result = await coordinator.resolveRecovery(decisionCommand(before, "safe_to_retry"));
 
@@ -436,6 +468,169 @@ test("blocked recovery with 256 effects persists one aggregate journal-snapshot 
     assert.equal(result.event.evidenceRefs.some(reference =>
       reference.startsWith("task-effect:sha256:")
     ), false);
+    assert.equal(h.releaseCount, 1);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+
+test("recovery inspection accepts a legitimately queued task at attempt zero", async () => {
+  const h = await makeHarness({ queued: true });
+  try {
+    const coordinator = makeCoordinator(h);
+    const inspected = await coordinator.inspectRecovery({ taskRef: TASK_REF });
+    assert.equal(inspected.taskState, "queued");
+    assert.equal(inspected.attempt, 0);
+    assert.equal(inspected.decisionReadiness.safe_to_retry.status, "not_established");
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("recovery coordinator releases a raw acquired fence even when its lease shape is invalid", async () => {
+  const h = await makeHarness();
+  let releaseCount = 0;
+  try {
+    const provider = Object.freeze({
+      contractVersion: "cormia.task-recovery-execution-fence/0.1",
+      projectRef: PROJECT_REF,
+      async acquireTaskRecoveryFence() {
+        return {
+          contractVersion: "cormia.task-recovery-execution-fence-lease/0.1",
+          projectRef: "project:wrong",
+          taskRef: TASK_REF,
+          attempt: 1,
+          quiescent: true,
+          evidenceRef: "evidence:malformed-fence",
+          async release() { releaseCount += 1; }
+        };
+      }
+    });
+    const coordinator = makeCoordinator(h, { executionFenceProvider: provider });
+    const before = await h.taskStore.read();
+    await assert.rejects(
+      coordinator.resolveRecovery(decisionCommand(before, "blocked")),
+      error => error.code === "PROJECT_TASK_RECOVERY_FENCE_INVALID"
+    );
+    assert.equal(releaseCount, 1);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+
+test("Docker execution history prevents safe_to_retry even when the filesystem journal is empty", async () => {
+  const h = await makeHarness({ checkpointBoundary: "no_external_effects" });
+  const digest = "sha256:" + "f".repeat(64);
+  const dockerExecutionJournal = Object.freeze({
+    contractVersion: "cormia.docker-task-execution-journal/0.1",
+    projectRef: PROJECT_REF,
+    async read() {
+      return {
+        projectRef: PROJECT_REF,
+        revision: 6,
+        lastEventDigest: digest,
+        executions: [{
+          intent: {
+            executionRef: "execution:recovery-coordinator:docker-test",
+            taskRef: TASK_REF,
+            manifestDigest: MANIFEST_DIGEST,
+            attempt: 1,
+            planRef: "plan:recovery-coordinator:docker-test",
+            planDigest: PLAN_DIGEST,
+            stepRef: "step:workspace-test",
+            containerName: "cormia-test-12345678-1234-4234-8234-123456789abc",
+            imageDigest: "node@sha256:" + "c".repeat(64),
+            recordDigest: digest
+          },
+          startRequested: { recordDigest: digest },
+          cliStarted: { recordDigest: digest },
+          cliReconciled: { recordDigest: digest },
+          terminal: null,
+          reconciled: {
+            resolution: "stopped_after_cli_exit",
+            recordDigest: digest
+          },
+          removed: { recordDigest: digest },
+          state: "closed",
+          quiescent: true
+        }]
+      };
+    }
+  });
+
+  try {
+    const coordinator = makeCoordinator(h, { dockerExecutionJournal });
+    const inspected = await coordinator.inspectRecovery({ taskRef: TASK_REF });
+    assert.equal(inspected.effects.effectCount, 0);
+    assert.equal(inspected.dockerExecutionCount, 1);
+    assert.equal(inspected.dockerExecutionStates[0].state, "closed");
+    assert.equal(inspected.decisionReadiness.safe_to_retry.status, "not_established");
+    assert.equal(
+      inspected.decisionReadiness.safe_to_retry.reasonCode,
+      "DOCKER_EXECUTION_HISTORY_REQUIRES_ATTEMPT_COVERAGE_VERIFIER"
+    );
+
+    const beforeRetry = await h.taskStore.read();
+    await assert.rejects(
+      coordinator.resolveRecovery(decisionCommand(beforeRetry, "safe_to_retry")),
+      error => error.code === "PROJECT_TASK_RECOVERY_ATTEMPT_COVERAGE_VERIFIER_REQUIRED"
+    );
+    assert.equal((await h.taskStore.read()).revision, beforeRetry.revision,
+      "a denied Docker-backed retry must not mutate the Task Store");
+
+    let coveredDockerCount = 0;
+    const verifierCoordinator = makeCoordinator(h, {
+      dockerExecutionJournal,
+      attemptCoverageVerifier: makeNoEffectAttemptVerifier({
+        noUnaccountedEffects: false,
+        onVerify(command) {
+          coveredDockerCount = command.dockerExecutions.length;
+        }
+      })
+    });
+    const beforeVerifier = await h.taskStore.read();
+    await assert.rejects(
+      verifierCoordinator.resolveRecovery(decisionCommand(beforeVerifier, "safe_to_retry")),
+      error => error.code === "PROJECT_TASK_RECOVERY_ATTEMPT_COVERAGE_UNVERIFIED"
+    );
+    assert.equal(coveredDockerCount, 1,
+      "the independent verifier must receive closed Docker execution history");
+
+    const beforeBlocked = await h.taskStore.read();
+    const blocked = await coordinator.resolveRecovery(decisionCommand(beforeBlocked, "blocked"));
+    assert.equal(blocked.toState, "blocked");
+    assert.ok(blocked.evidenceRefs.some(reference =>
+      reference.startsWith("evidence:docker-execution-snapshot:sha256:")
+    ));
+    assert.equal(blocked.dockerExecutionJournalRevision, 6);
+    assert.equal(h.releaseCount, 3);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+
+test("a no_external_effects checkpoint cannot authorize retry without current-attempt coverage", async () => {
+  const h = await makeHarness({ checkpointBoundary: "no_external_effects" });
+  try {
+    const coordinator = makeCoordinator(h);
+    const inspected = await coordinator.inspectRecovery({ taskRef: TASK_REF });
+    assert.equal(inspected.effects.effectCount, 0);
+    assert.equal(inspected.dockerExecutionCount, 0);
+    assert.equal(inspected.decisionReadiness.safe_to_retry.status, "not_established");
+    assert.equal(
+      inspected.decisionReadiness.safe_to_retry.reasonCode,
+      "NO_EFFECT_ATTEMPT_VERIFIER_REQUIRED"
+    );
+
+    const before = await h.taskStore.read();
+    await assert.rejects(
+      coordinator.resolveRecovery(decisionCommand(before, "safe_to_retry")),
+      error => error.code === "PROJECT_TASK_RECOVERY_ATTEMPT_COVERAGE_VERIFIER_REQUIRED"
+    );
+    assert.equal((await h.taskStore.read()).revision, before.revision);
     assert.equal(h.releaseCount, 1);
   } finally {
     await h.cleanup();

@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { createProjectTaskStore } from "./project-task-store.mjs";
+import { createTaskAttemptActivityJournal } from "./task-attempt-activity-journal.mjs";
 import { createProjectSupervisor } from "./project-supervisor.mjs";
 
 const PROJECT_A = "project:alpha";
@@ -50,12 +51,16 @@ async function makeEnvironment() {
 
   const registryCalls = [];
   const runtimeFences = new Map();
+  const runtimeAttemptActivityJournals = new Map();
   let runtimeFenceSequence = 0;
   function runtimeFenceKey(projectRef, taskRef) {
     return JSON.stringify([projectRef, taskRef]);
   }
   const runtimeRegistry = {
     listRegisteredProjects() { return [PROJECT_B, PROJECT_A]; },
+    matchesAttemptActivityJournal(projectRef, journal) {
+      return (runtimeAttemptActivityJournals.get(projectRef) ?? null) === journal;
+    },
     async prepareTaskPlan(command) {
       registryCalls.push({ method: "prepare", command });
       const projectRef = routeMap.get(command.taskRef)?.projectRef;
@@ -127,6 +132,7 @@ async function makeEnvironment() {
     routeMap,
     registryCalls,
     runtimeRegistry,
+    runtimeAttemptActivityJournals,
     supervisorLockPath: path.join(directory, "supervisor.lock"),
     async cleanup() { await rm(directory, { recursive: true, force: true }); }
   };
@@ -149,17 +155,25 @@ function makeSupervisor(env, {
   lockPath = env.supervisorLockPath,
   effectReceiptVerifier,
   effectRecovery,
-  dockerExecutionRecovery
+  dockerExecutionRecovery,
+  attemptActivityJournal,
+  runtimeAttemptActivityJournal = attemptActivityJournal,
+  taskStore = env.stores.get(PROJECT_A)
 } = {}) {
+  env.runtimeAttemptActivityJournals.set(
+    PROJECT_A,
+    runtimeAttemptActivityJournal ?? null
+  );
   return createProjectSupervisor({
     projectStores: [
       {
         projectRef: PROJECT_A,
-        taskStore: env.stores.get(PROJECT_A),
+        taskStore,
         maxConcurrency: perProjectConcurrency[PROJECT_A] ?? 1,
         ...(effectReceiptVerifier === undefined ? {} : { effectReceiptVerifier }),
         ...(effectRecovery === undefined ? {} : { effectRecovery }),
-        ...(dockerExecutionRecovery === undefined ? {} : { dockerExecutionRecovery })
+        ...(dockerExecutionRecovery === undefined ? {} : { dockerExecutionRecovery }),
+        ...(attemptActivityJournal === undefined ? {} : { attemptActivityJournal })
       },
       {
         projectRef: PROJECT_B,
@@ -188,6 +202,25 @@ function makeSupervisor(env, {
   });
 }
 
+function fakeAttemptActivityJournal(projectRef = PROJECT_A) {
+  const noop = async () => ({ appended: true });
+  return Object.freeze({
+    contractVersion: "cormia.task-attempt-activity-journal/0.1",
+    projectRef,
+    recordAttemptOpened: noop,
+    recordAttemptInterrupted: noop,
+    recordAttemptClosed: noop,
+    recordInvocationIntent: noop,
+    recordInvocationDispatched: noop,
+    recordInvocationSettled: noop,
+    recordActivityReconciliation: noop,
+    async read() { return { projectRef, revision: 0, attempts: [] }; },
+    async getAttempt() { return null; },
+    async listOpenAttempts() { return []; },
+    async listOutstandingActivities() { return []; }
+  });
+}
+
 async function enqueue(store, taskRef, manifestDigest, expectedRevision) {
   return store.enqueue({
     taskRef,
@@ -201,6 +234,34 @@ async function enqueue(store, taskRef, manifestDigest, expectedRevision) {
     reasonCode: "operator_requested"
   });
 }
+
+test("Supervisor requires the exact same host Attempt Activity Journal instance as the Runtime Registry", async () => {
+  const env = await makeEnvironment();
+  try {
+    const journal = fakeAttemptActivityJournal(PROJECT_A);
+    const supervisor = makeSupervisor(env, { attemptActivityJournal: journal });
+    assert.equal(typeof supervisor.start, "function");
+    assert.equal(env.runtimeAttemptActivityJournals.get(PROJECT_A), journal);
+
+    const otherJournal = fakeAttemptActivityJournal(PROJECT_A);
+    assert.throws(
+      () => makeSupervisor(env, {
+        attemptActivityJournal: journal,
+        runtimeAttemptActivityJournal: otherJournal
+      }),
+      /exact same Attempt Activity Journal instance/
+    );
+    assert.throws(
+      () => makeSupervisor(env, {
+        attemptActivityJournal: fakeAttemptActivityJournal(PROJECT_B),
+        runtimeAttemptActivityJournal: fakeAttemptActivityJournal(PROJECT_B)
+      }),
+      /bound to its project/
+    );
+  } finally {
+    await env.cleanup();
+  }
+});
 
 test("Supervisor composes one durable store per project and runs tasks to evidenced completion", async () => {
   const env = await makeEnvironment();
@@ -235,7 +296,7 @@ test("Supervisor composes one durable store per project and runs tasks to eviden
       keys: Object.keys(call.command).sort()
     })), [
       { method: "prepare", keys: ["attempt", "proposal", "taskRef"] },
-      { method: "execute", keys: ["expectedPlanDigest", "planRef", "taskRef"] }
+      { method: "execute", keys: ["attempt", "expectedPlanDigest", "planRef", "taskRef"] }
     ]);
     await supervisor.stop();
   } finally {
@@ -1133,6 +1194,366 @@ test("Supervisor closes recovery-fence admission synchronously before releasing 
 
     assert.equal(supervisor.getStatus().stopped, true);
     assert.equal(supervisor.getStatus().stopping, false);
+  } finally {
+    await env.cleanup();
+  }
+});
+
+function observedTaskStore(store, order) {
+  const observe = (method, label) => async (...args) => {
+    const result = await store[method](...args);
+    order.push(label);
+    return result;
+  };
+  return Object.freeze({
+    projectRef: store.projectRef, journalPath: store.journalPath,
+    read: (...args) => store.read(...args),
+    listRunnable: (...args) => store.listRunnable(...args),
+    enqueue: (...args) => store.enqueue(...args),
+    claim: observe("claim", "task_store:claim"),
+    checkpoint: (...args) => store.checkpoint(...args),
+    complete: observe("complete", "task_store:complete"),
+    fail: observe("fail", "task_store:fail"),
+    block: observe("block", "task_store:block"),
+    interrupt: observe("interrupt", "task_store:interrupt"),
+    recoverInterruptedTasks: (...args) => store.recoverInterruptedTasks(...args)
+  });
+}
+
+function observedAttemptActivityJournal(journal, {
+  order = null, failOpened = 0, failInterrupted = 0, failClosed = 0
+} = {}) {
+  let openedFailures = failOpened, interruptedFailures = failInterrupted, closedFailures = failClosed;
+  const fail = code => { throw Object.assign(new Error("Synthetic " + code), { code }); };
+  return Object.freeze({
+    ...journal,
+    async recordAttemptOpened(command) {
+      if (openedFailures-- > 0) fail("TEST_ATTEMPT_OPEN_APPEND_FAILED");
+      const result = await journal.recordAttemptOpened(command);
+      order?.push("activity:opened"); return result;
+    },
+    async recordAttemptInterrupted(command) {
+      if (interruptedFailures-- > 0) fail("TEST_ATTEMPT_INTERRUPTED_APPEND_FAILED");
+      const result = await journal.recordAttemptInterrupted(command);
+      order?.push("activity:interrupted"); return result;
+    },
+    async recordAttemptClosed(command) {
+      if (closedFailures-- > 0) fail("TEST_ATTEMPT_CLOSED_APPEND_FAILED");
+      const result = await journal.recordAttemptClosed(command);
+      order?.push("activity:closed"); return result;
+    }
+  });
+}
+
+test("Supervisor records exact open/close order and binds closure to Task Store event digest", async () => {
+  const env = await makeEnvironment();
+  try {
+    await enqueue(env.stores.get(PROJECT_A), TASK_A1, MANIFEST_A, 0);
+    const order = [];
+    const raw = createTaskAttemptActivityJournal({
+      journalPath: path.join(env.directory, "alpha", "attempt-activity.ndjson"),
+      projectRef: PROJECT_A, clock: () => new Date(NOW)
+    });
+    const journal = observedAttemptActivityJournal(raw, { order });
+    const store = observedTaskStore(env.stores.get(PROJECT_A), order);
+    const supervisor = makeSupervisor(env, {
+      taskStore: store, attemptActivityJournal: journal,
+      taskExecutor: { async executeTask(context) {
+        order.push("executor");
+        const attempt = await journal.getAttempt({ taskRef: context.task.taskRef, attempt: context.task.attempt });
+        assert.equal(attempt.status, "open");
+        assert.equal(attempt.workerRef, context.workerRef);
+        return { state: "completed", evidenceRefs: ["evidence:attempt-order"] };
+      } }
+    });
+    await supervisor.start();
+    const cycle = await supervisor.runCycle();
+    assert.equal(cycle.results[0].state, "completed");
+    assert.deepEqual(order, ["task_store:claim","activity:opened","executor","task_store:complete","activity:closed"]);
+    const attempt = await journal.getAttempt({taskRef:TASK_A1,attempt:1});
+    const completion = (await env.stores.get(PROJECT_A).read()).events.find(e=>e.taskRef===TASK_A1&&e.eventType==="task_completed");
+    assert.equal(attempt.status,"closed");
+    assert.equal(attempt.closed.taskState,"completed");
+    assert.equal(attempt.closed.taskStoreRevision,completion.sequence);
+    assert.equal(attempt.closed.taskStoreEventDigest,completion.recordDigest);
+    const duplicate = await journal.recordAttemptOpened({
+      taskRef:TASK_A1,manifestDigest:MANIFEST_A,attempt:1,workerRef:attempt.workerRef,
+      executorArtifactDigest:null,capabilityCatalogDigest:null,
+      actorRef:"actor:cormia-supervisor",reasonCode:"SUPERVISOR_TASK_ATTEMPT_OPENED"
+    });
+    assert.equal(duplicate.duplicate,true);
+    await supervisor.stop();
+  } finally { await env.cleanup(); }
+});
+
+test("Supervisor closes failed and blocked task outcomes with exact Task Store transition receipts", async () => {
+  const env = await makeEnvironment();
+  try {
+    await enqueue(env.stores.get(PROJECT_A),TASK_A1,MANIFEST_A,0);
+    await enqueue(env.stores.get(PROJECT_A),TASK_A2,MANIFEST_A,1);
+    const journal = createTaskAttemptActivityJournal({
+      journalPath:path.join(env.directory,"alpha","attempt-activity.ndjson"),
+      projectRef:PROJECT_A,clock:()=>new Date(NOW)
+    });
+    const supervisor = makeSupervisor(env,{
+      attemptActivityJournal:journal,
+      taskExecutor:{async executeTask(context){
+        return context.task.taskRef===TASK_A1
+          ? {state:"failed",reasonCode:"FIXTURE_FAILED",evidenceRefs:["evidence:failure-reconciled"]}
+          : {state:"blocked",reasonCode:"FIXTURE_BLOCKED",evidenceRefs:[]};
+      }}
+    });
+    await supervisor.start();
+    assert.equal((await supervisor.runCycle()).results[0].state,"failed");
+    assert.equal((await supervisor.runCycle()).results[0].state,"blocked");
+    const activity=await journal.read(), tasks=await env.stores.get(PROJECT_A).read();
+    for(const [taskRef,state,eventType] of [[TASK_A1,"failed","task_failed"],[TASK_A2,"blocked","task_blocked"]]){
+      const attempt=activity.attempts.find(a=>a.taskRef===taskRef&&a.attempt===1);
+      const ev=tasks.events.find(e=>e.taskRef===taskRef&&e.eventType===eventType);
+      assert.equal(attempt.status,"closed");
+      assert.equal(attempt.closed.taskState,state);
+      assert.equal(attempt.closed.taskStoreRevision,ev.sequence);
+      assert.equal(attempt.closed.taskStoreEventDigest,ev.recordDigest);
+    }
+    await supervisor.stop();
+  } finally { await env.cleanup(); }
+});
+
+test("Supervisor records Task Store interruption before Attempt Activity interruption and close", async () => {
+  const env = await makeEnvironment();
+  try {
+    await enqueue(env.stores.get(PROJECT_A),TASK_A1,MANIFEST_A,0);
+    const order=[];
+    const raw=createTaskAttemptActivityJournal({
+      journalPath:path.join(env.directory,"alpha","attempt-activity.ndjson"),
+      projectRef:PROJECT_A,clock:()=>new Date(NOW)
+    });
+    const journal=observedAttemptActivityJournal(raw,{order});
+    const store=observedTaskStore(env.stores.get(PROJECT_A),order);
+    const supervisor=makeSupervisor(env,{
+      taskStore:store,attemptActivityJournal:journal,
+      taskExecutor:{async executeTask(){order.push("executor");throw Object.assign(new Error("interrupted"),{code:"TEST_INTERRUPTED"});}}
+    });
+    await supervisor.start();
+    const cycle=await supervisor.runCycle();
+    assert.equal(cycle.results[0].state,"recovery_required");
+    assert.deepEqual(order,["task_store:claim","activity:opened","executor","task_store:interrupt","activity:interrupted","activity:closed"]);
+    const attempt=await journal.getAttempt({taskRef:TASK_A1,attempt:1});
+    const interrupted=(await env.stores.get(PROJECT_A).read()).events.find(e=>e.taskRef===TASK_A1&&e.eventType==="task_interrupted");
+    assert.equal(attempt.status,"closed");
+    assert.equal(attempt.interrupted.reasonCode,"TEST_INTERRUPTED");
+    assert.equal(attempt.closed.taskState,"recovery_required");
+    assert.equal(attempt.closed.taskStoreRevision,interrupted.sequence);
+    assert.equal(attempt.closed.taskStoreEventDigest,interrupted.recordDigest);
+    await supervisor.stop();
+  } finally { await env.cleanup(); }
+});
+
+test("Failed attempt_opened append never invokes executor and does not fabricate activity during recovery", async () => {
+  const env=await makeEnvironment();
+  try{
+    await enqueue(env.stores.get(PROJECT_A),TASK_A1,MANIFEST_A,0);
+    const raw=createTaskAttemptActivityJournal({journalPath:path.join(env.directory,"alpha","attempt-activity.ndjson"),projectRef:PROJECT_A,clock:()=>new Date(NOW)});
+    const journal=observedAttemptActivityJournal(raw,{failOpened:1});
+    let calls=0;
+    const supervisor=makeSupervisor(env,{attemptActivityJournal:journal,taskExecutor:{async executeTask(){calls++;return {state:"completed",evidenceRefs:["evidence:no-run"]};}}});
+    await supervisor.start();
+    const result=(await supervisor.runCycle()).results[0];
+    assert.equal(result.state,"running");
+    assert.equal(result.recoveryRequiredOnNextStartup,true);
+    assert.equal(result.attemptActivityJournalUnresolved,true);
+    assert.equal(calls,0);
+    assert.equal((await env.stores.get(PROJECT_A).read()).tasks[0].state,"running");
+    assert.equal((await raw.listOpenAttempts()).length,0);
+    await supervisor.stop();
+    const restarted=makeSupervisor(env,{attemptActivityJournal:journal});
+    const started=await restarted.start();
+    assert.deepEqual(started.recovered[0].taskRefs,[TASK_A1]);
+    assert.equal((await env.stores.get(PROJECT_A).read()).tasks[0].state,"recovery_required");
+    assert.equal((await raw.read()).attempts.length,0);
+    await restarted.stop();
+  }finally{await env.cleanup();}
+});
+
+test("Failed attempt_interrupted append is reconciled from exact Task Store history on startup", async () => {
+  const env=await makeEnvironment();
+  try{
+    await enqueue(env.stores.get(PROJECT_A),TASK_A1,MANIFEST_A,0);
+    const raw=createTaskAttemptActivityJournal({journalPath:path.join(env.directory,"alpha","attempt-activity.ndjson"),projectRef:PROJECT_A,clock:()=>new Date(NOW)});
+    const journal=observedAttemptActivityJournal(raw,{failInterrupted:1});
+    const supervisor=makeSupervisor(env,{attemptActivityJournal:journal,taskExecutor:{async executeTask(){throw Object.assign(new Error("interrupted"),{code:"TEST_INTERRUPTED"});}}});
+    await supervisor.start();
+    const result=(await supervisor.runCycle()).results[0];
+    assert.equal(result.state,"recovery_required");
+    assert.equal(result.attemptActivityJournalUnresolved,true);
+    assert.equal(result.attemptActivityJournalReason,"TEST_ATTEMPT_INTERRUPTED_APPEND_FAILED");
+    assert.equal((await raw.getAttempt({taskRef:TASK_A1,attempt:1})).status,"open");
+    await supervisor.stop();
+    const restarted=makeSupervisor(env,{attemptActivityJournal:journal});
+    await restarted.start();
+    const attempt=await raw.getAttempt({taskRef:TASK_A1,attempt:1});
+    assert.equal(attempt.status,"closed");
+    assert.equal(attempt.interrupted.reasonCode,"TEST_INTERRUPTED");
+    assert.equal(attempt.closed.taskState,"recovery_required");
+    await restarted.stop();
+  }finally{await env.cleanup();}
+});
+
+test("Failed attempt_closed append is never reported as closed and startup reconciles committed Task Store outcome", async () => {
+  const env=await makeEnvironment();
+  try{
+    await enqueue(env.stores.get(PROJECT_A),TASK_A1,MANIFEST_A,0);
+    const raw=createTaskAttemptActivityJournal({journalPath:path.join(env.directory,"alpha","attempt-activity.ndjson"),projectRef:PROJECT_A,clock:()=>new Date(NOW)});
+    const journal=observedAttemptActivityJournal(raw,{failClosed:1});
+    const supervisor=makeSupervisor(env,{attemptActivityJournal:journal,taskExecutor:{async executeTask(){return {state:"completed",evidenceRefs:["evidence:commit-before-close"]};}}});
+    await supervisor.start();
+    await assert.rejects(supervisor.runCycle(),e=>e.code==="PROJECT_SUPERVISOR_ATTEMPT_ACTIVITY_CLOSE_FAILED");
+    assert.equal((await env.stores.get(PROJECT_A).read()).tasks[0].state,"completed");
+    assert.equal((await raw.getAttempt({taskRef:TASK_A1,attempt:1})).status,"open");
+    await supervisor.stop();
+    const restarted=makeSupervisor(env,{attemptActivityJournal:journal});
+    await restarted.start();
+    const attempt=await raw.getAttempt({taskRef:TASK_A1,attempt:1});
+    assert.equal(attempt.status,"closed");
+    assert.equal(attempt.closed.taskState,"completed");
+    const completion=(await env.stores.get(PROJECT_A).read()).events.find(e=>e.taskRef===TASK_A1&&e.eventType==="task_completed");
+    assert.equal(attempt.closed.taskStoreRevision,completion.sequence);
+    assert.equal(attempt.closed.taskStoreEventDigest,completion.recordDigest);
+    await restarted.stop();
+  }finally{await env.cleanup();}
+});
+
+
+test("startup keeps a dispatched activity unresolved until explicit unknown reconciliation", async () => {
+  const env = await makeEnvironment();
+  try {
+    const store = env.stores.get(PROJECT_A);
+    await enqueue(store, TASK_A1, MANIFEST_A, 0);
+    const claim = await store.claim({
+      taskRef: TASK_A1,
+      workerRef: "worker:crashed-after-dispatch",
+      expectedRevision: 1,
+      actorRef: "actor:supervisor-test",
+      reasonCode: "test_claim_before_interruption"
+    });
+
+    const journal = createTaskAttemptActivityJournal({
+      journalPath: path.join(env.directory, "alpha", "attempt-activity.ndjson"),
+      projectRef: PROJECT_A,
+      clock: () => new Date(NOW)
+    });
+    await journal.recordAttemptOpened({
+      taskRef: TASK_A1,
+      manifestDigest: MANIFEST_A,
+      attempt: claim.task.attempt,
+      workerRef: claim.task.workerRef,
+      executorArtifactDigest: null,
+      capabilityCatalogDigest: null,
+      actorRef: "actor:cormia-project-supervisor",
+      reasonCode: "SUPERVISOR_TASK_ATTEMPT_OPENED"
+    });
+
+    const activity = {
+      taskRef: TASK_A1,
+      manifestDigest: MANIFEST_A,
+      attempt: claim.task.attempt,
+      activityRef: "activity:crash-boundary:plan-1:step-1",
+      planRef: "plan:crash-boundary",
+      planDigest: "sha256:" + "9".repeat(64),
+      stepRef: "step:1",
+      capabilityRef: "operation-adapter:workspace.create",
+      operation: "workspace.create",
+      effectClass: "workspace_mutation",
+      actorRef: "actor:cormia-plan-execute-capability-broker"
+    };
+    await journal.recordInvocationIntent({
+      ...activity,
+      reasonCode: "BROKER_CAPABILITY_INVOCATION_INTENDED"
+    });
+    await journal.recordInvocationDispatched({
+      taskRef: TASK_A1,
+      manifestDigest: MANIFEST_A,
+      attempt: claim.task.attempt,
+      activityRef: activity.activityRef,
+      actorRef: activity.actorRef,
+      reasonCode: "BROKER_CAPABILITY_INVOCATION_DISPATCHED"
+    });
+
+    const crashed = makeSupervisor(env, { attemptActivityJournal: journal });
+    await assert.rejects(
+      crashed.start(),
+      error => error.code === "PROJECT_SUPERVISOR_STARTUP_RECOVERY_FAILED"
+    );
+
+    const unresolved = await journal.getAttempt({ taskRef: TASK_A1, attempt: 1 });
+    const unresolvedSnapshot = await journal.read();
+    assert.equal(unresolved.status, "interrupted");
+    assert.equal(unresolved.closed, null);
+    assert.equal(unresolved.activities[0].executionState, "dispatched");
+    assert.equal(unresolvedSnapshot.outstandingActivityCount, 1);
+    assert.equal((await store.read()).tasks[0].state, "recovery_required");
+
+    await journal.recordActivityReconciliation({
+      taskRef: TASK_A1,
+      manifestDigest: MANIFEST_A,
+      attempt: 1,
+      activityRef: activity.activityRef,
+      dispatchStatus: "dispatched",
+      effectDisposition: "unknown",
+      evidenceRefs: [],
+      actorRef: "actor:cormia-host-recovery",
+      reasonCode: "RECOVERY_OUTCOME_REMAINS_UNKNOWN"
+    });
+
+    const restarted = makeSupervisor(env, { attemptActivityJournal: journal });
+    const startup = await restarted.start();
+    assert.equal(startup.started, true);
+
+    const reconciled = await journal.getAttempt({ taskRef: TASK_A1, attempt: 1 });
+    const finalSnapshot = await journal.read();
+    assert.equal(reconciled.status, "closed");
+    assert.equal(reconciled.closed.taskState, "recovery_required");
+    assert.equal(reconciled.activities[0].effectDisposition, "unknown");
+    assert.equal(finalSnapshot.outstandingActivityCount, 0);
+    assert.equal(finalSnapshot.unknownEffectDispositionCount, 1);
+    assert.equal((await store.read()).tasks[0].state, "recovery_required");
+    await restarted.stop();
+  } finally {
+    await env.cleanup();
+  }
+});
+
+test("startup does not close an activity attempt whose manifest disagrees with the Task Store", async () => {
+  const env = await makeEnvironment();
+  try {
+    await enqueue(env.stores.get(PROJECT_A), TASK_A1, MANIFEST_A, 0);
+    const journal = createTaskAttemptActivityJournal({
+      journalPath: path.join(env.directory, "alpha", "attempt-activity.ndjson"),
+      projectRef: PROJECT_A,
+      clock: () => new Date(NOW)
+    });
+    await journal.recordAttemptOpened({
+      taskRef: TASK_A1,
+      manifestDigest: MANIFEST_B,
+      attempt: 1,
+      workerRef: "worker:wrong-manifest",
+      executorArtifactDigest: null,
+      capabilityCatalogDigest: null,
+      actorRef: "actor:cormia-project-supervisor",
+      reasonCode: "SUPERVISOR_TASK_ATTEMPT_OPENED"
+    });
+
+    const supervisor = makeSupervisor(env, { attemptActivityJournal: journal });
+    await assert.rejects(
+      supervisor.start(),
+      error => error.code === "PROJECT_SUPERVISOR_STARTUP_RECOVERY_FAILED"
+    );
+
+    const attempt = await journal.getAttempt({ taskRef: TASK_A1, attempt: 1 });
+    assert.equal(attempt.manifestDigest, MANIFEST_B);
+    assert.equal(attempt.status, "open");
+    assert.equal(attempt.closed, null);
+    assert.equal((await env.stores.get(PROJECT_A).read()).tasks[0].state, "queued");
   } finally {
     await env.cleanup();
   }

@@ -90,6 +90,7 @@ test("Docker CLI lifecycle terminates only the process carrying the exact execut
 
     const result = await terminateDockerCliProcess({
       pid: child.pid,
+      expectedExecutable: path.basename(executable),
       executionRef: LABELS["cormia.execution-ref"],
       containerName: CONTAINER,
       imageDigest: IMAGE,

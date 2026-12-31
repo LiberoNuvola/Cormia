@@ -1425,3 +1425,73 @@ test("Docker runner refuses to spawn when the resource lease is revoked during t
     await rm(workspace.rootPath, { recursive: true, force: true });
   }
 });
+
+
+test("Docker runner durably closes the journal after synchronous spawn failure", async () => {
+  const workspace = await temporaryWorkspace();
+  const fake = createFakeDockerProcessPort();
+  const journal = makeFakeExecutionJournal();
+  const processPort = Object.freeze({
+    execFile: fake.processPort.execFile,
+    spawn() {
+      throw new Error("simulated synchronous spawn failure");
+    }
+  });
+  try {
+    const runner = createDockerTaskWorktreeTestRunner({
+      processPort,
+      executionJournal: journal
+    });
+    await assert.rejects(
+      runner.run(dockerRunContext(workspace)),
+      error => error.code === "DOCKER_RUNNER_START_FAILED"
+    );
+    assert.deepEqual(journal.records.map(record => record.eventType), [
+      "execution_intended",
+      "docker_cli_start_requested",
+      "execution_reconciled",
+      "container_removed"
+    ]);
+    assert.equal(journal.records[2].resolution, "spawn_failed");
+    assert.equal(journal.records[2].containerId, null);
+    assert.equal(journal.records[3].removalStatus, "already_absent");
+  } finally {
+    await rm(workspace.rootPath, { recursive: true, force: true });
+  }
+});
+
+test("Docker runner durably closes the journal when asynchronous spawn returns no PID", async () => {
+  const workspace = await temporaryWorkspace();
+  const fake = createFakeDockerProcessPort();
+  const journal = makeFakeExecutionJournal();
+  const processPort = Object.freeze({
+    execFile: fake.processPort.execFile,
+    spawn() {
+      return Object.freeze({
+        pid: undefined,
+        on() { return this; }
+      });
+    }
+  });
+  try {
+    const runner = createDockerTaskWorktreeTestRunner({
+      processPort,
+      executionJournal: journal
+    });
+    await assert.rejects(
+      runner.run(dockerRunContext(workspace)),
+      error => error.code === "DOCKER_RUNNER_START_FAILED"
+    );
+    assert.deepEqual(journal.records.map(record => record.eventType), [
+      "execution_intended",
+      "docker_cli_start_requested",
+      "execution_reconciled",
+      "container_removed"
+    ]);
+    assert.equal(journal.records[2].resolution, "spawn_failed");
+    assert.equal(journal.records[2].containerId, null);
+    assert.equal(journal.records[3].removalStatus, "already_absent");
+  } finally {
+    await rm(workspace.rootPath, { recursive: true, force: true });
+  }
+});

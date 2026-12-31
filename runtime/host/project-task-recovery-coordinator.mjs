@@ -99,7 +99,7 @@ function validateTaskSnapshot(snapshot, projectRef, taskRef) {
   const task = snapshot.tasks.find(item => item?.taskRef === taskRef);
   if (!task || task.projectRef !== projectRef ||
       !isText(task.manifestDigest, 71) || !isDigest(task.manifestDigest) ||
-      !Number.isSafeInteger(task.attempt) || task.attempt < 1 ||
+      !Number.isSafeInteger(task.attempt) || task.attempt < 0 ||
       !Number.isSafeInteger(task.maxAttempts) || task.maxAttempts < 1 ||
       task.attempt > task.maxAttempts ||
       !["queued", "running", "blocked", "recovery_required", "completed", "failed"].includes(task.state) ||
@@ -223,6 +223,64 @@ function validateEffectSnapshot(snapshot, projectRef, task) {
   };
 }
 
+function validateDockerExecutionSnapshot(snapshot, projectRef, task) {
+  if (!isPlainObject(snapshot) ||
+      snapshot.projectRef !== projectRef ||
+      !Number.isSafeInteger(snapshot.revision) || snapshot.revision < 0 ||
+      !(snapshot.lastEventDigest === null || isDigest(snapshot.lastEventDigest)) ||
+      !Array.isArray(snapshot.executions) ||
+      snapshot.executions.length > MAX_EFFECTS) {
+    throw new ProjectTaskRecoveryCoordinatorError(
+      "Docker Execution Journal returned an invalid or cross-project snapshot.",
+      "PROJECT_TASK_RECOVERY_DOCKER_SNAPSHOT_INVALID"
+    );
+  }
+  const refs = new Set();
+  const matching = [];
+  for (const item of snapshot.executions) {
+    const intent = item?.intent;
+    if (!isPlainObject(intent) ||
+        !isText(intent.executionRef, 128) ||
+        !isText(intent.taskRef, 256) ||
+        !isDigest(intent.manifestDigest) ||
+        !Number.isSafeInteger(intent.attempt) || intent.attempt < 1 ||
+        !isText(intent.planRef, 256) ||
+        !isDigest(intent.planDigest) ||
+        !isText(intent.stepRef, 128) ||
+        !isText(intent.containerName, 256) ||
+        !isText(intent.imageDigest, 512) ||
+        !isDigest(intent.recordDigest) ||
+        refs.has(intent.executionRef) ||
+        !["intent_only", "start_attempted", "quiescent_cleanup_pending", "closed"].includes(item.state) ||
+        typeof item.quiescent !== "boolean") {
+      throw new ProjectTaskRecoveryCoordinatorError(
+        "Docker Execution Journal contains an invalid or duplicate execution intent.",
+        "PROJECT_TASK_RECOVERY_DOCKER_SNAPSHOT_INVALID"
+      );
+    }
+    refs.add(intent.executionRef);
+    if (item.state === "closed" && item.quiescent !== true) {
+      throw new ProjectTaskRecoveryCoordinatorError(
+        "Closed Docker execution is not proven quiescent.",
+        "PROJECT_TASK_RECOVERY_DOCKER_SNAPSHOT_INVALID"
+      );
+    }
+    if (intent.taskRef !== task.taskRef) continue;
+    if (intent.manifestDigest !== task.manifestDigest || intent.attempt > task.attempt) {
+      throw new ProjectTaskRecoveryCoordinatorError(
+        "Docker execution intent does not belong to this task identity or attempt history.",
+        "PROJECT_TASK_RECOVERY_DOCKER_BINDING_MISMATCH"
+      );
+    }
+    matching.push(item);
+  }
+  matching.sort((left, right) =>
+    left.intent.attempt - right.intent.attempt ||
+    left.intent.executionRef.localeCompare(right.intent.executionRef)
+  );
+  return { snapshot, matching };
+}
+
 function requireEvidenceRefs(value, label, { min = 1, max = MAX_PROOF_REFS } = {}) {
   if (!Array.isArray(value) || value.length < min || value.length > max ||
       value.some(item => !isText(item, 512)) ||
@@ -296,6 +354,38 @@ function collectEffectSnapshotEvidenceRef(projectRef, task, snapshot, effects) {
   return "evidence:task-effect-snapshot:sha256:" + digest;
 }
 
+function collectDockerExecutionSnapshotEvidenceRef(projectRef, task, snapshot, executions) {
+  const executionSetHash = createHash("sha256");
+  for (const item of executions) {
+    executionSetHash.update(stableStringify({
+      executionRef: item.intent.executionRef,
+      intentRecordDigest: item.intent.recordDigest,
+      startRequestedRecordDigest: item.startRequested?.recordDigest ?? null,
+      cliStartedRecordDigest: item.cliStarted?.recordDigest ?? null,
+      cliReconciledRecordDigest: item.cliReconciled?.recordDigest ?? null,
+      terminalRecordDigest: item.terminal?.recordDigest ?? null,
+      reconciledRecordDigest: item.reconciled?.recordDigest ?? null,
+      removedRecordDigest: item.removed?.recordDigest ?? null,
+      state: item.state,
+      quiescent: item.quiescent
+    }), "utf8");
+    executionSetHash.update("\n", "utf8");
+  }
+  const binding = {
+    schemaVersion: "cormia.docker-execution-snapshot-evidence/0.1",
+    projectRef,
+    taskRef: task.taskRef,
+    manifestDigest: task.manifestDigest,
+    currentAttempt: task.attempt,
+    journalRevision: snapshot.revision,
+    journalLastEventDigest: snapshot.lastEventDigest,
+    matchingExecutionCount: executions.length,
+    matchingExecutionSetDigest: "sha256:" + executionSetHash.digest("hex")
+  };
+  const digest = createHash("sha256").update(stableStringify(binding), "utf8").digest("hex");
+  return "evidence:docker-execution-snapshot:sha256:" + digest;
+}
+
 function validateFenceLease(lease, projectRef, taskRef) {
   if (!hasOnlyDataKeys(lease, [
     "contractVersion", "projectRef", "taskRef", "attempt",
@@ -320,7 +410,9 @@ export function createProjectTaskRecoveryCoordinator({
   projectRef,
   taskStore,
   effectJournal,
+  dockerExecutionJournal,
   executionFenceProvider,
+  attemptCoverageVerifier,
   planCoverageVerifier,
   taskCompletionVerifier
 } = {}) {
@@ -339,6 +431,17 @@ export function createProjectTaskRecoveryCoordinator({
       executionFenceProvider.contractVersion !== "cormia.task-recovery-execution-fence/0.1" ||
       executionFenceProvider.projectRef !== projectRef ||
       typeof executionFenceProvider.acquireTaskRecoveryFence !== "function" ||
+      (dockerExecutionJournal !== undefined &&
+        (dockerExecutionJournal.contractVersion !== "cormia.docker-task-execution-journal/0.1" ||
+         dockerExecutionJournal.projectRef !== projectRef ||
+         typeof dockerExecutionJournal.read !== "function")) ||
+      (attemptCoverageVerifier !== undefined &&
+        (!hasOnlyDataKeys(attemptCoverageVerifier, [
+          "contractVersion", "projectRef", "verifyNoEffectAttempt"
+        ]) ||
+         attemptCoverageVerifier.contractVersion !== "cormia.task-recovery-no-effect-attempt-verifier/0.1" ||
+         attemptCoverageVerifier.projectRef !== projectRef ||
+         typeof attemptCoverageVerifier.verifyNoEffectAttempt !== "function")) ||
       (planCoverageVerifier !== undefined &&
         (!hasOnlyDataKeys(planCoverageVerifier, [
           "contractVersion", "projectRef", "verifyRetryCoverage"
@@ -364,7 +467,35 @@ export function createProjectTaskRecoveryCoordinator({
     const task = validateTaskSnapshot(taskStoreSnapshot, projectRef, taskRef);
     const effectSnapshot = await effectJournal.read();
     const effectState = validateEffectSnapshot(effectSnapshot, projectRef, task);
-    return { taskStoreSnapshot, task, effectSnapshot, ...effectState };
+    const dockerState = dockerExecutionJournal === undefined
+      ? { snapshot: null, matching: [] }
+      : validateDockerExecutionSnapshot(
+          await dockerExecutionJournal.read(), projectRef, task
+        );
+    const planMap = new Map(effectState.plans.map(plan => [planKey(plan), plan]));
+    for (const execution of dockerState.matching) {
+      const intent = execution.intent;
+      const plan = {
+        attempt: intent.attempt,
+        planRef: intent.planRef,
+        planDigest: intent.planDigest
+      };
+      planMap.set(planKey(plan), plan);
+    }
+    const plans = [...planMap.values()].sort((left, right) =>
+      left.attempt - right.attempt ||
+      left.planRef.localeCompare(right.planRef) ||
+      left.planDigest.localeCompare(right.planDigest)
+    );
+    return {
+      taskStoreSnapshot,
+      task,
+      effectSnapshot,
+      ...effectState,
+      plans,
+      dockerSnapshot: dockerState.snapshot,
+      dockerExecutions: dockerState.matching
+    };
   }
 
   function summarize(context) {
@@ -394,6 +525,7 @@ export function createProjectTaskRecoveryCoordinator({
     const noEffectRetryReady = recoveryEligible &&
       context.matching.length === 0 &&
       context.task.lastEffectBoundary === "no_external_effects" &&
+      attemptCoverageVerifier !== undefined &&
       context.task.attempt < context.task.maxAttempts;
     const journalRetryReady = recoveryEligible &&
       context.matching.length > 0 &&
@@ -410,14 +542,27 @@ export function createProjectTaskRecoveryCoordinator({
       taskStoreRevision: context.taskStoreSnapshot.revision,
       effectJournalRevision: context.effectSnapshot.revision,
       effects,
+      dockerExecutionCount: context.dockerExecutions.length,
+      dockerExecutionStates: Object.freeze(context.dockerExecutions.map(item => Object.freeze({
+        executionRef: item.intent.executionRef,
+        attempt: item.intent.attempt,
+        state: item.state,
+        quiescent: item.quiescent
+      }))),
       decisionReadiness: Object.freeze({
         safe_to_retry: Object.freeze({
           status: noEffectRetryReady || journalRetryReady ? "candidate_requires_fence_and_final_verification" : "not_established",
-          reasonCode: noEffectRetryReady
-            ? "NO_EXTERNAL_EFFECTS_CHECKPOINT"
-            : journalRetryReady
-              ? "ALL_EFFECTS_RECONCILED_AND_PLAN_COVERAGE_PORT_CONFIGURED"
-              : "TASK_OR_EFFECT_STATE_NOT_PROVEN_RETRY_SAFE"
+          reasonCode: context.matching.length === 0 &&
+            context.task.lastEffectBoundary === "no_external_effects" &&
+            attemptCoverageVerifier === undefined
+            ? context.dockerExecutions.length > 0
+              ? "DOCKER_EXECUTION_HISTORY_REQUIRES_ATTEMPT_COVERAGE_VERIFIER"
+              : "NO_EFFECT_ATTEMPT_VERIFIER_REQUIRED"
+            : noEffectRetryReady
+              ? "NO_EXTERNAL_EFFECTS_AND_ATTEMPT_COVERAGE_VERIFIED"
+              : journalRetryReady
+                ? "ALL_EFFECTS_AND_DOCKER_EXECUTIONS_COVERED_BY_PLAN_VERIFIER"
+                : "TASK_OR_EFFECT_STATE_NOT_PROVEN_RETRY_SAFE"
         }),
         confirmed_complete: Object.freeze({
           status: !recoveryEligible
@@ -449,6 +594,7 @@ export function createProjectTaskRecoveryCoordinator({
     }
 
     let lease = null;
+    let acquiredLease = null;
     let committed = false;
     try {
       let rawLease;
@@ -457,6 +603,7 @@ export function createProjectTaskRecoveryCoordinator({
           projectRef,
           taskRef: command.taskRef
         });
+        acquiredLease = rawLease;
       } catch {
         throw new ProjectTaskRecoveryCoordinatorError(
           "Task execution could not be fenced before recovery decision.",
@@ -490,6 +637,11 @@ export function createProjectTaskRecoveryCoordinator({
         projectRef, context.task, context.effectSnapshot, effects
       );
       const verifierEvidence = [];
+      const dockerExecutionSnapshotEvidenceRef = context.dockerSnapshot === null
+        ? null
+        : collectDockerExecutionSnapshotEvidenceRef(
+            projectRef, context.task, context.dockerSnapshot, context.dockerExecutions
+          );
 
       if (command.decision === "safe_to_retry") {
         if (context.task.attempt >= context.task.maxAttempts) {
@@ -505,6 +657,51 @@ export function createProjectTaskRecoveryCoordinator({
               "PROJECT_TASK_RECOVERY_NO_EFFECT_BOUNDARY_UNPROVEN"
             );
           }
+          if (attemptCoverageVerifier === undefined) {
+            throw new ProjectTaskRecoveryCoordinatorError(
+              "A no_external_effects checkpoint can become stale within the same task attempt. An independent verifier must cover every executor and Docker execution after that checkpoint before retry.",
+              "PROJECT_TASK_RECOVERY_ATTEMPT_COVERAGE_VERIFIER_REQUIRED"
+            );
+          }
+          let proof;
+          try {
+            proof = await attemptCoverageVerifier.verifyNoEffectAttempt({
+              projectRef,
+              taskRef: command.taskRef,
+              manifestDigest: context.task.manifestDigest,
+              attempt: context.task.attempt,
+              task: context.task,
+              plans: context.plans,
+              effects: [],
+              dockerExecutions: context.dockerExecutions,
+              taskStoreRevision: context.taskStoreSnapshot.revision,
+              effectJournalRevision: context.effectSnapshot.revision,
+              dockerExecutionJournalRevision: context.dockerSnapshot?.revision ?? null
+            });
+          } catch {
+            throw new ProjectTaskRecoveryCoordinatorError(
+              "Independent no-effect attempt verification failed.",
+              "PROJECT_TASK_RECOVERY_ATTEMPT_COVERAGE_UNVERIFIED"
+            );
+          }
+          if (!hasOnlyDataKeys(proof, [
+            "contractVersion", "projectRef", "taskRef", "manifestDigest",
+            "attempt", "noUnaccountedEffects", "coverageDigest", "evidenceRef"
+          ]) ||
+              proof.contractVersion !== "cormia.task-recovery-no-effect-attempt/0.1" ||
+              proof.projectRef !== projectRef ||
+              proof.taskRef !== command.taskRef ||
+              proof.manifestDigest !== context.task.manifestDigest ||
+              proof.attempt !== context.task.attempt ||
+              proof.noUnaccountedEffects !== true ||
+              !isDigest(proof.coverageDigest) ||
+              !isText(proof.evidenceRef, 512)) {
+            throw new ProjectTaskRecoveryCoordinatorError(
+              "Independent no-effect attempt coverage proof is invalid or denies retry.",
+              "PROJECT_TASK_RECOVERY_ATTEMPT_COVERAGE_UNVERIFIED"
+            );
+          }
+          verifierEvidence.push(proof.evidenceRef);
         } else {
           if (!effects.every(item => item.state === "safe_to_retry")) {
             throw new ProjectTaskRecoveryCoordinatorError(
@@ -527,6 +724,7 @@ export function createProjectTaskRecoveryCoordinator({
               attempt: context.task.attempt,
               task: context.task,
               plans: context.plans,
+              dockerExecutions: context.dockerExecutions,
               effects: effects.map(item => Object.freeze({
                 intent: item.intent,
                 terminal: item.terminal,
@@ -584,6 +782,7 @@ export function createProjectTaskRecoveryCoordinator({
             attempt: context.task.attempt,
             task: context.task,
             plans: context.plans,
+            dockerExecutions: context.dockerExecutions,
             effects: effects.map(item => Object.freeze({
               intent: item.intent,
               terminal: item.terminal,
@@ -625,6 +824,11 @@ export function createProjectTaskRecoveryCoordinator({
       const currentTask = validateTaskSnapshot(currentTaskSnapshot, projectRef, command.taskRef);
       const currentEffectSnapshot = await effectJournal.read();
       validateEffectSnapshot(currentEffectSnapshot, projectRef, currentTask);
+      const currentDockerState = dockerExecutionJournal === undefined
+        ? { snapshot: null, matching: [] }
+        : validateDockerExecutionSnapshot(
+            await dockerExecutionJournal.read(), projectRef, currentTask
+          );
       if (currentTaskSnapshot.revision !== context.taskStoreSnapshot.revision ||
           currentTaskSnapshot.lastEventDigest !== context.taskStoreSnapshot.lastEventDigest ||
           currentTask.state !== "recovery_required" ||
@@ -641,10 +845,19 @@ export function createProjectTaskRecoveryCoordinator({
           "PROJECT_TASK_RECOVERY_EFFECT_JOURNAL_CHANGED"
         );
       }
+      if (dockerExecutionJournal !== undefined &&
+          (currentDockerState.snapshot.revision !== context.dockerSnapshot.revision ||
+           currentDockerState.snapshot.lastEventDigest !== context.dockerSnapshot.lastEventDigest)) {
+        throw new ProjectTaskRecoveryCoordinatorError(
+          "Docker Execution Journal changed during recovery verification.",
+          "PROJECT_TASK_RECOVERY_DOCKER_JOURNAL_CHANGED"
+        );
+      }
 
       const evidenceRefs = [...new Set([
         lease.evidenceRef,
         effectSnapshotEvidenceRef,
+        ...(dockerExecutionSnapshotEvidenceRef === null ? [] : [dockerExecutionSnapshotEvidenceRef]),
         ...verifierEvidence
       ])];
       if (evidenceRefs.length < 1 || evidenceRefs.length > MAX_EVIDENCE_REFS) {
@@ -675,12 +888,18 @@ export function createProjectTaskRecoveryCoordinator({
         event: result.event,
         evidenceRefs: Object.freeze(evidenceRefs),
         taskStoreRevision: result.snapshot.revision,
-        effectJournalRevision: context.effectSnapshot.revision
+        effectJournalRevision: context.effectSnapshot.revision,
+        ...(context.dockerSnapshot === null ? {} : {
+          dockerExecutionJournalRevision: context.dockerSnapshot.revision
+        })
       });
     } finally {
-      if (lease !== null) {
+      // Preserve the raw host lease before validating its shape. Even a
+      // malformed lease may own a fence that must be released fail-closed.
+      const leaseToRelease = lease ?? acquiredLease;
+      if (leaseToRelease !== null && typeof leaseToRelease?.release === "function") {
         try {
-          await lease.release();
+          await leaseToRelease.release();
         } catch (error) {
           throw new ProjectTaskRecoveryCoordinatorError(
             committed

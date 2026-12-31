@@ -271,6 +271,7 @@ async function main() {
 
     prepared = await runtime.preparePlan({
       taskRef,
+      attempt: 1,
       proposal: {
         contractVersion: PLAN_PROPOSAL_CONTRACT_VERSION,
         steps: [{
@@ -290,6 +291,7 @@ async function main() {
 
     executed = await runtime.executePlan({
       taskRef,
+      attempt: 1,
       planRef: prepared.planRef,
       expectedPlanDigest: prepared.planDigest
     });

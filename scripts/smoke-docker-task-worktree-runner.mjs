@@ -19,9 +19,11 @@ import {
 import { createDockerTaskExecutionJournal } from "../runtime/core/docker-task-execution-journal.mjs";
 
 const IMAGE_DIGEST = /^[A-Za-z0-9._/-]+@sha256:[a-f0-9]{64}$/;
-const expectedContainerUid = typeof process.getuid === "function" && process.getuid() > 0
-  ? process.getuid()
-  : 1000;
+const hasHostNonRootIdentity = typeof process.getuid === "function" &&
+  process.getuid() > 0 &&
+  typeof process.getgid === "function" && process.getgid() > 0;
+const expectedContainerUid = hasHostNonRootIdentity ? process.getuid() : 1000;
+const expectedContainerGid = hasHostNonRootIdentity ? process.getgid() : 1000;
 
 const smokeTestSource = `import test from "node:test";
 import assert from "node:assert/strict";
@@ -36,6 +38,12 @@ test("container runs as the host-selected non-root UID", () => {
   assert.equal(typeof process.getuid, "function");
   assert.equal(process.getuid(), ${expectedContainerUid});
   assert.notEqual(process.getuid(), 0);
+});
+
+test("container runs with the host-selected non-root GID", () => {
+  assert.equal(typeof process.getgid, "function");
+  assert.equal(process.getgid(), ${expectedContainerGid});
+  assert.notEqual(process.getgid(), 0);
 });
 
 test("task worktree bind mount is readable and writable", () => {

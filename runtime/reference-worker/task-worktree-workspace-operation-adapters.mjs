@@ -424,11 +424,13 @@ export function createTaskWorktreeEffectReconciler({
 } = {}) {
   if (!worktreeManager ||
       typeof worktreeManager.resolveTaskWorkspace !== "function" ||
+      typeof worktreeManager.withTaskPathLock !== "function" ||
       !isText(worktreeManager.projectRef, 512) ||
       !effectJournal ||
       effectJournal.contractVersion !== "cormia.task-worktree-effect-journal/0.1" ||
       effectJournal.projectRef !== worktreeManager.projectRef ||
       typeof effectJournal.listPending !== "function" ||
+      typeof effectJournal.getEffect !== "function" ||
       typeof effectJournal.recordReconciliation !== "function") {
     throw new TypeError("Host worktree manager and matching effect journal are required.");
   }
@@ -462,47 +464,72 @@ export function createTaskWorktreeEffectReconciler({
     }
     const results = [];
     for (const intent of pending) {
-      const observed = await observeTarget(workspace.projectRootPath, intent.relativePath);
-      const classification = observed.observationStatus === "unavailable"
-        ? "blocked"
-        : observed.observationStatus === "file" &&
-            observed.observedSha256 === intent.afterSha256
-          ? "confirmed_complete"
-          : observed.observationStatus === "absent" && intent.beforeSha256 === null
-            ? "safe_to_retry"
-            : observed.observationStatus === "file" &&
-                intent.beforeSha256 !== null &&
-                observed.observedSha256 === intent.beforeSha256
-              ? "safe_to_retry"
-              : "blocked";
-      const evidenceRef = "evidence:task-effect-reconciliation:" + sha256(Buffer.from([
-        intent.effectRef,
-        classification,
-        observed.observationStatus,
-        observed.observedSha256 ?? "none"
-      ].join("\\0"), "utf8"));
-      const receipt = await effectJournal.recordReconciliation({
-        effectRef: intent.effectRef,
-        taskRef: intent.taskRef,
-        attempt: intent.attempt,
-        planRef: intent.planRef,
-        planDigest: intent.planDigest,
-        stepRef: intent.stepRef,
-        observedSha256: observed.observedSha256,
-        observationStatus: observed.observationStatus,
-        classification,
-        evidenceRef,
-        actorRef,
-        reasonCode
-      });
-      results.push(Object.freeze({
-        effectRef: intent.effectRef,
+      // Serialize observation and reconciliation with the same task/path lock
+      // used by workspace.create/replace. Re-read the journal after acquiring
+      // the lock so an effect already closed by the writer is never reclassified.
+      const result = await worktreeManager.withTaskPathLock({
+        taskRef,
         relativePath: intent.relativePath,
-        classification,
-        observationStatus: observed.observationStatus,
-        observedSha256: observed.observedSha256,
-        evidenceRef: receipt.evidenceRef
-      }));
+        run: async lockedWorkspace => {
+          if (lockedWorkspace.projectRef !== worktreeManager.projectRef ||
+              lockedWorkspace.taskRef !== taskRef ||
+              lockedWorkspace.state !== "ready" ||
+              lockedWorkspace.projectRootPath !== workspace.projectRootPath ||
+              lockedWorkspace.projectRootRelativePath !== workspace.projectRootRelativePath) {
+            throw new TaskWorkspaceOperationError("TASK_WORKSPACE_RUNTIME_BINDING_MISMATCH");
+          }
+          const current = await effectJournal.getEffect(intent.effectRef);
+          if (!current || current.state !== "pending") return null;
+          if (current.intent.recordDigest !== intent.recordDigest ||
+              current.intent.taskRef !== intent.taskRef ||
+              current.intent.attempt !== intent.attempt ||
+              current.intent.relativePath !== intent.relativePath) {
+            throw new TaskWorkspaceOperationError("TASK_WORKSPACE_EFFECT_BINDING_CHANGED");
+          }
+          const observed = await observeTarget(lockedWorkspace.projectRootPath, intent.relativePath);
+          const classification = observed.observationStatus === "unavailable"
+            ? "blocked"
+            : observed.observationStatus === "file" &&
+                observed.observedSha256 === intent.afterSha256
+              ? "confirmed_complete"
+              : observed.observationStatus === "absent" && intent.beforeSha256 === null
+                ? "safe_to_retry"
+                : observed.observationStatus === "file" &&
+                    intent.beforeSha256 !== null &&
+                    observed.observedSha256 === intent.beforeSha256
+                  ? "safe_to_retry"
+                  : "blocked";
+          const evidenceRef = "evidence:task-effect-reconciliation:" + sha256(Buffer.from([
+            intent.effectRef,
+            classification,
+            observed.observationStatus,
+            observed.observedSha256 ?? "none"
+          ].join("\\0"), "utf8"));
+          const receipt = await effectJournal.recordReconciliation({
+            effectRef: intent.effectRef,
+            taskRef: intent.taskRef,
+            attempt: intent.attempt,
+            planRef: intent.planRef,
+            planDigest: intent.planDigest,
+            stepRef: intent.stepRef,
+            observedSha256: observed.observedSha256,
+            observationStatus: observed.observationStatus,
+            classification,
+            evidenceRef,
+            actorRef,
+            reasonCode
+          });
+          return Object.freeze({
+            effectRef: intent.effectRef,
+            relativePath: intent.relativePath,
+            classification,
+            observationStatus: observed.observationStatus,
+            observedSha256: observed.observedSha256,
+            evidenceRef: receipt.evidenceRef
+          });
+        }
+      });
+      if (result !== null) results.push(result);
     }
     return Object.freeze({
       projectRef: worktreeManager.projectRef,
@@ -633,12 +660,79 @@ export function createTaskWorktreeWorkspaceOperationAdapters({
                 lockedWorkspace.projectRootRelativePath !== workspace.projectRootRelativePath) {
               throw new TaskWorkspaceOperationError("TASK_WORKSPACE_ROOT_CHANGED");
             }
-            const parentPath = await resolveParentDirectory(
-              lockedWorkspace.projectRootPath,
-              segments.slice(0, -1),
-              { createParents: operation === "workspace.create", assertActive }
-            );
+            const parentSegments = segments.slice(0, -1);
+            const createDesiredSha256 = operation === "workspace.create"
+              ? sha256(contentBuffer)
+              : null;
+            // Keep the receipt identity alive through the post-write
+            // observation below; the write-ahead and terminal records belong
+            // to the same admitted workspace.create activity.
+            let effectIdentity = null;
+            let parentPath = null;
+            if (operation === "workspace.create") {
+              // Inspect without mutation first. If the parent chain exists,
+              // reject an already-present target before journaling so an
+              // unrelated file cannot be mistaken for this create operation.
+              try {
+                parentPath = await resolveParentDirectory(
+                  lockedWorkspace.projectRootPath,
+                  parentSegments,
+                  { createParents: false, assertActive }
+                );
+              } catch (error) {
+                if (error?.code !== "TASK_WORKSPACE_PARENT_MISSING") throw error;
+              }
+
+              if (parentPath !== null) {
+                const preflightTargetPath = path.join(parentPath, segments.at(-1));
+                if (!isWithin(lockedWorkspace.projectRootPath, preflightTargetPath)) {
+                  throw new TaskWorkspaceOperationError("TASK_WORKSPACE_PATH_ESCAPE");
+                }
+                const existing = await inspectTarget(
+                  preflightTargetPath, lockedWorkspace.projectRootPath
+                );
+                if (existing) {
+                  throw new TaskWorkspaceOperationError("TASK_WORKSPACE_FILE_EXISTS");
+                }
+              } else if (!effectJournal) {
+                // Implicit parent creation is itself a filesystem mutation.
+                // Do not allow it when the host has not configured the durable
+                // effect journal that must be written before the first mkdir.
+                throw new TaskWorkspaceOperationError(
+                  "TASK_WORKSPACE_PARENT_CREATION_REQUIRES_EFFECT_JOURNAL"
+                );
+              }
+            } else {
+              parentPath = await resolveParentDirectory(
+                lockedWorkspace.projectRootPath,
+                parentSegments,
+                { createParents: false, assertActive }
+              );
+            }
+
             assertActive();
+            if (operation === "workspace.create") {
+              if (effectJournal) {
+                await ensureEffectPathCanProceed(effectJournal, context.taskRef, relativePath);
+                effectIdentity = effectJournalCommand(
+                  context, operation, relativePath, null, createDesiredSha256
+                );
+                const intentReceipt = await effectJournal.recordIntent(effectIdentity);
+                if (intentReceipt.appended !== true) {
+                  throw new TaskWorkspaceOperationError("TASK_WORKSPACE_EFFECT_REQUIRES_RECONCILIATION");
+                }
+              }
+
+              // The write-ahead intent above covers the complete create
+              // operation, including every missing parent directory. No mkdir
+              // may occur until that intent has been durably appended.
+              parentPath = await resolveParentDirectory(
+                lockedWorkspace.projectRootPath,
+                parentSegments,
+                { createParents: effectJournal !== undefined, assertActive }
+              );
+            }
+
             const targetPath = path.join(parentPath, segments.at(-1));
             if (!isWithin(lockedWorkspace.projectRootPath, targetPath)) {
               throw new TaskWorkspaceOperationError("TASK_WORKSPACE_PATH_ESCAPE");
@@ -648,23 +742,11 @@ export function createTaskWorktreeWorkspaceOperationAdapters({
               if (existing) {
                 throw new TaskWorkspaceOperationError("TASK_WORKSPACE_FILE_EXISTS");
               }
-              const desiredSha256 = sha256(contentBuffer);
-              let effectIdentity = null;
-              if (effectJournal) {
-                await ensureEffectPathCanProceed(effectJournal, context.taskRef, relativePath);
-                effectIdentity = effectJournalCommand(
-                  context, operation, relativePath, null, desiredSha256
-                );
-                const intentReceipt = await effectJournal.recordIntent(effectIdentity);
-                if (intentReceipt.appended !== true) {
-                  throw new TaskWorkspaceOperationError("TASK_WORKSPACE_EFFECT_REQUIRES_RECONCILIATION");
-                }
-              }
               await writeNewFile(targetPath, contentBuffer, assertActive);
               if (effectJournal) {
                 const observed = await readCurrentFile(targetPath, lockedWorkspace.projectRootPath);
                 const observedSha256 = sha256(observed);
-                if (observedSha256 !== desiredSha256) {
+                if (observedSha256 !== createDesiredSha256) {
                   throw new TaskWorkspaceOperationError("TASK_WORKSPACE_EFFECT_OBSERVATION_MISMATCH");
                 }
                 const effectReceipt = await effectJournal.recordOutcome({
@@ -697,7 +779,7 @@ export function createTaskWorktreeWorkspaceOperationAdapters({
                 manifestDigest: context.manifestDigest,
                 relativePath,
                 byteLength: contentBuffer.byteLength,
-                sha256: desiredSha256,
+                sha256: createDesiredSha256,
                 created: true
               });
             }
@@ -712,7 +794,6 @@ export function createTaskWorktreeWorkspaceOperationAdapters({
               throw new TaskWorkspaceOperationError("TASK_WORKSPACE_EXPECTED_SHA_MISMATCH");
             }
             const desiredSha256 = sha256(contentBuffer);
-            let effectIdentity = null;
             if (effectJournal) {
               await ensureEffectPathCanProceed(effectJournal, context.taskRef, relativePath);
               effectIdentity = effectJournalCommand(

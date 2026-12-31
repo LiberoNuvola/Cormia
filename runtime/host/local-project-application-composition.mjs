@@ -12,6 +12,9 @@
  * silently falls back to another backend.
  */
 import { assertModelProviderPort } from "../core/model-provider-contract.mjs";
+import {
+  TASK_ATTEMPT_ACTIVITY_JOURNAL_CONTRACT_VERSION
+} from "../core/task-attempt-activity-journal.mjs";
 import { createProjectRuntimeRegistry } from "../core/project-runtime-registry.mjs";
 import { createProjectSupervisor } from "../core/project-supervisor.mjs";
 import { createHostModelTaskComposition } from "./model-task-composition.mjs";
@@ -79,6 +82,38 @@ function projectRefs(registrations, label) {
   return refs.sort();
 }
 
+function resolveProjectAttemptActivityJournal(entry) {
+  const declared = entry.attemptActivityJournal;
+  const runtimePort = entry.runtime?.attemptActivityJournal;
+  if (declared !== undefined && runtimePort !== undefined && declared !== runtimePort) {
+    throw new TypeError(
+      "projectRuntimes[" + entry.projectRef +
+      "].attemptActivityJournal must be the exact instance attached to its Project Runtime."
+    );
+  }
+  const journal = declared ?? runtimePort;
+  if (journal !== undefined &&
+      (journal.contractVersion !== TASK_ATTEMPT_ACTIVITY_JOURNAL_CONTRACT_VERSION ||
+       journal.projectRef !== entry.projectRef ||
+       typeof journal.recordAttemptOpened !== "function" ||
+       typeof journal.recordAttemptInterrupted !== "function" ||
+       typeof journal.recordAttemptClosed !== "function" ||
+       typeof journal.recordInvocationIntent !== "function" ||
+       typeof journal.recordInvocationDispatched !== "function" ||
+       typeof journal.recordInvocationSettled !== "function" ||
+       typeof journal.recordActivityReconciliation !== "function" ||
+       typeof journal.read !== "function" ||
+       typeof journal.getAttempt !== "function" ||
+       typeof journal.listOpenAttempts !== "function" ||
+       typeof journal.listOutstandingActivities !== "function")) {
+    throw new TypeError(
+      "projectRuntimes[" + entry.projectRef +
+      "].attemptActivityJournal must be a complete project-bound host port."
+    );
+  }
+  return journal;
+}
+
 function assertSameProjectRegistrations(projectRuntimes, projectStores) {
   const runtimeRefs = projectRefs(projectRuntimes, "projectRuntimes");
   const storeRefs = projectRefs(projectStores, "projectStores");
@@ -100,13 +135,15 @@ function bindProjectRecoveryPorts(projectRuntimes, projectStores) {
     {
       effectReceiptVerifier: entry.effectReceiptVerifier,
       effectRecovery: entry.effectRecovery,
-      dockerExecutionRecovery: entry.dockerExecutionRecovery
+      dockerExecutionRecovery: entry.dockerExecutionRecovery,
+      attemptActivityJournal: resolveProjectAttemptActivityJournal(entry)
     }
   ]));
   const recoveryKeys = [
     "effectReceiptVerifier",
     "effectRecovery",
-    "dockerExecutionRecovery"
+    "dockerExecutionRecovery",
+    "attemptActivityJournal"
   ];
   return projectStores.map(store => {
     const inherited = portsByProject.get(store.projectRef);
