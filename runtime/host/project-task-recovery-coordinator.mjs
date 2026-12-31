@@ -99,7 +99,7 @@ function validateTaskSnapshot(snapshot, projectRef, taskRef) {
   const task = snapshot.tasks.find(item => item?.taskRef === taskRef);
   if (!task || task.projectRef !== projectRef ||
       !isText(task.manifestDigest, 71) || !isDigest(task.manifestDigest) ||
-      !Number.isSafeInteger(task.attempt) || task.attempt < 1 ||
+      !Number.isSafeInteger(task.attempt) || task.attempt < 0 ||
       !Number.isSafeInteger(task.maxAttempts) || task.maxAttempts < 1 ||
       task.attempt > task.maxAttempts ||
       !["queued", "running", "blocked", "recovery_required", "completed", "failed"].includes(task.state) ||
@@ -449,6 +449,7 @@ export function createProjectTaskRecoveryCoordinator({
     }
 
     let lease = null;
+    let acquiredLease = null;
     let committed = false;
     try {
       let rawLease;
@@ -457,6 +458,7 @@ export function createProjectTaskRecoveryCoordinator({
           projectRef,
           taskRef: command.taskRef
         });
+        acquiredLease = rawLease;
       } catch {
         throw new ProjectTaskRecoveryCoordinatorError(
           "Task execution could not be fenced before recovery decision.",
@@ -678,9 +680,12 @@ export function createProjectTaskRecoveryCoordinator({
         effectJournalRevision: context.effectSnapshot.revision
       });
     } finally {
-      if (lease !== null) {
+      // Preserve the raw host lease before validating its shape. Even a
+      // malformed lease may own a fence that must be released fail-closed.
+      const leaseToRelease = lease ?? acquiredLease;
+      if (leaseToRelease !== null && typeof leaseToRelease?.release === "function") {
         try {
-          await lease.release();
+          await leaseToRelease.release();
         } catch (error) {
           throw new ProjectTaskRecoveryCoordinatorError(
             committed
