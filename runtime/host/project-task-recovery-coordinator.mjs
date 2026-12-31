@@ -369,7 +369,7 @@ function collectDockerExecutionSnapshotEvidenceRef(projectRef, task, snapshot, e
       state: item.state,
       quiescent: item.quiescent
     }), "utf8");
-    executionSetHash.update("\\n", "utf8");
+    executionSetHash.update("\n", "utf8");
   }
   const binding = {
     schemaVersion: "cormia.docker-execution-snapshot-evidence/0.1",
@@ -524,13 +524,11 @@ export function createProjectTaskRecoveryCoordinator({
     const recoveryEligible = context.task.state === "recovery_required";
     const noEffectRetryReady = recoveryEligible &&
       context.matching.length === 0 &&
-      context.dockerExecutions.length === 0 &&
       context.task.lastEffectBoundary === "no_external_effects" &&
       attemptCoverageVerifier !== undefined &&
       context.task.attempt < context.task.maxAttempts;
     const journalRetryReady = recoveryEligible &&
       context.matching.length > 0 &&
-      context.dockerExecutions.length === 0 &&
       context.matching.every(item => item.state === "safe_to_retry") &&
       context.task.attempt < context.task.maxAttempts &&
       planCoverageVerifier !== undefined;
