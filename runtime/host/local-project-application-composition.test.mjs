@@ -64,7 +64,8 @@ function offer() {
 async function makeHarness({
   invalidRoute = false,
   storeProjectRef = PROJECT_REF,
-  modelTaskExecutionRouter
+  modelTaskExecutionRouter,
+  attemptActivityJournal
 } = {}) {
   const directory = await mkdtemp(path.join(os.tmpdir(), "cormia-host-root-"));
   const calls = {
@@ -118,6 +119,7 @@ async function makeHarness({
   const projectRuntime = Object.freeze({
     contractVersion: "cormia.project-runtime/0.1",
     projectRef: PROJECT_REF,
+    ...(attemptActivityJournal === undefined ? {} : { attemptActivityJournal }),
     async preparePlan({ taskRef, proposal: planProposal }) {
       calls.prepared += 1;
       assert.equal(taskRef, TASK_REF);
@@ -294,6 +296,32 @@ async function enqueue(harness) {
   });
 }
 
+function fakeAttemptActivityJournal(projectRef = PROJECT_REF) {
+  const calls = [];
+  const noop = async event => {
+    calls.push(event);
+    return { appended: true };
+  };
+  return Object.freeze({
+    contractVersion: "cormia.task-attempt-activity-journal/0.1",
+    projectRef,
+    calls,
+    recordAttemptOpened: noop,
+    recordAttemptInterrupted: noop,
+    recordAttemptClosed: noop,
+    recordInvocationIntent: noop,
+    recordInvocationDispatched: noop,
+    recordInvocationSettled: noop,
+    recordActivityReconciliation: noop,
+    async read() {
+      return { projectRef, revision: 0, lastEventDigest: null, attempts: [] };
+    },
+    async getAttempt() { return null; },
+    async listOpenAttempts() { return []; },
+    async listOutstandingActivities() { return []; }
+  });
+}
+
 test("outer host composition wires durable Task Store → Supervisor → Runtime Registry → local Model Task Executor", async () => {
   const harness = await makeHarness();
   try {
@@ -332,6 +360,27 @@ test("outer host composition wires durable Task Store → Supervisor → Runtime
 });
 
 
+
+test("outer composition passes the exact Project Runtime Attempt Activity Journal to the Supervisor without invoking it yet", async () => {
+  const journal = fakeAttemptActivityJournal(PROJECT_REF);
+  const harness = await makeHarness({ attemptActivityJournal: journal });
+  try {
+    assert.equal(
+      harness.composition.runtimeRegistry.matchesAttemptActivityJournal(PROJECT_REF, journal),
+      true
+    );
+    await enqueue(harness);
+    await harness.composition.supervisor.start();
+    const cycle = await harness.composition.supervisor.runCycle();
+    assert.equal(cycle.results[0].state, "completed");
+    assert.deepEqual(journal.calls, [],
+      "B2 only binds the host port; B3/B4 add runtime event writes.");
+    assert.equal((await journal.read()).revision, 0);
+    await harness.composition.supervisor.stop();
+  } finally {
+    await harness.cleanup();
+  }
+});
 
 test("outer composition binds Docker recovery from each Project Runtime composition into its matching Task Store", async () => {
   const directory = await mkdtemp(path.join(os.tmpdir(), "cormia-host-docker-recovery-binding-"));
