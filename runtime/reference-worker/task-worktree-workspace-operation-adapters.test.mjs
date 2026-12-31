@@ -199,7 +199,7 @@ test("workspace.create keeps a write-ahead receipt when interrupted after parent
   const targetPath = path.join(parentPath, "module.mjs");
   try {
     const input = f.adapters["workspace.create"].validateInput(
-      { path: relativePath, content: "export const interrupted = true;\\n" },
+      { path: relativePath, content: "export const interrupted = true;\n" },
       planContext("workspace.create", relativePath)
     );
     let parentObserved = false;
