@@ -168,6 +168,22 @@ export function createProjectRuntime({
     });
   }
 
+  function discardPreparedPlan(command) {
+    if (!hasExactDataKeys(command, ["taskRef", "planRef", "expectedPlanDigest"]) ||
+        !isText(command.taskRef, MAX_TASK_REF_LENGTH) ||
+        !isText(command.planRef, MAX_TASK_REF_LENGTH) ||
+        typeof command.expectedPlanDigest !== "string" ||
+        !DIGEST_PATTERN.test(command.expectedPlanDigest)) {
+      return Object.freeze({ discarded: false, reason: "PROJECT_RUNTIME_DISCARD_COMMAND_INVALID" });
+    }
+    const status = broker.getPlanStatus(command.planRef);
+    if (!status || status.taskRef !== command.taskRef ||
+        status.planDigest !== command.expectedPlanDigest) {
+      return Object.freeze({ discarded: false, reason: "PROJECT_RUNTIME_PLAN_BINDING_MISMATCH" });
+    }
+    return broker.discardPreparedPlan(command);
+  }
+
   function retirePlan(command) {
     if (!hasExactDataKeys(command, [
       "taskRef", "planRef", "expectedPlanDigest", "checkpointRef",
@@ -209,6 +225,7 @@ export function createProjectRuntime({
     preparePlan,
     executePlan,
     getPlanStatus,
+    discardPreparedPlan,
     retirePlan
   });
 }
@@ -247,6 +264,7 @@ export function createProjectRuntimeRegistry({
         typeof registration.runtime.preparePlan !== "function" ||
         typeof registration.runtime.executePlan !== "function" ||
         typeof registration.runtime.getPlanStatus !== "function" ||
+        typeof registration.runtime.discardPreparedPlan !== "function" ||
         typeof registration.runtime.retirePlan !== "function") {
       throw new TypeError("Each host registration must bind one valid Project Runtime to its projectRef.");
     }
@@ -385,8 +403,21 @@ export function createProjectRuntimeRegistry({
 
       const current = await resolveRoute(command.taskRef);
       if (!current.ok || !sameRoute(initial.route, current.route)) {
+        const discarded = runtime.discardPreparedPlan({
+          taskRef: command.taskRef,
+          planRef: prepared.planRef,
+          expectedPlanDigest: prepared.planDigest
+        });
+        if (discarded?.discarded !== true) {
+          return blocked("TASK_ROUTE_CHANGED_PLAN_DISCARD_FAILED", {
+            projectRef: initial.route.projectRef,
+            planRef: prepared.planRef,
+            discardReason: discarded?.reason ?? "PLAN_DISCARD_RESULT_INVALID"
+          });
+        }
         return blocked("TASK_ROUTE_CHANGED_DURING_PREPARATION", {
-          projectRef: initial.route.projectRef
+          projectRef: initial.route.projectRef,
+          discardedPlanRef: prepared.planRef
         });
       }
       if (planBindings.has(prepared.planRef)) {
