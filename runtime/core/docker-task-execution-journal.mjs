@@ -11,6 +11,7 @@ import { constants } from "node:fs";
 import { mkdir, lstat, open, readFile, unlink } from "node:fs/promises";
 import path from "node:path";
 import { TextDecoder } from "node:util";
+import { isDockerDaemonIdentity } from "./docker-daemon-identity.mjs";
 
 const SCHEMA_VERSION = "0.1.0";
 const RECORD_TYPE = "cormia.core.docker-task-execution";
@@ -117,7 +118,7 @@ function validateEvent(event, projectRef, sequence, previousDigest) {
   const optional = [
     "dockerCliPid", "containerId", "containerStatus", "exitCode", "signal",
     "terminalReason", "resolution", "evidenceRef", "removalStatus",
-    "processStatus"
+    "processStatus", "daemonIdentity"
   ];
   if (!exactDataObject(event, required, optional) ||
       event.schemaVersion !== SCHEMA_VERSION ||
@@ -139,6 +140,8 @@ function validateEvent(event, projectRef, sequence, previousDigest) {
       !Number.isFinite(Date.parse(event.occurredAt)) ||
       !isText(event.actorRef, 512) ||
       !isText(event.reasonCode, 128) ||
+      (Object.hasOwn(event, "daemonIdentity") &&
+        !isDockerDaemonIdentity(event.daemonIdentity)) ||
       event.previousEventDigest !== previousDigest ||
       event.recordDigest !== digestRecord(event)) {
     throw new DockerTaskExecutionJournalCorruptionError(
@@ -148,7 +151,9 @@ function validateEvent(event, projectRef, sequence, previousDigest) {
   }
 
   if (event.eventType === "execution_intended") {
-    if (!exactDataObject(event, required, optional.filter(key => key === "evidenceRef"))) {
+    if (!exactDataObject(event, required, optional.filter(key =>
+      key === "evidenceRef" || key === "daemonIdentity"
+    ))) {
       throw new DockerTaskExecutionJournalCorruptionError("Docker execution intent payload is invalid.");
     }
   } else if (event.eventType === "docker_cli_start_requested") {
@@ -540,7 +545,7 @@ export function createDockerTaskExecutionJournal({
     async recordIntent(command) {
       if (!exactDataObject(command, [
         "executionRef", "taskRef", "manifestDigest", "attempt", "planRef",
-        "planDigest", "stepRef", "containerName", "imageDigest"
+        "planDigest", "stepRef", "containerName", "imageDigest", "daemonIdentity"
       ], ["eventId", "occurredAt", "actorRef", "reasonCode"]) ||
           !isText(command.executionRef, 128) ||
           !isText(command.taskRef, 256) ||
@@ -551,7 +556,8 @@ export function createDockerTaskExecutionJournal({
           !isText(command.stepRef, 128) ||
           !/^cormia-test-[a-f0-9-]{36}$/.test(command.containerName) ||
           !(typeof command.imageDigest === "string" &&
-            /^[A-Za-z0-9._/-]+@sha256:[a-f0-9]{64}$/.test(command.imageDigest))) {
+            /^[A-Za-z0-9._/-]+@sha256:[a-f0-9]{64}$/.test(command.imageDigest)) ||
+          !isDockerDaemonIdentity(command.daemonIdentity)) {
         throw new TypeError("Docker execution intent is invalid.");
       }
       return withLock(async () => {
@@ -563,7 +569,8 @@ export function createDockerTaskExecutionJournal({
             "taskRef", "manifestDigest", "attempt", "planRef", "planDigest",
             "stepRef", "containerName", "imageDigest"
           ];
-          if (fields.some(field => prior[field] !== command[field])) {
+          if (fields.some(field => prior[field] !== command[field]) ||
+              prior.daemonIdentity?.fingerprint !== command.daemonIdentity.fingerprint) {
             throw new DockerTaskExecutionJournalError(
               "executionRef was already used for a different intent.",
               "DOCKER_EXECUTION_IDEMPOTENCY_CONFLICT"
@@ -587,7 +594,8 @@ export function createDockerTaskExecutionJournal({
           planDigest: command.planDigest,
           stepRef: command.stepRef,
           containerName: command.containerName,
-          imageDigest: command.imageDigest
+          imageDigest: command.imageDigest,
+          daemonIdentity: command.daemonIdentity
         });
       });
     },
