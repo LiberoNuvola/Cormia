@@ -33,6 +33,7 @@ on:
       - "runtime/host/project-task-recovery-coordinator.test.mjs"
       - "scripts/smoke-docker-task-worktree-recovery.mjs"
       - "scripts/smoke-docker-windows-host-recovery.mjs"
+      - "scripts/smoke-broker-resource-manager-docker.mjs"
       - ".github/workflows/c06-docker-real-lifecycle.yml"
   pull_request:
     branches:
@@ -59,6 +60,7 @@ on:
       - "runtime/host/project-task-recovery-coordinator.test.mjs"
       - "scripts/smoke-docker-task-worktree-recovery.mjs"
       - "scripts/smoke-docker-windows-host-recovery.mjs"
+      - "scripts/smoke-broker-resource-manager-docker.mjs"
       - ".github/workflows/c06-docker-real-lifecycle.yml"
   workflow_dispatch:
 
@@ -77,6 +79,8 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: "22"
+      - name: Check Broker to ResourceManager Docker smoke syntax
+        run: node --check scripts/smoke-broker-resource-manager-docker.mjs
       - name: Run OS process identity, journal, Docker recovery and Supervisor contracts
         run: node --test runtime/host/docker-cli-process-lifecycle.test.mjs runtime/core/docker-task-execution-journal.test.mjs runtime/core/task-worktree-effect-journal.test.mjs runtime/core/plan-execute-capability-broker.test.mjs runtime/core/project-runtime-registry.test.mjs runtime/reference-worker/task-worktree-test-operation-adapter.test.mjs runtime/reference-worker/task-worktree-workspace-operation-adapters.test.mjs runtime/core/project-supervisor.test.mjs runtime/host/local-project-application-composition.test.mjs runtime/host/task-worktree-project-runtime-composition.test.mjs runtime/host/project-task-recovery-coordinator.test.mjs
 
@@ -91,6 +95,8 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: "22"
+      - name: Check Broker to ResourceManager Docker smoke syntax
+        run: node --check scripts/smoke-broker-resource-manager-docker.mjs
       - name: Run OS process identity, journal, Docker recovery and Supervisor contracts
         run: node --test runtime/host/docker-cli-process-lifecycle.test.mjs runtime/core/docker-task-execution-journal.test.mjs runtime/core/task-worktree-effect-journal.test.mjs runtime/core/plan-execute-capability-broker.test.mjs runtime/core/project-runtime-registry.test.mjs runtime/reference-worker/task-worktree-test-operation-adapter.test.mjs runtime/reference-worker/task-worktree-workspace-operation-adapters.test.mjs runtime/core/project-supervisor.test.mjs runtime/host/local-project-application-composition.test.mjs runtime/host/task-worktree-project-runtime-composition.test.mjs runtime/host/project-task-recovery-coordinator.test.mjs
 
