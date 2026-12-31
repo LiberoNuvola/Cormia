@@ -8,7 +8,7 @@
  * It is deliberately not a Broker operation and never chooses a decision.
  */
 
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 
 const DIGEST_PATTERN = /^sha256:[a-f0-9]{64}$/;
 const MAX_EFFECTS = 250_000;
@@ -135,6 +135,7 @@ function validateEffectSnapshot(snapshot, projectRef, task) {
         !isText(intent.effectRef, 512) ||
         !isText(intent.taskRef, 256) ||
         !isDigest(intent.manifestDigest) ||
+        !isDigest(intent.recordDigest) ||
         !Number.isSafeInteger(intent.attempt) || intent.attempt < 1 ||
         !isText(intent.planRef, 256) ||
         !isDigest(intent.planDigest) ||
@@ -262,10 +263,37 @@ function assertPlansCovered(actualPlans, proofPlans, label) {
   }
 }
 
-function collectReceiptRefs(effects) {
-  return effects
-    .filter(item => item.terminal !== null)
-    .map(item => "task-effect:" + item.terminal.recordDigest);
+function collectEffectSnapshotEvidenceRef(projectRef, task, snapshot, effects) {
+  // The Task Store has a deliberately bounded evidenceRefs array. A recovery
+  // decision must not copy one reference per effect into that array. Instead,
+  // commit the verified, project-scoped journal snapshot and the exact subset
+  // of task effects examined; the full receipts remain in the durable journal
+  // and are independently supplied to the plan/completion verifier above.
+  const effectSetHash = createHash("sha256");
+  for (const item of effects) {
+    effectSetHash.update(stableStringify({
+      effectRef: item.intent.effectRef,
+      intentRecordDigest: item.intent.recordDigest,
+      state: item.state,
+      terminalRecordDigest: item.terminal?.recordDigest ?? null
+    }), "utf8");
+    effectSetHash.update("\\n", "utf8");
+  }
+  const binding = {
+    schemaVersion: "cormia.task-effect-snapshot-evidence/0.1",
+    projectRef,
+    taskRef: task.taskRef,
+    manifestDigest: task.manifestDigest,
+    attempt: task.attempt,
+    journalRevision: snapshot.revision,
+    journalLastEventDigest: snapshot.lastEventDigest,
+    matchingEffectCount: effects.length,
+    matchingEffectSetDigest: "sha256:" + effectSetHash.digest("hex")
+  };
+  const digest = createHash("sha256")
+    .update(stableStringify(binding), "utf8")
+    .digest("hex");
+  return "evidence:task-effect-snapshot:sha256:" + digest;
 }
 
 function validateFenceLease(lease, projectRef, taskRef) {
@@ -458,7 +486,9 @@ export function createProjectTaskRecoveryCoordinator({
       }
 
       const effects = context.matching;
-      const effectRefs = collectReceiptRefs(effects);
+      const effectSnapshotEvidenceRef = collectEffectSnapshotEvidenceRef(
+        projectRef, context.task, context.effectSnapshot, effects
+      );
       const verifierEvidence = [];
 
       if (command.decision === "safe_to_retry") {
@@ -614,7 +644,7 @@ export function createProjectTaskRecoveryCoordinator({
 
       const evidenceRefs = [...new Set([
         lease.evidenceRef,
-        ...effectRefs,
+        effectSnapshotEvidenceRef,
         ...verifierEvidence
       ])];
       if (evidenceRefs.length < 1 || evidenceRefs.length > MAX_EVIDENCE_REFS) {
