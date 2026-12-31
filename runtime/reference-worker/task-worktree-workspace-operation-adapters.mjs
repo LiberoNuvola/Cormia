@@ -661,7 +661,7 @@ export function createTaskWorktreeWorkspaceOperationAdapters({
               throw new TaskWorkspaceOperationError("TASK_WORKSPACE_ROOT_CHANGED");
             }
             const parentSegments = segments.slice(0, -1);
-            const desiredSha256 = operation === "workspace.create"
+            const createDesiredSha256 = operation === "workspace.create"
               ? sha256(contentBuffer)
               : null;
             let parentPath = null;
@@ -712,7 +712,7 @@ export function createTaskWorktreeWorkspaceOperationAdapters({
               if (effectJournal) {
                 await ensureEffectPathCanProceed(effectJournal, context.taskRef, relativePath);
                 effectIdentity = effectJournalCommand(
-                  context, operation, relativePath, null, desiredSha256
+                  context, operation, relativePath, null, createDesiredSha256
                 );
                 const intentReceipt = await effectJournal.recordIntent(effectIdentity);
                 if (intentReceipt.appended !== true) {
@@ -743,7 +743,7 @@ export function createTaskWorktreeWorkspaceOperationAdapters({
               if (effectJournal) {
                 const observed = await readCurrentFile(targetPath, lockedWorkspace.projectRootPath);
                 const observedSha256 = sha256(observed);
-                if (observedSha256 !== desiredSha256) {
+                if (observedSha256 !== createDesiredSha256) {
                   throw new TaskWorkspaceOperationError("TASK_WORKSPACE_EFFECT_OBSERVATION_MISMATCH");
                 }
                 const effectReceipt = await effectJournal.recordOutcome({
@@ -776,7 +776,7 @@ export function createTaskWorktreeWorkspaceOperationAdapters({
                 manifestDigest: context.manifestDigest,
                 relativePath,
                 byteLength: contentBuffer.byteLength,
-                sha256: desiredSha256,
+                sha256: createDesiredSha256,
                 created: true
               });
             }
