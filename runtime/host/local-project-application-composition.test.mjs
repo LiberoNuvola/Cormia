@@ -368,6 +368,9 @@ test("outer composition binds Docker recovery from each Project Runtime composit
       async preparePlan() { throw new Error("No task plan should be prepared during startup recovery."); },
       async executePlan() { throw new Error("No task plan should execute during startup recovery."); },
       getPlanStatus() { return null; },
+      discardPreparedPlan() {
+        return { discarded: false, reason: "FIXTURE_HAS_NO_PREPARED_PLAN" };
+      },
       async retirePlan() { return { retired: true }; }
     });
     const dockerExecutionRecovery = Object.freeze({
