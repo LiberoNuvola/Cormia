@@ -575,30 +575,37 @@ test("host reconciliation blocks unreadable/symlinked targets rather than treati
 
 
 
-test("workspace.create preserves an atomically replaced target when the lease is lost after sync", async t => {
+test("workspace.create preserves its target on lease loss, including an atomic replacement where supported", async () => {
   const f = await fixture();
   const targetPath = path.join(f.workspace.rootPath, "src", "lease-race.mjs");
   const replacementPath = path.join(f.workspace.rootPath, "src", "lease-race-replacement.tmp");
+  const writerContent = "export const writer = 'cormia';\\n";
   const replacementContent = "export const writer = 'external';\\n";
   try {
     await writeFile(replacementPath, replacementContent, "utf8");
     const input = f.adapters["workspace.create"].validateInput(
-      { path: "src/lease-race.mjs", content: "export const writer = 'cormia';\\n" },
+      { path: "src/lease-race.mjs", content: writerContent },
       planContext("workspace.create", "src/lease-race.mjs")
     );
     let checks = 0;
-    let replacementError = null;
+    let targetReplaced = false;
     await assert.rejects(
       f.adapters["workspace.create"].execute(executeContext("workspace.create", input, {
         assertResourceActive() {
           checks += 1;
           if (checks === 7) {
             try {
-              // Replace the public pathname while the writer still owns an
-              // open handle to the original inode, then revoke its lease.
+              // POSIX permits replacing the public pathname while the writer
+              // still owns the original inode. Windows may deny delete-sharing
+              // for that open handle; there the original target must still be
+              // preserved for host reconciliation after lease loss.
               renameSync(replacementPath, targetPath);
+              targetReplaced = true;
             } catch (error) {
-              replacementError = error;
+              if (process.platform !== "win32" ||
+                  !["EPERM", "EACCES", "EBUSY"].includes(error.code)) {
+                throw error;
+              }
             }
             throw new Error("lease lost after file sync");
           }
@@ -607,17 +614,14 @@ test("workspace.create preserves an atomically replaced target when the lease is
       error => error.code === "TASK_WORKSPACE_RESOURCE_LEASE_LOST"
     );
 
-    if (replacementError) {
-      if (process.platform === "win32" &&
-          ["EPERM", "EACCES", "EBUSY"].includes(replacementError.code)) {
-        t.skip("Host filesystem does not permit replacing an open file pathname");
-        return;
-      }
-      throw replacementError;
-    }
     assert.equal(checks, 7);
-    assert.equal(await readFile(targetPath, "utf8"), replacementContent,
-      "cleanup must not unlink the other process's replacement");
+    assert.equal(
+      await readFile(targetPath, "utf8"),
+      targetReplaced ? replacementContent : writerContent,
+      targetReplaced
+        ? "cleanup must not unlink the other process's atomic replacement"
+        : "an uncertain create target must remain available for host reconciliation"
+    );
   } finally {
     await f.cleanup();
   }
