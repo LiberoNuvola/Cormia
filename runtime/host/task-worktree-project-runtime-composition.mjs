@@ -318,15 +318,32 @@ function bindWritePolicy(adapter, provider, operation) {
       return normalized;
     },
     execute(context) {
-      const policy = resolveVerifiedWritePolicy(
-        provider,
-        context.taskRef,
-        context.manifestDigest
-      );
-      if (!policy[pathsField].includes(context.input?.path)) {
-        throw new TaskWorktreeProjectRuntimeCompositionError(deniedCode);
+      const assertPolicyActive = () => {
+        const policy = resolveVerifiedWritePolicy(
+          provider,
+          context.taskRef,
+          context.manifestDigest
+        );
+        if (!policy[pathsField].includes(context.input?.path)) {
+          throw new TaskWorktreeProjectRuntimeCompositionError(deniedCode);
+        }
+      };
+      assertPolicyActive();
+      if (typeof context.assertResourceActive !== "function") {
+        throw new TaskWorktreeProjectRuntimeCompositionError(
+          "MUTATING_WORKSPACE_RESOURCE_LEASE_REQUIRED"
+        );
       }
-      return adapter.execute(context);
+      const assertActiveAndPolicy = () => {
+        context.assertResourceActive();
+        // The workspace adapter invokes this callback again after acquiring
+        // its per-path lock and immediately before each mutation boundary.
+        assertPolicyActive();
+      };
+      return adapter.execute(Object.freeze({
+        ...context,
+        assertResourceActive: assertActiveAndPolicy
+      }));
     }
   });
 }
@@ -490,16 +507,20 @@ export function createTaskWorktreeProjectRuntimeComposition(options = {}) {
   });
   const operationAdapters = { ...readonlyAdapters };
   let reconcilePendingTaskEffects = null;
+  if (effectJournal !== undefined) {
+    // Host reconciliation is independent of whether new write operations are
+    // currently enabled; recovery must remain available for old intents.
+    reconcilePendingTaskEffects = createTaskWorktreeEffectReconciler({
+      worktreeManager,
+      effectJournal
+    });
+  }
 
   if (writePolicyProvider !== undefined) {
     const writeAdapters = createTaskWorktreeWorkspaceOperationAdapters({
       worktreeManager,
       effectJournal,
       ...(maxWriteFileBytes === undefined ? {} : { maxFileBytes: maxWriteFileBytes })
-    });
-    reconcilePendingTaskEffects = createTaskWorktreeEffectReconciler({
-      worktreeManager,
-      effectJournal
     });
     operationAdapters["workspace.create"] = bindWritePolicy(
       writeAdapters["workspace.create"], writePolicyProvider, "workspace.create"
