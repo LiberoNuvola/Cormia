@@ -46,7 +46,8 @@ function makeRuntime({
   dispatches,
   rejectOtherTasks = true,
   maxPlanRecords = 10_000,
-  idFactory = undefined
+  idFactory = undefined,
+  attemptActivityJournal = undefined
 }) {
   const task = Object.freeze({
     taskId: taskRef,
@@ -112,6 +113,7 @@ function makeRuntime({
     resourceAdmissionProvider: {
       async resolveRequirement() { return { required: false }; }
     },
+    ...(attemptActivityJournal === undefined ? {} : { attemptActivityJournal }),
     operationAdapters: {
       "workspace.list": {
         validateInput(input) { return input; },
@@ -143,6 +145,59 @@ function makeRegistry({ routeMap, runtimes, resolveRouteOverride, maxPlanBinding
     maxPlanBindings
   });
 }
+
+function makeAttemptActivityJournal(projectRef = PROJECT_A) {
+  const noop = async () => ({ appended: true });
+  return Object.freeze({
+    contractVersion: "cormia.task-attempt-activity-journal/0.1",
+    projectRef,
+    recordAttemptOpened: noop,
+    recordAttemptInterrupted: noop,
+    recordAttemptClosed: noop,
+    recordInvocationIntent: noop,
+    recordInvocationDispatched: noop,
+    recordInvocationSettled: noop,
+    recordActivityReconciliation: noop,
+    async read() { return { projectRef, revision: 0, lastEventDigest: null, attempts: [] }; },
+    async getAttempt() { return null; },
+    async listOpenAttempts() { return []; },
+    async listOutstandingActivities() { return []; }
+  });
+}
+
+test("Project Runtime and Registry retain the exact host Attempt Activity Journal binding", () => {
+  const journal = makeAttemptActivityJournal(PROJECT_A);
+  const runtime = makeRuntime({
+    projectRef: PROJECT_A,
+    taskRef: TASK_A,
+    manifestDigest: DIGEST_A,
+    planRef: "plan:activity-journal-bound",
+    dispatches: [],
+    attemptActivityJournal: journal
+  });
+  const routes = new Map([
+    [TASK_A, route(TASK_A, PROJECT_A, DIGEST_A, ROUTE_A)]
+  ]);
+  const registry = makeRegistry({
+    routeMap: routes,
+    runtimes: [{ projectRef: PROJECT_A, runtime }]
+  });
+
+  assert.equal(runtime.attemptActivityJournal, journal);
+  assert.equal(registry.matchesAttemptActivityJournal(PROJECT_A, journal), true);
+  assert.equal(registry.matchesAttemptActivityJournal(PROJECT_A, null), false);
+  assert.equal(registry.matchesAttemptActivityJournal(PROJECT_A, makeAttemptActivityJournal()), false);
+  assert.equal(registry.matchesAttemptActivityJournal(PROJECT_B, journal), false);
+
+  assert.throws(() => makeRuntime({
+    projectRef: PROJECT_A,
+    taskRef: TASK_A,
+    manifestDigest: DIGEST_A,
+    planRef: "plan:wrong-project-journal",
+    dispatches: [],
+    attemptActivityJournal: makeAttemptActivityJournal(PROJECT_B)
+  }), /bound to this Project Runtime/);
+});
 
 test("one registry routes tasks to isolated project runtimes without caller-selected project identity", async () => {
   const dispatches = [];
