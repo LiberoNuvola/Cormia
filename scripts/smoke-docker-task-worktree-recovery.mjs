@@ -9,7 +9,6 @@
  */
 import { spawn, execFile as execFileCallback } from "node:child_process";
 import { createServer, request as httpRequest } from "node:http";
-import net from "node:net";
 import { promisify } from "node:util";
 import { mkdtemp, mkdir, writeFile, readFile, appendFile, rm } from "node:fs/promises";
 import os from "node:os";
@@ -210,8 +209,9 @@ function createDockerApiFaultProxy({
     socket.once("close", () => activeSockets.delete(socket));
   });
 
-  // Docker CLI attaches to a running container with an upgraded/hijacked
-  // connection. Preserve those bytes transparently rather than buffering them.
+  // Docker CLI attaches through Docker's HTTP Upgrade/hijack response.
+  // Use Node's HTTP upgrade client so the 101 handshake is parsed and relayed
+  // before the bidirectional raw stream is connected.
   server.on("upgrade", (request, clientSocket, head) => {
     trace({
       phase: "upgrade",
@@ -219,25 +219,79 @@ function createDockerApiFaultProxy({
       url: request.url,
       upgrade: request.headers.upgrade ?? null
     });
-    const upstreamSocketStream = net.createConnection(upstreamSocket);
     activeSockets.add(clientSocket);
-    activeSockets.add(upstreamSocketStream);
-    upstreamSocketStream.once("close", () => activeSockets.delete(upstreamSocketStream));
-    upstreamSocketStream.once("connect", () => {
+    const upstreamRequest = httpRequest({
+      socketPath: upstreamSocket,
+      method: request.method,
+      path: request.url,
+      headers: request.headers,
+      agent: false
+    });
+
+    function forwardUpgradeHeaders(upstreamResponse) {
       const headers = [];
-      for (let index = 0; index < request.rawHeaders.length; index += 2) {
-        headers.push(request.rawHeaders[index] + ": " + request.rawHeaders[index + 1]);
+      for (let index = 0; index < upstreamResponse.rawHeaders.length; index += 2) {
+        headers.push(
+          upstreamResponse.rawHeaders[index] + ": " +
+          upstreamResponse.rawHeaders[index + 1]
+        );
       }
-      upstreamSocketStream.write(
-        request.method + " " + request.url + " HTTP/" + request.httpVersion +
+      clientSocket.write(
+        "HTTP/" + upstreamResponse.httpVersion + " " +
+        upstreamResponse.statusCode + " " + upstreamResponse.statusMessage +
         "\r\n" + headers.join("\r\n") + "\r\n\r\n"
       );
+    }
+
+    upstreamRequest.on("upgrade", (upstreamResponse, upstreamSocketStream, upstreamHead) => {
+      trace({
+        phase: "upstream_upgrade",
+        method: request.method,
+        url: request.url,
+        statusCode: upstreamResponse.statusCode,
+        statusMessage: upstreamResponse.statusMessage
+      });
+      activeSockets.add(upstreamSocketStream);
+      upstreamSocketStream.once("close", () => activeSockets.delete(upstreamSocketStream));
+      forwardUpgradeHeaders(upstreamResponse);
+      if (upstreamHead.length > 0) clientSocket.write(upstreamHead);
       if (head.length > 0) upstreamSocketStream.write(head);
       clientSocket.pipe(upstreamSocketStream);
       upstreamSocketStream.pipe(clientSocket);
+      clientSocket.on("error", () => upstreamSocketStream.destroy());
     });
-    upstreamSocketStream.on("error", () => clientSocket.destroy());
-    clientSocket.on("error", () => upstreamSocketStream.destroy());
+
+    upstreamRequest.on("response", upstreamResponse => {
+      trace({
+        phase: "upstream_upgrade_rejected",
+        method: request.method,
+        url: request.url,
+        statusCode: upstreamResponse.statusCode,
+        statusMessage: upstreamResponse.statusMessage
+      });
+      forwardUpgradeHeaders(upstreamResponse);
+      upstreamResponse.pipe(clientSocket);
+    });
+
+    upstreamRequest.on("error", error => {
+      trace({
+        phase: "upstream_upgrade_error",
+        method: request.method,
+        url: request.url,
+        code: error.code ?? null,
+        message: error.message
+      });
+      if (!clientSocket.destroyed) {
+        clientSocket.end(
+          "HTTP/1.1 502 Bad Gateway\\r\\n" +
+          "Connection: close\\r\\n" +
+          "Content-Length: 0\\r\\n\\r\\n"
+        );
+      }
+    });
+
+    if (head.length > 0) upstreamRequest.write(head);
+    upstreamRequest.end();
   });
 
   return Object.freeze({
