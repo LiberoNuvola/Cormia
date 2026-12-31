@@ -1215,6 +1215,7 @@ export function createProjectSupervisor({
     }
     stopped = true;
     started = false;
+    stopping = false;
     return Object.freeze({ stopped: true });
   }
 
