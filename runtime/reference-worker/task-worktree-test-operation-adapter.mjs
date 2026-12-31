@@ -460,6 +460,37 @@ export function createDockerTaskWorktreeTestRunner({
       reasonCode: "docker_cli_start_requested_before_spawn"
     });
 
+    // Journal writes yield to the event loop. Recheck the lease after those
+    // writes and immediately before spawn so a revocation during persistence
+    // cannot launch a Docker container under an expired authorization.
+    try {
+      assertLease();
+    } catch (error) {
+      // The spawn call has not happened yet, so this process can durably
+      // distinguish a denied launch from an ambiguous interrupted start.
+      try {
+        await executionJournal.recordReconciliation({
+          executionRef,
+          containerId: null,
+          containerStatus: "created",
+          resolution: "spawn_failed",
+          evidenceRef: "evidence:docker-cli-spawn-denied:" + executionRef,
+          actorRef: "actor:cormia-docker-runner",
+          reasonCode: "docker_cli_spawn_denied_resource_lease_lost"
+        });
+        await executionJournal.recordContainerRemoved({
+          executionRef,
+          containerId: null,
+          removalStatus: "already_absent",
+          actorRef: "actor:cormia-docker-runner",
+          reasonCode: "docker_container_never_spawned"
+        });
+      } catch {
+        throw new TaskWorktreeTestError("DOCKER_EXECUTION_JOURNAL_UPDATE_FAILED");
+      }
+      throw error;
+    }
+
     return new Promise((resolve, reject) => {
       const startedAt = performance.now();
       let child;
