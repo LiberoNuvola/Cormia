@@ -13,6 +13,9 @@
 import { randomUUID } from "node:crypto";
 import { open, lstat, mkdir, unlink } from "node:fs/promises";
 import path from "node:path";
+import {
+  TASK_ATTEMPT_ACTIVITY_JOURNAL_CONTRACT_VERSION
+} from "./task-attempt-activity-journal.mjs";
 
 const DIGEST_PATTERN = /^sha256:[a-f0-9]{64}$/;
 const DEFAULT_CAS_RETRIES = 4;
@@ -331,7 +334,10 @@ export function createProjectSupervisor({
   const byProject = new Map();
   const journalPaths = new Set();
   for (const entry of projectStores) {
-    if (!hasOnlyDataKeys(entry, ["projectRef", "taskStore"], ["maxConcurrency", "effectReceiptVerifier", "effectRecovery", "dockerExecutionRecovery"]) ||
+    if (!hasOnlyDataKeys(entry, ["projectRef", "taskStore"], [
+      "maxConcurrency", "effectReceiptVerifier", "effectRecovery",
+      "dockerExecutionRecovery", "attemptActivityJournal"
+    ]) ||
         !isText(entry.projectRef, PROJECT_REF_MAX) ||
         !entry.taskStore ||
         entry.taskStore.projectRef !== entry.projectRef ||
@@ -378,6 +384,36 @@ export function createProjectSupervisor({
     if (entry.effectReceiptVerifier !== undefined && entry.effectRecovery === undefined) {
       throw new TypeError("A project effect receipt verifier requires startup effect recovery.");
     }
+    if (entry.attemptActivityJournal !== undefined &&
+        (entry.attemptActivityJournal.contractVersion !== TASK_ATTEMPT_ACTIVITY_JOURNAL_CONTRACT_VERSION ||
+         entry.attemptActivityJournal.projectRef !== entry.projectRef ||
+         typeof entry.attemptActivityJournal.recordAttemptOpened !== "function" ||
+         typeof entry.attemptActivityJournal.recordAttemptInterrupted !== "function" ||
+         typeof entry.attemptActivityJournal.recordAttemptClosed !== "function" ||
+         typeof entry.attemptActivityJournal.recordInvocationIntent !== "function" ||
+         typeof entry.attemptActivityJournal.recordInvocationDispatched !== "function" ||
+         typeof entry.attemptActivityJournal.recordInvocationSettled !== "function" ||
+         typeof entry.attemptActivityJournal.recordActivityReconciliation !== "function" ||
+         typeof entry.attemptActivityJournal.read !== "function" ||
+         typeof entry.attemptActivityJournal.getAttempt !== "function" ||
+         typeof entry.attemptActivityJournal.listOpenAttempts !== "function" ||
+         typeof entry.attemptActivityJournal.listOutstandingActivities !== "function")) {
+      throw new TypeError("Each Attempt Activity Journal must be a complete host-owned port bound to its project.");
+    }
+    if (typeof runtimeRegistry.matchesAttemptActivityJournal === "function") {
+      if (!runtimeRegistry.matchesAttemptActivityJournal(
+        entry.projectRef,
+        entry.attemptActivityJournal ?? null
+      )) {
+        throw new TypeError(
+          "Project Supervisor and Project Runtime Registry must use the exact same Attempt Activity Journal instance."
+        );
+      }
+    } else if (entry.attemptActivityJournal !== undefined) {
+      throw new TypeError(
+        "A Project Runtime Registry identity check is required when an Attempt Activity Journal is configured."
+      );
+    }
     if (byProject.has(entry.projectRef)) {
       throw new TypeError("Duplicate task store registration for " + entry.projectRef + ".");
     }
@@ -398,7 +434,8 @@ export function createProjectSupervisor({
         : Object.freeze({ ...entry.effectRecovery }),
       dockerExecutionRecovery: entry.dockerExecutionRecovery === undefined
         ? null
-        : Object.freeze({ ...entry.dockerExecutionRecovery })
+        : Object.freeze({ ...entry.dockerExecutionRecovery }),
+      attemptActivityJournal: entry.attemptActivityJournal ?? null
     });
     registrations.push(registration);
     byProject.set(entry.projectRef, registration);
