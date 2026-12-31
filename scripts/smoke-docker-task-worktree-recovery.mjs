@@ -458,8 +458,18 @@ async function recoveryMode() {
           ? dockerOutcome.quiescent !== false ||
             dockerOutcome.reasonCode !== "DOCKER_CONTAINER_ABSENT_DURING_UNCERTAIN_START"
           : dockerOutcome.quiescent !== true)) {
+      const stateRoot = path.dirname(journalPath);
+      const proxyTrace = await readFile(path.join(stateRoot, "docker-api-proxy-trace.ndjson"), "utf8")
+        .catch(() => "");
+      const hiddenList = await readJsonFileOrNull(path.join(stateRoot, "docker-first-list-hidden.json"));
       throw new Error("Supervisor did not preserve the interrupted task as recovery_required: " +
-        JSON.stringify({ recoveredTask, dockerResult, expectDelayedVisibility }));
+        JSON.stringify({
+          recoveredTask,
+          dockerResult,
+          expectDelayedVisibility,
+          hiddenList,
+          proxyTrace: proxyTrace.split(/\r?\n/).filter(Boolean).slice(-40)
+        }));
     }
     const cycle = await application.supervisor.runCycle();
     if (cycle.scheduledCount !== 0) {
