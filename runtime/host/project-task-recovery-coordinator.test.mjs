@@ -275,7 +275,7 @@ test("safe_to_retry requires every effect to be retry-safe and independent plan 
 
     assert.equal(result.toState, "queued");
     assert.ok(result.evidenceRefs.includes("evidence:whole-plan-retry-coverage"));
-    assert.ok(result.evidenceRefs.some(reference => reference.startsWith("task-effect:sha256:")));
+    assert.ok(result.evidenceRefs.some(reference => reference.startsWith("evidence:task-effect-snapshot:sha256:")));
     assert.equal(h.releaseCount, 1);
   } finally {
     await h.cleanup();
@@ -371,7 +371,7 @@ test("confirmed_complete requires independent whole-task proof covering journale
 
     assert.equal(result.toState, "completed");
     assert.ok(result.evidenceRefs.includes("evidence:whole-task-completion"));
-    assert.ok(result.evidenceRefs.some(reference => reference.startsWith("task-effect:sha256:")));
+    assert.ok(result.evidenceRefs.some(reference => reference.startsWith("evidence:task-effect-snapshot:sha256:")));
     assert.equal(h.releaseCount, 1);
   } finally {
     await h.cleanup();
@@ -407,6 +407,35 @@ test("a task without a no-effects checkpoint cannot retry merely because no inte
       error => error.code === "PROJECT_TASK_RECOVERY_NO_EFFECT_BOUNDARY_UNPROVEN"
     );
     assert.equal((await h.taskStore.read()).tasks[0].state, "recovery_required");
+    assert.equal(h.releaseCount, 1);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+
+test("blocked recovery with 256 effects persists one aggregate journal-snapshot reference", async () => {
+  const h = await makeHarness({
+    effectStates: Array.from({ length: 256 }, () => ({ kind: "blocked" }))
+  });
+  try {
+    const coordinator = makeCoordinator(h);
+    const before = await h.taskStore.read();
+    const result = await coordinator.resolveRecovery(decisionCommand(before, "blocked"));
+    const snapshotRef = result.evidenceRefs.find(reference =>
+      reference.startsWith("evidence:task-effect-snapshot:sha256:")
+    );
+    const journalSnapshot = await h.effectJournal.read();
+
+    assert.equal(result.toState, "blocked");
+    assert.equal(journalSnapshot.effects.length, 256);
+    assert.ok(snapshotRef);
+    assert.equal(result.event.evidenceRefs.length, 2,
+      "the Task Store retains the fence reference and one bounded aggregate commitment");
+    assert.deepEqual(result.event.evidenceRefs, result.evidenceRefs);
+    assert.equal(result.event.evidenceRefs.some(reference =>
+      reference.startsWith("task-effect:sha256:")
+    ), false);
     assert.equal(h.releaseCount, 1);
   } finally {
     await h.cleanup();

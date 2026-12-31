@@ -1050,3 +1050,90 @@ test("Supervisor refuses recovery fencing while a task is still running", async 
     await env.cleanup();
   }
 });
+
+
+test("task recovery fence requires Docker quiescence proof in the same session", async () => {
+  const env = await makeEnvironment();
+  try {
+    const store = env.stores.get(PROJECT_A);
+    await enqueue(store, TASK_A1, MANIFEST_A, 0);
+    await store.claim({
+      taskRef: TASK_A1,
+      workerRef: "worker:docker-fence-interrupted",
+      expectedRevision: 1,
+      actorRef: "actor:previous-supervisor",
+      reasonCode: "docker_execution_interrupted"
+    });
+
+    let dockerCalls = 0;
+    const supervisor = makeSupervisor(env, {
+      dockerExecutionRecovery: {
+        contractVersion: "cormia.docker-task-execution-recovery/0.1",
+        projectRef: PROJECT_A,
+        async reconcileTaskExecutions({ taskRef, attempt }) {
+          dockerCalls += 1;
+          assert.equal(taskRef, TASK_A1);
+          assert.equal(attempt, 1);
+          if (dockerCalls === 1) {
+            return {
+              projectRef: PROJECT_A,
+              taskRef,
+              attempt,
+              reconciledCount: 0,
+              results: []
+            };
+          }
+          return {
+            projectRef: PROJECT_A,
+            taskRef,
+            attempt,
+            reconciledCount: 0,
+            results: [{
+              executionRef: "execution:docker-may-still-run",
+              quiescent: false,
+              outcomeKnown: false,
+              classification: "blocked",
+              reasonCode: "DOCKER_CONTAINER_STOP_NOT_CONFIRMED"
+            }]
+          };
+        }
+      }
+    });
+
+    await supervisor.start();
+    assert.equal((await store.read()).tasks[0].state, "recovery_required");
+    await assert.rejects(
+      supervisor.acquireTaskRecoveryFence({ projectRef: PROJECT_A, taskRef: TASK_A1 }),
+      error => error.code === "PROJECT_SUPERVISOR_DOCKER_RECOVERY_NOT_QUIESCENT"
+    );
+    assert.equal(dockerCalls, 2);
+    assert.equal(supervisor.getStatus().fencedTaskCount, 1,
+      "the Supervisor keeps the task quarantined while Docker quiescence remains unproven");
+    await assert.rejects(
+      supervisor.stop(),
+      error => error.code === "PROJECT_SUPERVISOR_BUSY"
+    );
+  } finally {
+    await env.cleanup();
+  }
+});
+
+test("Supervisor closes recovery-fence admission synchronously before releasing its lock", async () => {
+  const env = await makeEnvironment();
+  try {
+    const supervisor = makeSupervisor(env);
+    await supervisor.start();
+
+    const stopping = supervisor.stop();
+    await assert.rejects(
+      supervisor.acquireTaskRecoveryFence({ projectRef: PROJECT_A, taskRef: TASK_A1 }),
+      error => error.code === "PROJECT_SUPERVISOR_STOPPING"
+    );
+    await stopping;
+
+    assert.equal(supervisor.getStatus().stopped, true);
+    assert.equal(supervisor.getStatus().stopping, false);
+  } finally {
+    await env.cleanup();
+  }
+});

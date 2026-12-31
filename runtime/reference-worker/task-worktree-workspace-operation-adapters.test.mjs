@@ -1,4 +1,5 @@
 import test from "node:test";
+import { renameSync } from "node:fs";
 import assert from "node:assert/strict";
 import { execFile as execFileCallback } from "node:child_process";
 import { promisify } from "node:util";
@@ -572,3 +573,58 @@ test("host reconciliation blocks unreadable/symlinked targets rather than treati
   }
 });
 
+
+
+test("workspace.create preserves its target on lease loss, including an atomic replacement where supported", async () => {
+  const f = await fixture();
+  const targetPath = path.join(f.workspace.rootPath, "src", "lease-race.mjs");
+  const replacementPath = path.join(f.workspace.rootPath, "src", "lease-race-replacement.tmp");
+  const writerContent = "export const writer = 'cormia';\\n";
+  const replacementContent = "export const writer = 'external';\\n";
+  try {
+    await writeFile(replacementPath, replacementContent, "utf8");
+    const input = f.adapters["workspace.create"].validateInput(
+      { path: "src/lease-race.mjs", content: writerContent },
+      planContext("workspace.create", "src/lease-race.mjs")
+    );
+    let checks = 0;
+    let targetReplaced = false;
+    let replacementError = null;
+    await assert.rejects(
+      f.adapters["workspace.create"].execute(executeContext("workspace.create", input, {
+        assertResourceActive() {
+          checks += 1;
+          if (checks === 7) {
+            try {
+              // POSIX permits replacing the public pathname while the writer
+              // still owns the original inode. Windows may deny delete-sharing
+              // for that open handle; there the original target must still be
+              // preserved for host reconciliation after lease loss.
+              renameSync(replacementPath, targetPath);
+              targetReplaced = true;
+            } catch (error) {
+              if (process.platform !== "win32" ||
+                  !["EPERM", "EACCES", "EBUSY"].includes(error.code)) {
+                replacementError = error;
+              }
+            }
+            throw new Error("lease lost after file sync");
+          }
+        }
+      })),
+      error => error.code === "TASK_WORKSPACE_RESOURCE_LEASE_LOST"
+    );
+
+    if (replacementError) throw replacementError;
+    assert.equal(checks, 7);
+    assert.equal(
+      await readFile(targetPath, "utf8"),
+      targetReplaced ? replacementContent : writerContent,
+      targetReplaced
+        ? "cleanup must not unlink the other process's atomic replacement"
+        : "an uncertain create target must remain available for host reconciliation"
+    );
+  } finally {
+    await f.cleanup();
+  }
+});
