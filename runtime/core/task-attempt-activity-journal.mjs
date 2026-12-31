@@ -706,6 +706,10 @@ export function createTaskAttemptActivityJournal({
     return attempt;
   }
 
+  async function readSnapshot() {
+    return withLock(async () => snapshotOf(projectRef, (await loadUnlocked()).events));
+  }
+
   return Object.freeze({
     contractVersion: "cormia.task-attempt-activity-journal/0.1",
     projectRef,
@@ -775,7 +779,7 @@ export function createTaskAttemptActivityJournal({
         "taskRef", "manifestDigest", "attempt", "taskState",
         "taskStoreRevision", "taskStoreEventDigest", "actorRef", "reasonCode"
       ], ["eventId", "occurredAt"]);
-      if (!TASK_STATES.has(command.taskState) ||
+      if (!["queued", "recovery_required", "blocked", "completed", "failed"].includes(command.taskState) ||
           !Number.isSafeInteger(command.taskStoreRevision) || command.taskStoreRevision < 1 ||
           !isDigest(command.taskStoreEventDigest)) {
         throw new TypeError("Attempt-closed command fields are invalid.");
@@ -985,7 +989,9 @@ export function createTaskAttemptActivityJournal({
           evidenceRefs: command.evidenceRefs
         };
         if (activity.reconciliation) {
-          if (sameFields(activity.reconciliation, candidate, Object.keys(candidate)) &&
+          if (sameFields(activity.reconciliation, candidate, [
+            "activityRef", "dispatchStatus", "effectDisposition"
+          ]) &&
               stableJson(activity.reconciliation.evidenceRefs) === stableJson(candidate.evidenceRefs)) {
             return eventResult(activity.reconciliation, false, true);
           }
@@ -1007,7 +1013,7 @@ export function createTaskAttemptActivityJournal({
     },
 
     async read() {
-      return withLock(async () => snapshotOf(projectRef, (await loadUnlocked()).events));
+      return readSnapshot();
     },
 
     async getAttempt({ taskRef, attempt } = {}) {
@@ -1015,12 +1021,12 @@ export function createTaskAttemptActivityJournal({
           !Number.isSafeInteger(attempt) || attempt < 1 || attempt > 20) {
         throw new TypeError("Task attempt lookup identity is invalid.");
       }
-      const snapshot = await this.read();
+      const snapshot = await readSnapshot();
       return snapshot.attempts.find(item => item.taskRef === taskRef && item.attempt === attempt) ?? null;
     },
 
     async listOpenAttempts() {
-      const snapshot = await this.read();
+      const snapshot = await readSnapshot();
       return Object.freeze(snapshot.attempts.filter(item => item.status !== "closed"));
     },
 
@@ -1032,7 +1038,7 @@ export function createTaskAttemptActivityJournal({
           (!Number.isSafeInteger(attempt) || attempt < 1 || attempt > 20)) {
         throw new TypeError("attempt filter is invalid.");
       }
-      const snapshot = await this.read();
+      const snapshot = await readSnapshot();
       const pending = [];
       for (const item of snapshot.attempts) {
         if ((taskRef === undefined || item.taskRef === taskRef) &&
