@@ -1132,7 +1132,7 @@ test("Supervisor closes recovery-fence admission synchronously before releasing 
     await stopping;
 
     assert.equal(supervisor.getStatus().stopped, true);
-    assert.equal(supervisor.getStatus().stopping, true);
+    assert.equal(supervisor.getStatus().stopping, false);
   } finally {
     await env.cleanup();
   }
