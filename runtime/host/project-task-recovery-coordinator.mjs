@@ -459,10 +459,11 @@ export function createProjectTaskRecoveryCoordinator({
     const task = validateTaskSnapshot(taskStoreSnapshot, projectRef, taskRef);
     const effectSnapshot = await effectJournal.read();
     const effectState = validateEffectSnapshot(effectSnapshot, projectRef, task);
-    const rawDockerSnapshot = dockerExecutionJournal === undefined
-      ? null
-      : await dockerExecutionJournal.read();
-    const dockerState = validateDockerExecutionSnapshot(rawDockerSnapshot, projectRef, task);
+    const dockerState = dockerExecutionJournal === undefined
+      ? { snapshot: null, matching: [] }
+      : validateDockerExecutionSnapshot(
+          await dockerExecutionJournal.read(), projectRef, task
+        );
     return {
       taskStoreSnapshot,
       task,
