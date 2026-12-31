@@ -335,11 +335,9 @@ async function writeNewFile(targetPath, contentBuffer, assertActive) {
   const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL |
     (constants.O_NOFOLLOW ?? 0);
   let handle;
-  let createdByThisCall = false;
   try {
     assertActive();
     handle = await open(targetPath, flags, 0o600);
-    createdByThisCall = true;
     assertActive();
     await handle.writeFile(contentBuffer);
     assertActive();
@@ -347,14 +345,10 @@ async function writeNewFile(targetPath, contentBuffer, assertActive) {
     assertActive();
   } catch (error) {
     await handle?.close().catch(() => {});
-    if (createdByThisCall) {
-      try { await unlink(targetPath); }
-      catch (cleanupError) {
-        if (cleanupError?.code !== "ENOENT") {
-          throw new TaskWorkspaceOperationError("TASK_WORKSPACE_CREATE_CLEANUP_UNCERTAIN");
-        }
-      }
-    }
+    // Do not unlink by pathname after opening the public target. Another
+    // process may have atomically replaced that name while write/sync awaited;
+    // a pathname cleanup could then delete the other process's file. Keep any
+    // completed or uncertain target for the host effect reconciler to inspect.
     if (error instanceof TaskWorkspaceOperationError) throw error;
     if (error?.code === "EEXIST") throw new TaskWorkspaceOperationError("TASK_WORKSPACE_FILE_EXISTS");
     if (error?.code === "ELOOP") throw new TaskWorkspaceOperationError("TASK_WORKSPACE_SYMLINK_DENIED");
