@@ -146,6 +146,14 @@ async function makeHarness({
       if (!currentPlan || taskRef !== currentPlan.taskRef || planRef !== currentPlan.planRef) return null;
       return { taskRef, planDigest: currentPlan.planDigest, state: "READY" };
     },
+    discardPreparedPlan({ taskRef, planRef, expectedPlanDigest }) {
+      if (!currentPlan || taskRef !== currentPlan.taskRef ||
+          planRef !== currentPlan.planRef || expectedPlanDigest !== currentPlan.planDigest) {
+        return { discarded: false, reason: "PLAN_BINDING_MISMATCH" };
+      }
+      currentPlan = null;
+      return { discarded: true, taskRef, planRef, planDigest: expectedPlanDigest };
+    },
     async retirePlan() {
       return { retired: true };
     }
