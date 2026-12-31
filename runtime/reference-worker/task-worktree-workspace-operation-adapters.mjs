@@ -661,6 +661,9 @@ export function createTaskWorktreeWorkspaceOperationAdapters({
               throw new TaskWorkspaceOperationError("TASK_WORKSPACE_ROOT_CHANGED");
             }
             const parentSegments = segments.slice(0, -1);
+            const desiredSha256 = operation === "workspace.create"
+              ? sha256(contentBuffer)
+              : null;
             let parentPath = null;
             if (operation === "workspace.create") {
               // Inspect without mutation first. If the parent chain exists,
@@ -705,7 +708,6 @@ export function createTaskWorktreeWorkspaceOperationAdapters({
 
             assertActive();
             if (operation === "workspace.create") {
-              const desiredSha256 = sha256(contentBuffer);
               let effectIdentity = null;
               if (effectJournal) {
                 await ensureEffectPathCanProceed(effectJournal, context.taskRef, relativePath);
