@@ -11,7 +11,7 @@ import { spawn, execFile as execFileCallback } from "node:child_process";
 import { createServer, request as httpRequest } from "node:http";
 import net from "node:net";
 import { promisify } from "node:util";
-import { mkdtemp, mkdir, writeFile, readFile, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, writeFile, readFile, appendFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
@@ -86,13 +86,30 @@ function createDockerApiFaultProxy({
   socketPath,
   upstreamSocket,
   startAcceptedPath,
-  visibilityHiddenPath
+  visibilityHiddenPath,
+  tracePath
 }) {
   let withheldStart = false;
   let hiddenFirstList = false;
   const activeSockets = new Set();
+  let traceQueue = Promise.resolve();
+  function trace(event) {
+    traceQueue = traceQueue.then(() =>
+      appendFile(tracePath, JSON.stringify({
+        at: new Date().toISOString(),
+        ...event
+      }) + "\\n", "utf8")
+    ).catch(() => {});
+  }
 
   const server = createServer((request, response) => {
+    trace({
+      phase: "request",
+      method: request.method,
+      url: request.url,
+      upgrade: request.headers.upgrade ?? null,
+      connection: request.headers.connection ?? null
+    });
     let parsed;
     try {
       parsed = new URL(request.url ?? "/", "http://docker.local");
@@ -144,6 +161,13 @@ function createDockerApiFaultProxy({
     upstreamRequest.on("response", upstreamResponse => {
       const isStartRequest = request.method === "POST" &&
         /\/containers\/[^/]+\/start$/.test(parsed.pathname);
+      trace({
+        phase: "upstream_response",
+        method: request.method,
+        url: request.url,
+        statusCode: upstreamResponse.statusCode,
+        statusMessage: upstreamResponse.statusMessage
+      });
       if (isStartRequest && upstreamResponse.statusCode === 204 && !withheldStart) {
         withheldStart = true;
         upstreamResponse.resume();
@@ -164,6 +188,13 @@ function createDockerApiFaultProxy({
     });
 
     upstreamRequest.on("error", error => {
+      trace({
+        phase: "upstream_error",
+        method: request.method,
+        url: request.url,
+        message: error.message,
+        code: error.code ?? null
+      });
       if (!response.headersSent) {
         response.writeHead(502, { "content-type": "text/plain" });
         response.end("Docker API fault proxy upstream error: " + error.message);
@@ -182,6 +213,12 @@ function createDockerApiFaultProxy({
   // Docker CLI attaches to a running container with an upgraded/hijacked
   // connection. Preserve those bytes transparently rather than buffering them.
   server.on("upgrade", (request, clientSocket, head) => {
+    trace({
+      phase: "upgrade",
+      method: request.method,
+      url: request.url,
+      upgrade: request.headers.upgrade ?? null
+    });
     const upstreamSocketStream = net.createConnection(upstreamSocket);
     activeSockets.add(clientSocket);
     activeSockets.add(upstreamSocketStream);
@@ -385,6 +422,7 @@ async function mainMode() {
   const proxySocket = path.join(stateRoot, "docker-api-proxy.sock");
   const startAcceptedPath = path.join(stateRoot, "docker-start-ack-withheld.json");
   const visibilityHiddenPath = path.join(stateRoot, "docker-first-list-hidden.json");
+  const proxyTracePath = path.join(stateRoot, "docker-api-proxy-trace.ndjson");
   const journal = createDockerTaskExecutionJournal({ journalPath, projectRef: PROJECT_REF });
   const taskStore = createProjectTaskStore({ journalPath: taskStorePath, projectRef: PROJECT_REF });
   await taskStore.enqueue({
@@ -415,7 +453,8 @@ async function mainMode() {
       socketPath: proxySocket,
       upstreamSocket,
       startAcceptedPath,
-      visibilityHiddenPath
+      visibilityHiddenPath,
+      tracePath: proxyTracePath
     });
     await faultProxy.listen();
     await execFile("docker", [
@@ -493,7 +532,10 @@ async function mainMode() {
     if (!running || !observedExecution?.cliStarted ||
         startAcknowledgement?.statusCode !== 204 ||
         startAcknowledgement.responseWithheld !== true) {
-      throw new Error("Timed out before proving a real Engine start ACK was withheld from Docker CLI.");
+      const trace = await readFile(proxyTracePath, "utf8").catch(() => "");
+      const startMarker = await readJsonFileOrNull(startAcceptedPath);
+      throw new Error("Timed out before proving a real Engine start ACK was withheld from Docker CLI: " +
+        JSON.stringify({ startMarker, proxyTrace: trace.split(/\\r?\\n/).filter(Boolean).slice(-40) }));
     }
 
     // Kill only the worker process. Its Docker CLI child is intentionally left
