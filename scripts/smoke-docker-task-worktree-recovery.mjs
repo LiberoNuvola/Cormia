@@ -122,8 +122,10 @@ function createDockerApiFaultProxy({
     // before issuing ContainerStart. This smoke isolates the start ACK boundary,
     // so answer only that preparatory wait request locally; the task outcome is
     // never taken from it and all lifecycle mutations still reach the real Engine.
+    const apiPathSegments = parsed.pathname.split("/").filter(Boolean);
     if (request.method === "POST" &&
-        /\\/containers\\/[^/]+\\/wait$/.test(parsed.pathname)) {
+        apiPathSegments.at(-1) === "wait" &&
+        apiPathSegments.at(-3) === "containers") {
       request.resume();
       const waitBody = Buffer.from(JSON.stringify({ StatusCode: 0 }), "utf8");
       trace({
