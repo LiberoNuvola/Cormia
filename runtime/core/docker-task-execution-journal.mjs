@@ -392,20 +392,24 @@ async function assertSafeFile(journalPath) {
 async function acquireLock(lockPath, timeoutMs) {
   const deadline = Date.now() + timeoutMs;
   while (true) {
+    let handle = null;
+    let stat = null;
     try {
-      const handle = await open(lockPath, "wx", 0o600);
-      const stat = await handle.stat();
+      handle = await open(lockPath, "wx", 0o600);
+      stat = await handle.stat();
       await handle.writeFile(JSON.stringify({
         pid: process.pid,
         acquiredAt: new Date().toISOString()
       }) + "\n", "utf8");
       await handle.sync();
+      const ownedHandle = handle;
+      const ownedStat = stat;
       return {
         async release() {
           const current = await lstat(lockPath).catch(() => null);
-          await handle.close();
+          await ownedHandle.close();
           if (!current || current.isSymbolicLink() ||
-              current.dev !== stat.dev || current.ino !== stat.ino) {
+              current.dev !== ownedStat.dev || current.ino !== ownedStat.ino) {
             throw new DockerTaskExecutionJournalError(
               "Docker execution journal lock ownership changed; refusing cleanup.",
               "DOCKER_EXECUTION_JOURNAL_LOCK_OWNERSHIP_CHANGED"
@@ -415,6 +419,18 @@ async function acquireLock(lockPath, timeoutMs) {
         }
       };
     } catch (error) {
+      if (handle !== null) {
+        await handle.close().catch(() => {});
+        // Remove only the inode proven to belong to this failed acquisition.
+        // If ownership cannot be proven, fail closed for trusted host repair.
+        if (stat !== null) {
+          const current = await lstat(lockPath).catch(() => null);
+          if (current && !current.isSymbolicLink() &&
+              current.dev === stat.dev && current.ino === stat.ino) {
+            await unlink(lockPath).catch(() => {});
+          }
+        }
+      }
       if (error?.code !== "EEXIST") throw error;
       if (Date.now() >= deadline) {
         throw new DockerTaskExecutionJournalError(
@@ -492,13 +508,20 @@ export function createDockerTaskExecutionJournal({
     return { events, state: replay(events, projectRef) };
   }
 
-  async function appendUnlocked(loaded, command, eventType, payload) {
-    if (loaded.events.length >= MAX_EVENTS) {
-      throw new DockerTaskExecutionJournalError(
-        "Docker execution journal capacity is exhausted.",
-        "DOCKER_EXECUTION_JOURNAL_CAPACITY_REACHED"
-      );
+  function reservedClosureEvents(state) {
+    let reserved = 0;
+    for (const execution of state.executions.values()) {
+      if (execution.removed) continue;
+      if (execution.terminal || execution.reconciled) reserved += 1;
+      else if (execution.cliReconciled) reserved += 2;
+      else if (execution.cliStarted) reserved += 3;
+      else if (execution.startRequested) reserved += 4;
+      else reserved += 5;
     }
+    return reserved;
+  }
+
+  async function appendUnlocked(loaded, command, eventType, payload) {
     const event = {
       schemaVersion: SCHEMA_VERSION,
       recordType: RECORD_TYPE,
@@ -515,6 +538,18 @@ export function createDockerTaskExecutionJournal({
     };
     event.recordDigest = digestRecord(event);
     validateEvent(event, projectRef, event.sequence, loaded.state.lastEventDigest);
+
+    // Replay the complete candidate state before touching disk. This checks
+    // eventId uniqueness and all lifecycle transitions before the append.
+    const nextEvents = [...loaded.events, event];
+    const nextState = replay(nextEvents, projectRef);
+    if (nextEvents.length + reservedClosureEvents(nextState) > MAX_EVENTS) {
+      throw new DockerTaskExecutionJournalError(
+        "Docker journal cannot admit this event while preserving capacity for all active execution receipts.",
+        "DOCKER_EXECUTION_JOURNAL_CAPACITY_REACHED"
+      );
+    }
+
     const handle = await open(absolutePath, constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT, 0o600);
     try {
       await handle.writeFile(JSON.stringify(event) + "\n", "utf8");
@@ -522,8 +557,8 @@ export function createDockerTaskExecutionJournal({
     } finally {
       await handle.close();
     }
-    loaded.events.push(event);
-    loaded.state = replay(loaded.events, projectRef);
+    loaded.events = nextEvents;
+    loaded.state = nextState;
     return Object.freeze({ appended: true, event: Object.freeze({ ...event }) });
   }
 
