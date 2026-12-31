@@ -1,7 +1,7 @@
 # Cormia Attempt Activity Journal and Closed Capability Surface v0.1
 
-**Status:** Gate B1 durable journal candidate implemented and under CI qualification; Supervisor/Broker integration, capability closure and verifier authority are not established.  
-**Reviewed source baseline:** PR #15 implementation head `bda646ec1222e5570d85c4db3eadb75227eefc4e` (Gate A code and interruption test; C-06 PR qualification still in progress at document update).  
+**Status:** Gates B1, B2 and B3 are implemented and C-06 qualified in the PR #15 candidate. Broker invocation instrumentation (B4), adversarial cross-journal qualification (B5), capability closure and verifier authority remain unestablished.  
+**Reviewed source baseline:** PR #15 head `1630f85973b55e7020091ac5dccef53efcff9142` (B3 Supervisor lifecycle code at `34d5beb0b99982025d42d0765e38cbf93155ffc2`, plus integration-test correction; C-06 push and pull_request events both passed).  
 **Scope:** Cormia Project Supervisor, Project Runtime Registry, Plan–Execute Broker, task-worktree adapters, Docker test runner and host model-task composition.
 
 ## 1. Decision
@@ -21,7 +21,7 @@ The following findings refer to the reviewed PR #15 source snapshot. They distin
 
 | Boundary | Current source and behavior | Coverage assessment |
 |---|---|---|
-| Supervisor task execution | `project-supervisor.mjs` requires a callable `taskExecutor.executeTask`, constructs a runner context with plan, execute, checkpoint and plan-retirement methods, and invokes the executor. The executor is checked for its outcome shape, not for the side effects its implementation may perform. | No durable attempt-open/close or per-invocation activity record. A function-shape check does not prove capability closure. |
+| Supervisor task execution | `project-supervisor.mjs` requires a callable `taskExecutor.executeTask`, constructs a runner context with plan, execute, checkpoint and plan-retirement methods, and invokes the executor. After the durable Task Store claim it appends `attempt_opened` before calling the executor; interruption and terminal outcomes are followed by the corresponding attempt lifecycle records. | **B3 qualifies only the Supervisor attempt boundary.** It does not record individual Broker invocations, prove what an opaque executor does internally, or establish capability closure. |
 | Runtime Registry | `project-runtime-registry.mjs` validates the task/plan binding, fences active task operations and invokes `runtime.executePlan`. Its active-operation tracking is in-process state. | Useful concurrency/recovery fence, not a durable activity ledger. |
 | Plan–Execute Broker | `plan-execute-capability-broker.mjs` validates a host-owned adapter registry and calls each adapter's `execute` function. `dispatchedStepCount` is local execution state. An optional Resource Provider wraps dispatch with a callback-scoped lease. | The adapter boundary is the natural instrumentation point, but there is no durable per-step dispatch record in the Broker. Adapter functions and injected providers remain opaque ports. |
 | Workspace file effects | `task-worktree-effect-journal.mjs` hash-chains intents and observations for `workspace.create` and `workspace.replace`. | Valuable file-level evidence, not a complete filesystem activity inventory. |
@@ -33,7 +33,7 @@ The following findings refer to the reviewed PR #15 source snapshot. They distin
 
 ### Primary source anchors
 
-- [Project Supervisor executor validation and runner context](https://github.com/LiberoNuvola/Cormia/blob/17c2f4f2ddea893ca50a19870f4b47018c9af3ca/runtime/core/project-supervisor.mjs#L313-L315) and [executor invocation](https://github.com/LiberoNuvola/Cormia/blob/17c2f4f2ddea893ca50a19870f4b47018c9af3ca/runtime/core/project-supervisor.mjs#L481-L497).
+- [Project Supervisor attempt lifecycle and Task Store reconciliation](https://github.com/LiberoNuvola/Cormia/blob/34d5beb0b99982025d42d0765e38cbf93155ffc2/runtime/core/project-supervisor.mjs) and [B3 lifecycle/failure/restart tests](https://github.com/LiberoNuvola/Cormia/blob/1630f85973b55e7020091ac5dccef53efcff9142/runtime/core/project-supervisor.test.mjs).
 - [Runtime Registry execution dispatch](https://github.com/LiberoNuvola/Cormia/blob/17c2f4f2ddea893ca50a19870f4b47018c9af3ca/runtime/core/project-runtime-registry.mjs#L493-L553).
 - [Broker adapter dispatch boundary](https://github.com/LiberoNuvola/Cormia/blob/17c2f4f2ddea893ca50a19870f4b47018c9af3ca/runtime/core/plan-execute-capability-broker.mjs#L680-L730).
 - [Filesystem parent-directory helper](https://github.com/LiberoNuvola/Cormia/blob/bda646ec1222e5570d85c4db3eadb75227eefc4e/runtime/reference-worker/task-worktree-workspace-operation-adapters.mjs#L123-L169) and [the preflight, write-ahead intent and subsequent parent creation order](https://github.com/LiberoNuvola/Cormia/blob/bda646ec1222e5570d85c4db3eadb75227eefc4e/runtime/reference-worker/task-worktree-workspace-operation-adapters.mjs#L663-L760).
@@ -163,7 +163,7 @@ The existing journal event remains a composite file-operation receipt, not a dir
 
 The source confirms two distinct recording boundaries:
 
-1. **Supervisor attempt boundary —** `project-supervisor.mjs` claims the task through the durable Task Store and then calls the fixed `taskExecutor.executeTask(runnerContext)`. It records a Task Store interruption when the executor throws, and persists completed/failed/blocked outcomes through the Task Store. It does not currently append a durable `attempt_opened`, `attempt_interrupted` or `attempt_closed` activity event.
+1. **Supervisor attempt boundary —** `project-supervisor.mjs` claims the task through the durable Task Store and then calls the fixed `taskExecutor.executeTask(runnerContext)`. Gate B3 now appends `attempt_opened` after claim and before executor invocation; for executor interruption it appends the Task Store interruption first, then `attempt_interrupted` and `attempt_closed`; for completed/failed/blocked outcomes it persists the Task Store transition first and closes the activity attempt from that exact event.
 2. **Broker adapter boundary —** `plan-execute-capability-broker.mjs` validates the plan, revalidates the task projection and authorization, checks the resource lease immediately before dispatch, increments `dispatchedStepCount`, and calls `step.adapter.execute(...)`. The counter and Broker plan state are process-local; there is no durable write-ahead invocation record or terminal activity receipt.
 
 The Runtime Registry's `activeTaskOperations` map and task-recovery fence are also in-process coordination state, not a durable activity ledger. The Project Task Store is deliberately separate: its event schema and reducer accept task lifecycle transitions (claim, checkpoint, interrupt, completion, failure, block and recovery), not arbitrary adapter activity. Do not widen that event vocabulary or use Task Store revisions as a substitute for per-invocation receipts.
@@ -184,7 +184,7 @@ The independent test file `runtime/core/task-attempt-activity-journal.test.mjs` 
 
 The outer `createLocalProjectApplicationComposition` resolves the instance from the Project Runtime, rejects a separately declared but different instance, and binds it to the matching Project Task Store registration by `projectRef`. `createProjectRuntimeRegistry.matchesAttemptActivityJournal(projectRef, journal)` exposes an identity comparison only; it does not return the journal. During Supervisor construction, the Supervisor validates the full project-bound port and requires that identity check to succeed. A configured journal cannot be omitted on either side, substituted with another same-project instance, or bound to another project.
 
-The journal remains host-only: it is not placed in the runner context, model proposal, adapter input or model-facing operation registry. B2 only establishes the same reference across the Broker and Supervisor composition. **No B1 journal method is called yet**; tests assert that no events are written during a complete task execution under B2. Event ordering and write-failure handling remain B3/B4 responsibilities.
+The journal remains host-only: it is not placed in the runner context, model proposal, adapter input or model-facing operation registry. B2 establishes the same project-bound reference across the Broker and Supervisor composition. B2 by itself did not invoke journal methods; B3 now uses that exact Supervisor-side reference for task-attempt lifecycle events. Broker invocation methods remain unused until B4.
 
 C-06 qualification on the B2 code/test head:
 - pull_request run [#52958079415](https://github.com/LiberoNuvola/Cormia/actions/runs/52958079415): **4/4 jobs passed**.
@@ -194,19 +194,44 @@ C-06 qualification on the B2 code/test head:
 - Ubuntu real Docker + Supervisor crash/restart: **PASS**.
 - Native Windows Docker + Supervisor crash/restart: **PASS**.
 
-The minimum ordering is:
 
-- Supervisor persists the Task Store claim, then appends `attempt_opened` with `projectRef`, `taskRef`, `manifestDigest`, `attempt` and `workerRef`, before invoking the task executor. If this append fails, the executor must not run; the claimed task must remain recoverable and no automatic requeue is permitted.
-- Broker appends `capability_invocation_intended` after the final authorization and lease checks but before calling the adapter. The record binds the attempt, plan reference/digest, step reference and operation.
-- Broker records dispatch evidence only after control has crossed into the adapter call. It then appends a typed settled/returned-or-threw observation. If the adapter call may have started but a later journal append fails, the intent remains unresolved; never reinterpret the missing terminal event as “not dispatched”.
-- Supervisor appends `attempt_interrupted` after recording interruption, or leaves the attempt explicitly open if either write cannot be completed. It appends `attempt_closed` only after the corresponding Task Store outcome has been durably committed.
-- If the Task Store outcome commits but the final activity append fails, the Task Store and activity journal disagree. That is an unresolved recovery state, not a completed coverage proof. A future verifier must detect and block this cross-journal mismatch.
+**B3 Supervisor attempt lifecycle implemented and C-06 qualified on head `1630f85973b55e7020091ac5dccef53efcff9142` (Supervisor code commit `34d5beb0b99982025d42d0765e38cbf93155ffc2`).**
+
+The Supervisor now implements the following ordering:
+
+1. The Task Store claim is durably committed first.
+2. The Supervisor appends `attempt_opened` with the exact task, manifest, attempt and worker identity before invoking `taskExecutor.executeTask`. Executor and capability-catalog digests are written as explicit `null` because the current host composition still has no qualified values.
+3. If the open append fails, the executor is not invoked. The Task Store claim remains `running` and recoverable; startup can move it to `recovery_required`, but it does not fabricate an `attempt_opened` record or automatically requeue it.
+4. If the executor throws, the Supervisor commits the Task Store `task_interrupted` transition first. It then records `attempt_interrupted` and closes the attempt against that same persisted Task Store event.
+5. If the executor returns completed, failed or blocked, the corresponding Task Store outcome is persisted first; only then does the Supervisor append `attempt_closed`.
+6. The close record copies the source Task Store event's `sequence` and `recordDigest`. It does not substitute a snapshot revision, recompute a digest or infer the outcome from a runner response.
+7. If the Task Store outcome is durable but `attempt_closed` cannot be appended, the Supervisor raises `PROJECT_SUPERVISOR_ATTEMPT_ACTIVITY_CLOSE_FAILED`; it does not report a successful close. Startup recovery enumerates open Activity Journal attempts and reconciles them only from the exact matching Task Store event history. Missing task/manifest/attempt identity or missing outcome history fails closed.
+8. If the `attempt_interrupted` append fails after the Task Store interruption, the attempt remains open. Startup can append the missing interruption receipt and close it from the persisted Task Store event. If the `attempt_opened` append never persisted, startup leaves the missing activity record missing rather than inventing it.
+
+The six new Supervisor tests cover exact claim/open/executor/outcome/close ordering; failed and blocked outcomes; interruption ordering; opening append failure; interruption append failure followed by restart reconciliation; and close append failure after a durable Task Store outcome followed by restart reconciliation. The host-composition integration test was updated to assert that it receives the same journal and emits only Supervisor lifecycle events; it still does not emit Broker invocation events.
+
+C-06 qualification on B3 head:
+- pull_request run [#52961018248](https://github.com/LiberoNuvola/Cormia/actions/runs/52961018248): **4/4 jobs passed**.
+- push run [#52961009386](https://github.com/LiberoNuvola/Cormia/actions/runs/52961009386): **4/4 jobs passed**.
+- Linux contracts: **195/195 passed**, 0 failed.
+- Windows contracts: **195/195 passed**, 0 failed, 0 skipped.
+- Ubuntu real Docker + Supervisor crash/restart: **PASS**.
+- Native Windows Docker + Supervisor crash/restart: **PASS**.
+
+B3 is attempt-lifecycle evidence at the Supervisor boundary only. The nullable executor/capability digests do not establish an identified executor artifact or sealed capability catalogue. No Broker invocation events, per-adapter effect proof, no-effect determination, automatic retry or completion verifier are enabled by B3.
+
+The minimum ordering for B3/B4 is:
+
+- B3 Supervisor events follow the Task Store as described above. The Task Store event is the authoritative source for the close state, sequence and digest.
+- Broker B4 appends `capability_invocation_intended` after final authorization and lease checks but before calling the adapter. The record binds the attempt, plan reference/digest, step reference and operation.
+- Broker B4 records dispatch evidence only after control crosses into the adapter call, then appends a typed settled/returned-or-threw observation. If the adapter call may have started but a later journal append fails, the intent remains unresolved; never reinterpret a missing terminal event as “not dispatched”.
+- If the Task Store outcome commits but the final activity append fails, Task Store and Activity Journal disagree. This remains an unresolved recovery state, not a completed coverage proof; B3 startup reconciliation repairs only the lifecycle link when the exact Task Store event is present. It does not reconcile B4 activities or prove whole-attempt completeness.
 
 The journal must reserve capacity for the required dispatch and terminal records before admitting an invocation. It must use stable activity identities, idempotent duplicate handling, append-only sequence/digest validation and host-controlled locking. Keep filesystem and Docker receipts as adapter-specific journals referenced by identity/snapshot; do not flatten their distinct recovery semantics.
 
 **Still unavailable:** current Supervisor/Registry composition does not expose a qualified `executorArtifactDigest` or immutable `capabilityCatalogDigest`. Gate B events therefore cannot justify a positive no-effect/retry verdict even after instrumentation. Gate C must introduce and qualify those host-generated identities and close the capability surface. Until then, the attempt journal is evidence of activity observed through its recording boundary only.
 
-**Implementation steps remaining:** (B1) durable journal candidate implemented and C-06 qualified; (B2) shared host-side instance wiring implemented and C-06 qualified; (B3) add Supervisor open/interruption/close events; (B4) add Broker write-ahead/dispatched/settled events; (B5) add crash-at-each-append-boundary, append-failure, capacity-exhaustion, duplicate and cross-journal mismatch tests. No retry or completion verifier is enabled by these changes.
+**Implementation gate status:** (B1) durable journal candidate implemented and C-06 qualified; (B2) shared host-side instance wiring implemented and C-06 qualified; (B3) Supervisor open/interruption/close events implemented and C-06 qualified; (B4) Broker write-ahead/dispatched/settled events remain open; (B5) broader crash-at-each-append-boundary, capacity-exhaustion, duplicate and cross-journal mismatch qualification remains open. No retry or completion verifier is enabled by these changes.
 
 ### Gate C — qualify capability closure
 
@@ -236,19 +261,19 @@ Only after these tests and the host-specific isolation qualification pass may a 
 
 ## 7. Current gate result
 
-**BLOCKED — no production Attempt Activity Journal, closed-world executor boundary or qualified attempt-coverage verifier is established by this source audit.**
+**BLOCKED — B1/B2/B3 lifecycle infrastructure is implemented and C-06 qualified, but no closed-world executor boundary or qualified attempt-coverage verifier is established by this source audit.**
 
 Gate A remains corrected and tested in the PR #15 candidate: the `workspace.create` write-ahead intent precedes missing-parent creation, and interruption leaves the pending intent available for reconciliation. The later `safe_to_retry` classification is not a no-effect verdict because the parent directory may remain.
 
-Gate B now includes three partial prerequisites: (1) attempt binding is implemented and tested—the Supervisor forwards its claimed attempt to plan execution, and the Runtime Registry rejects an explicitly mismatched attempt before dispatch; (2) B1 durable Attempt Activity Journal candidate is implemented and C-06 qualified; (3) B2 passes the same project-bound instance through Broker and Supervisor host composition and checks reference identity at Supervisor construction. B2 does not yet emit events: no Supervisor attempt events or Broker invocation events are recorded during real task execution. The Project Task Store remains a separate task-transition journal. B3–B5 remain open.
+Gate B now includes four partial prerequisites: (1) attempt binding is implemented and tested—the Supervisor forwards its claimed attempt to plan execution, and the Runtime Registry rejects an explicitly mismatched attempt before dispatch; (2) B1 durable Attempt Activity Journal candidate is implemented and C-06 qualified; (3) B2 passes the same project-bound instance through Broker and Supervisor host composition and checks reference identity at Supervisor construction; (4) B3 records Supervisor attempt-open/interruption/close lifecycle events and reconciles an open lifecycle attempt at startup only from the matching Task Store event history. B3 is qualified on C-06, but Broker invocation events are not yet recorded; B4 and B5 remain open. The Project Task Store remains a separate task-transition journal.
 
 The whole-attempt verifier remains unconfigured. Neither this attempt-binding correction nor the existing filesystem/Docker journals establish closed-world coverage; automatic retry and positive no-effect claims remain fail-closed.
 
-**Immediate next engineering item:** B3—add Supervisor attempt-open/interruption/close events using the already shared host-side journal instance. Then B4 will add Broker write-ahead/dispatched/settled invocation events; B5 must qualify append failures, crash boundaries and cross-journal mismatch. Gate C must still establish a sealed capability catalog and a genuinely closed execution boundary. Continue to treat the directory receipt as composite adapter evidence, not proof that arbitrary process filesystem activity is fully mediated. Do not enable automatic retry or promote this candidate into Host Authority.
+**Immediate next engineering item:** B4—add Broker write-ahead/dispatched/settled invocation events and prove that every admitted adapter dispatch is represented. B5 must then qualify crash boundaries, append failures, capacity exhaustion, duplicate events and cross-journal mismatch. Gate C must still establish a sealed capability catalog and a genuinely closed execution boundary. Continue to treat the directory receipt as composite adapter evidence, not proof that arbitrary process filesystem activity is fully mediated. Do not enable automatic retry or promote this candidate into Host Authority.
 
 ## 8. Explicit non-decisions
 
-- B1/B2 provide a qualified standalone store and host-side reference wiring only; no live Supervisor/Broker activity events or attempt-coverage verifier are enabled.
+- B1/B2 provide the qualified store and exact host-side instance wiring; B3 adds Supervisor attempt lifecycle records only. No Broker invocation events or attempt-coverage verifier are enabled.
 - It does not authorize reuse of IMMORTAL Agent v1 task/evidence sidecars for the Cormia Project Task Store.
 - It does not turn the Resource Provider into an OS quota or process-preemption mechanism.
 - It does not claim that Docker test-runner coverage proves coverage of arbitrary child processes.
