@@ -487,7 +487,7 @@ async function recoveryMode() {
         cliReconciled: true,
         pendingCount: pending.length,
         injectedVisibility: hiddenList.result
-      }) + "\\n");
+      }) + "\n");
       return;
     }
 
