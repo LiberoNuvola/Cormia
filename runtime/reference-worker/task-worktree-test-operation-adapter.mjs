@@ -197,10 +197,10 @@ export function createDockerTaskWorktreeTestRunner({
 } = {}) {
   if (!isText(dockerExecutable, 2_048) ||
       !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(dockerContext) ||
-      typeof detached !== "boolean" ||
+      typeof detached !== "boolean" || detached !== false ||
       typeof sigProxy !== "boolean" ||
       !Number.isSafeInteger(stopGraceMs) || stopGraceMs < 100 || stopGraceMs > 10_000) {
-    throw new TypeError("Docker runner host configuration is invalid.");
+    throw new TypeError("Docker runner host configuration is invalid; detached mode is reserved for the dedicated crash qualification harness.");
   }
   if (!executionJournal ||
       executionJournal.contractVersion !== "cormia.docker-task-execution-journal/0.1" ||
@@ -316,7 +316,7 @@ export function createDockerTaskWorktreeTestRunner({
     let dockerHost;
     try {
       const contextResult = await executeFile(dockerExecutable, [
-        "context", "inspect", "default", "--format", "{{json .Endpoints.docker.Host}}"
+        "context", "inspect", dockerContext, "--format", "{{json .Endpoints.docker.Host}}"
       ], {
         encoding: "utf8",
         timeout: 5_000,
@@ -670,19 +670,16 @@ export function createDockerTaskExecutionRecoveryAdapter({
     throw new TypeError("Docker execution recovery process port is invalid.");
   }
   const executeFile = hostProcessPort.execFile;
-  // The custom processPort path is a deterministic contract-test seam only.
-  // Real hosts must prove CLI process ownership and termination using the OS.
+  // A custom Docker transport does not establish process exit. Callers that
+  // inject the transport must also inject an explicit lifecycle verifier.
   const processLifecyclePort = processLifecycle === undefined
     ? processPort === undefined
       ? Object.freeze({ terminateDockerCliProcess })
-      : Object.freeze({
-          async terminateDockerCliProcess() {
-            return Object.freeze({ status: "already_exited", reasonCode: "TEST_PROCESS_PORT_ASSUMES_NO_ORPHAN_CLI" });
-          }
-        })
+      : null
     : processLifecycle;
-  if (!exactDataObject(processLifecyclePort, ["terminateDockerCliProcess"]) ||
-      typeof processLifecyclePort.terminateDockerCliProcess !== "function") {
+  if (processLifecyclePort !== null &&
+      (!exactDataObject(processLifecyclePort, ["terminateDockerCliProcess"]) ||
+       typeof processLifecyclePort.terminateDockerCliProcess !== "function")) {
     throw new TypeError("Docker CLI process lifecycle port is invalid.");
   }
 
@@ -690,7 +687,7 @@ export function createDockerTaskExecutionRecoveryAdapter({
     let host;
     try {
       const result = await executeFile(dockerExecutable, [
-        "context", "inspect", "default", "--format", "{{json .Endpoints.docker.Host}}"
+        "context", "inspect", dockerContext, "--format", "{{json .Endpoints.docker.Host}}"
       ], {
         encoding: "utf8",
         timeout: 5_000,
@@ -835,6 +832,9 @@ export function createDockerTaskExecutionRecoveryAdapter({
           reconciledCount: 0,
           results: Object.freeze([])
         });
+      }
+      if (processLifecyclePort === null) {
+        throw new TaskWorktreeTestError("DOCKER_RECOVERY_PROCESS_LIFECYCLE_REQUIRED");
       }
       await requireLocalContext();
       const results = [];
