@@ -757,12 +757,11 @@ export function createProjectTaskRecoveryCoordinator({
       const currentTask = validateTaskSnapshot(currentTaskSnapshot, projectRef, command.taskRef);
       const currentEffectSnapshot = await effectJournal.read();
       validateEffectSnapshot(currentEffectSnapshot, projectRef, currentTask);
-      const currentRawDockerSnapshot = dockerExecutionJournal === undefined
-        ? null
-        : await dockerExecutionJournal.read();
-      const currentDockerState = validateDockerExecutionSnapshot(
-        currentRawDockerSnapshot, projectRef, currentTask
-      );
+      const currentDockerState = dockerExecutionJournal === undefined
+        ? { snapshot: null, matching: [] }
+        : validateDockerExecutionSnapshot(
+            await dockerExecutionJournal.read(), projectRef, currentTask
+          );
       if (currentTaskSnapshot.revision !== context.taskStoreSnapshot.revision ||
           currentTaskSnapshot.lastEventDigest !== context.taskStoreSnapshot.lastEventDigest ||
           currentTask.state !== "recovery_required" ||
