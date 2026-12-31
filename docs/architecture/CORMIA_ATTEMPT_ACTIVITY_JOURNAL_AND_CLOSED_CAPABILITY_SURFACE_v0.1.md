@@ -1,7 +1,7 @@
 # Cormia Attempt Activity Journal and Closed Capability Surface v0.1
 
 **Status:** architecture candidate; not implemented; no authority established.  
-**Reviewed source baseline:** PR #15 head `17c2f4f2ddea893ca50a19870f4b47018c9af3ca`.  
+**Reviewed source baseline:** PR #15 implementation head `bda646ec1222e5570d85c4db3eadb75227eefc4e` (Gate A code and interruption test; C-06 PR qualification still in progress at document update).  
 **Scope:** Cormia Project Supervisor, Project Runtime Registry, Plan–Execute Broker, task-worktree adapters, Docker test runner and host model-task composition.
 
 ## 1. Decision
@@ -25,7 +25,7 @@ The following findings refer to the reviewed PR #15 source snapshot. They distin
 | Runtime Registry | `project-runtime-registry.mjs` validates the task/plan binding, fences active task operations and invokes `runtime.executePlan`. Its active-operation tracking is in-process state. | Useful concurrency/recovery fence, not a durable activity ledger. |
 | Plan–Execute Broker | `plan-execute-capability-broker.mjs` validates a host-owned adapter registry and calls each adapter's `execute` function. `dispatchedStepCount` is local execution state. An optional Resource Provider wraps dispatch with a callback-scoped lease. | The adapter boundary is the natural instrumentation point, but there is no durable per-step dispatch record in the Broker. Adapter functions and injected providers remain opaque ports. |
 | Workspace file effects | `task-worktree-effect-journal.mjs` hash-chains intents and observations for `workspace.create` and `workspace.replace`. | Valuable file-level evidence, not a complete filesystem activity inventory. |
-| Workspace parent directories | In `task-worktree-workspace-operation-adapters.mjs`, `resolveParentDirectory(... createParents: true ...)` runs before `effectJournal.recordIntent(...)` for `workspace.create`. The helper performs `mkdir` for missing parent segments. | **Confirmed coverage gap:** one or more parent directories can be created before the file intent is durable. A later crash can leave these directory effects absent from the file-effect journal. |
+| Workspace parent directories | The current PR #15 candidate preflights the existing parent chain without mutation and rejects an already-existing target before appending an intent. If parents are missing, an effect journal is mandatory; the composite `workspace.create` intent is appended before `resolveParentDirectory(... createParents: true ...)` may perform `mkdir`. | **Gate A code path is corrected and tested:** no parent `mkdir` occurs before the intent. The intent is operation-level, not a separate receipt for each directory; an interrupted create may leave a parent directory behind while the file remains absent. Its `safe_to_retry` classification concerns the file operation and is not proof of no effects. |
 | Docker test execution | `task-worktree-test-operation-adapter.mjs` requires a project-bound Docker journal and records execution intent, CLI start request, process-start evidence, terminal/reconciliation observations and container removal through the runner lifecycle. | Strong, bounded coverage for the reviewed Docker runner path. It does not automatically cover an opaque injected `testRunner` unless that port obeys the same contract for every process and Docker action. |
 | Task worktree provisioning | `git-task-worktree-manager.mjs` creates host directories and invokes fixed Git commands such as `git worktree add --detach`; it also has task-worktree removal lifecycle operations. | Host provisioning/lifecycle effects are outside the file-effect journal. They must either remain strictly outside the attempt interval and have their own lifecycle evidence, or be brought under the activity boundary when invoked during an attempt. |
 | Model provider routing | `model-task-execution-router.mjs` persists and reads back the provider-selection decision before it delegates to the selected task executor. The record includes privacy and data-egress profile references. | Provider-selection evidence is not a record of each inference request, its egress destination or its completion. Data disclosure is a separate effect class from local workspace mutation and must not disappear inside a generic “no effects” label. |
@@ -36,7 +36,7 @@ The following findings refer to the reviewed PR #15 source snapshot. They distin
 - [Project Supervisor executor validation and runner context](https://github.com/LiberoNuvola/Cormia/blob/17c2f4f2ddea893ca50a19870f4b47018c9af3ca/runtime/core/project-supervisor.mjs#L313-L315) and [executor invocation](https://github.com/LiberoNuvola/Cormia/blob/17c2f4f2ddea893ca50a19870f4b47018c9af3ca/runtime/core/project-supervisor.mjs#L481-L497).
 - [Runtime Registry execution dispatch](https://github.com/LiberoNuvola/Cormia/blob/17c2f4f2ddea893ca50a19870f4b47018c9af3ca/runtime/core/project-runtime-registry.mjs#L493-L553).
 - [Broker adapter dispatch boundary](https://github.com/LiberoNuvola/Cormia/blob/17c2f4f2ddea893ca50a19870f4b47018c9af3ca/runtime/core/plan-execute-capability-broker.mjs#L680-L730).
-- [Filesystem parent-directory creation](https://github.com/LiberoNuvola/Cormia/blob/17c2f4f2ddea893ca50a19870f4b47018c9af3ca/runtime/reference-worker/task-worktree-workspace-operation-adapters.mjs#L123-L169) and [its position before the file intent](https://github.com/LiberoNuvola/Cormia/blob/17c2f4f2ddea893ca50a19870f4b47018c9af3ca/runtime/reference-worker/task-worktree-workspace-operation-adapters.mjs#L663-L690).
+- [Filesystem parent-directory helper](https://github.com/LiberoNuvola/Cormia/blob/bda646ec1222e5570d85c4db3eadb75227eefc4e/runtime/reference-worker/task-worktree-workspace-operation-adapters.mjs#L123-L169) and [the preflight, write-ahead intent and subsequent parent creation order](https://github.com/LiberoNuvola/Cormia/blob/bda646ec1222e5570d85c4db3eadb75227eefc4e/runtime/reference-worker/task-worktree-workspace-operation-adapters.mjs#L663-L760).
 - [File journal event types and supported mutation operations](https://github.com/LiberoNuvola/Cormia/blob/17c2f4f2ddea893ca50a19870f4b47018c9af3ca/runtime/core/task-worktree-effect-journal.mjs#L105-L160).
 - [Docker journal admission and start lifecycle](https://github.com/LiberoNuvola/Cormia/blob/17c2f4f2ddea893ca50a19870f4b47018c9af3ca/runtime/reference-worker/task-worktree-test-operation-adapter.mjs#L265-L289) and [Docker execution start](https://github.com/LiberoNuvola/Cormia/blob/17c2f4f2ddea893ca50a19870f4b47018c9af3ca/runtime/reference-worker/task-worktree-test-operation-adapter.mjs#L393-L457).
 - [Host Git worktree creation](https://github.com/LiberoNuvola/Cormia/blob/17c2f4f2ddea893ca50a19870f4b47018c9af3ca/runtime/reference-worker/git-task-worktree-manager.mjs#L461-L486).
@@ -146,12 +146,16 @@ Do not accept an executor-supplied boolean such as `noUnaccountedEffects` as pro
 
 ### Gate A — close the known filesystem blind spot
 
-Before claiming filesystem activity completeness, change the `workspace.create` flow so every parent-directory mutation is covered by write-ahead evidence. Acceptable approaches are:
+**Implemented in PR #15 candidate (not yet a production-wide completeness proof).** The `workspace.create` path now:
 
-- introduce explicit directory-effect intents/observations and reconcile them independently; or
-- make missing parents a rejected precondition and provide directory creation as a separately journaled operation.
+1. resolves the parent chain with `createParents: false` and checks whether the target already exists;
+2. rejects a missing-parent create when no project-bound effect journal is configured;
+3. appends the existing composite `workspace.create` intent before allowing any missing-parent `mkdir`;
+4. keeps the same effect identity alive through the post-write byte observation and terminal receipt.
 
-Do not simply move the existing file intent earlier without defining how a rejected create (for example, an already-existing target) receives a terminal no-effect receipt. Add crash/interruption tests at each point between parent `mkdir`, file intent, file creation and file observation, including partial parent creation and failed cleanup.
+The tests cover intent-before-parent-creation ordering, rejection of unjournaled implicit parent creation, rejection of an already-existing target without a spurious intent, and interruption after a parent directory has been created but before the file is opened. In the interruption case the intent remains pending; host reconciliation observes the missing file and records `safe_to_retry`, leaves the parent directory in place, and does not execute a retry. **`safe_to_retry` here means the file operation can be safely attempted again; it does not mean the attempt had no filesystem effect.**
+
+The existing journal event remains a composite file-operation receipt, not a directory-by-directory ownership ledger. The Gate A fix establishes write-ahead coverage for the parent `mkdir` sequence in this adapter; it does not prove that every possible filesystem writer in the process is mediated, nor that non-cooperating host actors cannot race the operation. Closed capability and whole-attempt evidence gates remain mandatory.
 
 ### Gate B — instrument Supervisor and Broker boundaries
 
@@ -187,9 +191,9 @@ Only after these tests and the host-specific isolation qualification pass may a 
 
 **BLOCKED — no production Attempt Activity Journal, closed-world executor boundary or qualified attempt-coverage verifier is established by this source audit.**
 
-Confirmed concrete finding: `workspace.create` can create parent directories before its existing file-effect intent is appended. This is not evidence that the current default configuration retries unsafely: the PR #15 recovery verifier remains unconfigured, so the path stays fail-closed. It is a blocker for any future claim that an empty file-effect journal proves the attempt had no filesystem effects.
+The original pre-intent parent-directory mutation gap in the reviewed `workspace.create` adapter has been corrected in the PR #15 candidate. Its write-ahead intent now precedes missing-parent creation, and an interruption test shows that a partially completed create remains represented by a pending journal entry. The existing journal's later `safe_to_retry` classification is not a no-effect verdict: the parent directory can remain after an interrupted file create. The whole-attempt verifier remains unconfigured, so automatic retry continues to fail closed.
 
-**Immediate next engineering item:** close and test the parent-directory write-ahead gap. In parallel, specify the Supervisor/Broker journal envelope and the exact host capability manifest. Do not enable automatic retry, broaden the executor, or promote this candidate into Host Authority based on documentation alone.
+**Immediate next engineering item:** Gate B/C — instrument the Supervisor/Broker attempt boundary and close the host capability surface. Continue to treat the directory receipt as composite adapter evidence, not proof that arbitrary process filesystem activity is fully mediated. Do not enable automatic retry or promote this candidate into Host Authority.
 
 ## 8. Explicit non-decisions
 
