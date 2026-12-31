@@ -50,12 +50,16 @@ async function makeEnvironment() {
 
   const registryCalls = [];
   const runtimeFences = new Map();
+  const runtimeAttemptActivityJournals = new Map();
   let runtimeFenceSequence = 0;
   function runtimeFenceKey(projectRef, taskRef) {
     return JSON.stringify([projectRef, taskRef]);
   }
   const runtimeRegistry = {
     listRegisteredProjects() { return [PROJECT_B, PROJECT_A]; },
+    matchesAttemptActivityJournal(projectRef, journal) {
+      return (runtimeAttemptActivityJournals.get(projectRef) ?? null) === journal;
+    },
     async prepareTaskPlan(command) {
       registryCalls.push({ method: "prepare", command });
       const projectRef = routeMap.get(command.taskRef)?.projectRef;
@@ -127,6 +131,7 @@ async function makeEnvironment() {
     routeMap,
     registryCalls,
     runtimeRegistry,
+    runtimeAttemptActivityJournals,
     supervisorLockPath: path.join(directory, "supervisor.lock"),
     async cleanup() { await rm(directory, { recursive: true, force: true }); }
   };
@@ -149,8 +154,14 @@ function makeSupervisor(env, {
   lockPath = env.supervisorLockPath,
   effectReceiptVerifier,
   effectRecovery,
-  dockerExecutionRecovery
+  dockerExecutionRecovery,
+  attemptActivityJournal,
+  runtimeAttemptActivityJournal = attemptActivityJournal
 } = {}) {
+  env.runtimeAttemptActivityJournals.set(
+    PROJECT_A,
+    runtimeAttemptActivityJournal ?? null
+  );
   return createProjectSupervisor({
     projectStores: [
       {
@@ -159,7 +170,8 @@ function makeSupervisor(env, {
         maxConcurrency: perProjectConcurrency[PROJECT_A] ?? 1,
         ...(effectReceiptVerifier === undefined ? {} : { effectReceiptVerifier }),
         ...(effectRecovery === undefined ? {} : { effectRecovery }),
-        ...(dockerExecutionRecovery === undefined ? {} : { dockerExecutionRecovery })
+        ...(dockerExecutionRecovery === undefined ? {} : { dockerExecutionRecovery }),
+        ...(attemptActivityJournal === undefined ? {} : { attemptActivityJournal })
       },
       {
         projectRef: PROJECT_B,
@@ -188,6 +200,25 @@ function makeSupervisor(env, {
   });
 }
 
+function fakeAttemptActivityJournal(projectRef = PROJECT_A) {
+  const noop = async () => ({ appended: true });
+  return Object.freeze({
+    contractVersion: "cormia.task-attempt-activity-journal/0.1",
+    projectRef,
+    recordAttemptOpened: noop,
+    recordAttemptInterrupted: noop,
+    recordAttemptClosed: noop,
+    recordInvocationIntent: noop,
+    recordInvocationDispatched: noop,
+    recordInvocationSettled: noop,
+    recordActivityReconciliation: noop,
+    async read() { return { projectRef, revision: 0, attempts: [] }; },
+    async getAttempt() { return null; },
+    async listOpenAttempts() { return []; },
+    async listOutstandingActivities() { return []; }
+  });
+}
+
 async function enqueue(store, taskRef, manifestDigest, expectedRevision) {
   return store.enqueue({
     taskRef,
@@ -201,6 +232,34 @@ async function enqueue(store, taskRef, manifestDigest, expectedRevision) {
     reasonCode: "operator_requested"
   });
 }
+
+test("Supervisor requires the exact same host Attempt Activity Journal instance as the Runtime Registry", () => {
+  const env = await makeEnvironment();
+  try {
+    const journal = fakeAttemptActivityJournal(PROJECT_A);
+    const supervisor = makeSupervisor(env, { attemptActivityJournal: journal });
+    assert.equal(typeof supervisor.start, "function");
+    assert.equal(env.runtimeAttemptActivityJournals.get(PROJECT_A), journal);
+
+    const otherJournal = fakeAttemptActivityJournal(PROJECT_A);
+    assert.throws(
+      () => makeSupervisor(env, {
+        attemptActivityJournal: journal,
+        runtimeAttemptActivityJournal: otherJournal
+      }),
+      /exact same Attempt Activity Journal instance/
+    );
+    assert.throws(
+      () => makeSupervisor(env, {
+        attemptActivityJournal: fakeAttemptActivityJournal(PROJECT_B),
+        runtimeAttemptActivityJournal: fakeAttemptActivityJournal(PROJECT_B)
+      }),
+      /bound to its project/
+    );
+  } finally {
+    await env.cleanup();
+  }
+});
 
 test("Supervisor composes one durable store per project and runs tasks to evidenced completion", async () => {
   const env = await makeEnvironment();
