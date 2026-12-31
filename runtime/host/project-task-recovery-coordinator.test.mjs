@@ -580,6 +580,24 @@ test("Docker execution history prevents safe_to_retry even when the filesystem j
     assert.equal((await h.taskStore.read()).revision, beforeRetry.revision,
       "a denied Docker-backed retry must not mutate the Task Store");
 
+    let coveredDockerCount = 0;
+    const verifierCoordinator = makeCoordinator(h, {
+      dockerExecutionJournal,
+      attemptCoverageVerifier: makeNoEffectAttemptVerifier({
+        noUnaccountedEffects: false,
+        onVerify(command) {
+          coveredDockerCount = command.dockerExecutions.length;
+        }
+      })
+    });
+    const beforeVerifier = await h.taskStore.read();
+    await assert.rejects(
+      verifierCoordinator.resolveRecovery(decisionCommand(beforeVerifier, "safe_to_retry")),
+      error => error.code === "PROJECT_TASK_RECOVERY_ATTEMPT_COVERAGE_UNVERIFIED"
+    );
+    assert.equal(coveredDockerCount, 1,
+      "the independent verifier must receive closed Docker execution history");
+
     const beforeBlocked = await h.taskStore.read();
     const blocked = await coordinator.resolveRecovery(decisionCommand(beforeBlocked, "blocked"));
     assert.equal(blocked.toState, "blocked");
@@ -587,7 +605,7 @@ test("Docker execution history prevents safe_to_retry even when the filesystem j
       reference.startsWith("evidence:docker-execution-snapshot:sha256:")
     ));
     assert.equal(blocked.dockerExecutionJournalRevision, 6);
-    assert.equal(h.releaseCount, 2);
+    assert.equal(h.releaseCount, 3);
   } finally {
     await h.cleanup();
   }
