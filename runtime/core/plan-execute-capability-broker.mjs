@@ -648,6 +648,7 @@ export function createPlanExecuteCapabilityBroker({
       const record = {
         planRef,
         planDigest,
+        activityNamespaceRef: attemptActivityJournal === undefined ? null : randomUUID(),
         task,
         session,
         preparedSteps,
@@ -764,7 +765,8 @@ export function createPlanExecuteCapabilityBroker({
           }
 
           const activity = attemptActivityJournal === undefined ? null : {
-            activityRef: "activity:" + record.planRef + ":" + step.stepRef,
+            activityRef: "activity:" + record.activityNamespaceRef + ":" +
+              record.planRef + ":" + step.stepRef,
             taskRef: record.task.taskId,
             manifestDigest: record.task.manifestDigest,
             attempt: record.attempt,

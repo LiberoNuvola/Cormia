@@ -1096,10 +1096,11 @@ test("B4 classifies every plan step and uses distinct stable activity references
     const result=await broker.executePlan({planRef:plan.planRef,expectedPlanDigest:plan.planDigest});
     assert.equal(result.executed,true);
     const attempt=await journal.getAttempt({taskRef:"task:broker-test-1",attempt:1});
-    assert.deepEqual(attempt.activities.map(x=>x.intent.activityRef),[
-      "activity:"+plan.planRef+":step:1",
-      "activity:"+plan.planRef+":step:2"
-    ]);
+    const activityRefs=attempt.activities.map(x=>x.intent.activityRef);
+    assert.equal(activityRefs.length,2);
+    assert.notEqual(activityRefs[0],activityRefs[1]);
+    assert.equal(activityRefs[0].endsWith(":"+plan.planRef+":step:1"),true);
+    assert.equal(activityRefs[1].endsWith(":"+plan.planRef+":step:2"),true);
     assert.deepEqual(attempt.activities.map(x=>x.intent.stepRef),["step:1","step:2"]);
   });
 });
@@ -1120,5 +1121,51 @@ test("B4 refuses an unmapped adapter effect class before creating an executable 
     });
     assert.equal(result.accepted,false);
     assert.equal(result.reason,"ATTEMPT_ACTIVITY_EFFECT_CLASS_UNMAPPED");
+  });
+});
+
+test("B4 activity references remain unique when a host plan-reference generator reuses a retired planRef", async () => {
+  await withOpenedAttemptActivityJournal(async ({ journal, actorRef }) => {
+    const {broker}=fixture({
+      attemptActivityJournal:journal,
+      actorRef,
+      idFactory:()=> "plan:reused-after-retirement"
+    });
+    const first=await broker.preparePlan({
+      taskRef:"task:broker-test-1",attempt:1,proposal:proposal([readStep()])
+    });
+    assert.equal(first.accepted,true);
+    const firstExecution=await broker.executePlan({
+      planRef:first.planRef,expectedPlanDigest:first.planDigest
+    });
+    assert.equal(firstExecution.executed,true);
+    const retired=broker.retirePlan({
+      taskRef:"task:broker-test-1",
+      planRef:first.planRef,
+      expectedPlanDigest:first.planDigest,
+      checkpointRef:"checkpoint:activity-ref-reuse:first",
+      effectBoundary:"idempotent_or_reconciled",
+      evidenceRefs:["evidence:activity-ref-reuse:first"]
+    });
+    assert.equal(retired.retired,true);
+
+    const second=await broker.preparePlan({
+      taskRef:"task:broker-test-1",attempt:1,proposal:proposal([readStep()])
+    });
+    assert.equal(second.accepted,true);
+    assert.equal(second.planRef,first.planRef,
+      "fixture deliberately reuses the retired planRef");
+    const secondExecution=await broker.executePlan({
+      planRef:second.planRef,expectedPlanDigest:second.planDigest
+    });
+    assert.equal(secondExecution.executed,true);
+
+    const attempt=await journal.getAttempt({taskRef:"task:broker-test-1",attempt:1});
+    assert.equal(attempt.activities.length,2);
+    assert.notEqual(
+      attempt.activities[0].intent.activityRef,
+      attempt.activities[1].intent.activityRef,
+      "each plan admission must have its own activity namespace even when planRef repeats"
+    );
   });
 });
