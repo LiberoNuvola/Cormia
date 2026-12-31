@@ -660,21 +660,51 @@ export function createTaskWorktreeWorkspaceOperationAdapters({
                 lockedWorkspace.projectRootRelativePath !== workspace.projectRootRelativePath) {
               throw new TaskWorkspaceOperationError("TASK_WORKSPACE_ROOT_CHANGED");
             }
-            const parentPath = await resolveParentDirectory(
-              lockedWorkspace.projectRootPath,
-              segments.slice(0, -1),
-              { createParents: operation === "workspace.create", assertActive }
-            );
-            assertActive();
-            const targetPath = path.join(parentPath, segments.at(-1));
-            if (!isWithin(lockedWorkspace.projectRootPath, targetPath)) {
-              throw new TaskWorkspaceOperationError("TASK_WORKSPACE_PATH_ESCAPE");
-            }
+            const parentSegments = segments.slice(0, -1);
+            let parentPath = null;
             if (operation === "workspace.create") {
-              const existing = await inspectTarget(targetPath, lockedWorkspace.projectRootPath);
-              if (existing) {
-                throw new TaskWorkspaceOperationError("TASK_WORKSPACE_FILE_EXISTS");
+              // Inspect without mutation first. If the parent chain exists,
+              // reject an already-present target before journaling so an
+              // unrelated file cannot be mistaken for this create operation.
+              try {
+                parentPath = await resolveParentDirectory(
+                  lockedWorkspace.projectRootPath,
+                  parentSegments,
+                  { createParents: false, assertActive }
+                );
+              } catch (error) {
+                if (error?.code !== "TASK_WORKSPACE_PARENT_MISSING") throw error;
               }
+
+              if (parentPath !== null) {
+                const preflightTargetPath = path.join(parentPath, segments.at(-1));
+                if (!isWithin(lockedWorkspace.projectRootPath, preflightTargetPath)) {
+                  throw new TaskWorkspaceOperationError("TASK_WORKSPACE_PATH_ESCAPE");
+                }
+                const existing = await inspectTarget(
+                  preflightTargetPath, lockedWorkspace.projectRootPath
+                );
+                if (existing) {
+                  throw new TaskWorkspaceOperationError("TASK_WORKSPACE_FILE_EXISTS");
+                }
+              } else if (!effectJournal) {
+                // Implicit parent creation is itself a filesystem mutation.
+                // Do not allow it when the host has not configured the durable
+                // effect journal that must be written before the first mkdir.
+                throw new TaskWorkspaceOperationError(
+                  "TASK_WORKSPACE_PARENT_CREATION_REQUIRES_EFFECT_JOURNAL"
+                );
+              }
+            } else {
+              parentPath = await resolveParentDirectory(
+                lockedWorkspace.projectRootPath,
+                parentSegments,
+                { createParents: false, assertActive }
+              );
+            }
+
+            assertActive();
+            if (operation === "workspace.create") {
               const desiredSha256 = sha256(contentBuffer);
               let effectIdentity = null;
               if (effectJournal) {
@@ -686,6 +716,26 @@ export function createTaskWorktreeWorkspaceOperationAdapters({
                 if (intentReceipt.appended !== true) {
                   throw new TaskWorkspaceOperationError("TASK_WORKSPACE_EFFECT_REQUIRES_RECONCILIATION");
                 }
+              }
+
+              // The write-ahead intent above covers the complete create
+              // operation, including every missing parent directory. No mkdir
+              // may occur until that intent has been durably appended.
+              parentPath = await resolveParentDirectory(
+                lockedWorkspace.projectRootPath,
+                parentSegments,
+                { createParents: true, assertActive }
+              );
+            }
+
+            const targetPath = path.join(parentPath, segments.at(-1));
+            if (!isWithin(lockedWorkspace.projectRootPath, targetPath)) {
+              throw new TaskWorkspaceOperationError("TASK_WORKSPACE_PATH_ESCAPE");
+            }
+            if (operation === "workspace.create") {
+              const existing = await inspectTarget(targetPath, lockedWorkspace.projectRootPath);
+              if (existing) {
+                throw new TaskWorkspaceOperationError("TASK_WORKSPACE_FILE_EXISTS");
               }
               await writeNewFile(targetPath, contentBuffer, assertActive);
               if (effectJournal) {
