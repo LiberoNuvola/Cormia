@@ -1163,7 +1163,7 @@ test("workspace create rechecks the verified write policy after acquiring the pa
   };
   const h = await makeHarness({
     requestedOperations: ["workspace.create"],
-    writePolicySequence: [allowed, allowed, revoked]
+    writePolicySequence: [allowed, allowed, allowed, revoked]
   });
   try {
     await h.composition.prepareTaskWorkspace({ taskRef: TASK_REF });
@@ -1189,8 +1189,8 @@ test("workspace create rechecks the verified write policy after acquiring the pa
     });
     assert.equal(executed.executed, false);
     assert.equal(executed.reason, "TASK_WORKSPACE_CREATE_NOT_ALLOWLISTED");
-    assert.equal(h.writePolicyReadCount, 3,
-      "policy is re-resolved during planning, before execution and again inside the path lock");
+    assert.equal(h.writePolicyReadCount, 4,
+      "policy is re-resolved during planning, before execution, before lock acquisition and inside the path lock");
   } finally {
     await h.cleanup();
   }
