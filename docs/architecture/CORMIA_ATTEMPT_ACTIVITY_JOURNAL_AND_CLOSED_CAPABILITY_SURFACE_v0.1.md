@@ -216,9 +216,13 @@ Only after these tests and the host-specific isolation qualification pass may a 
 
 **BLOCKED — no production Attempt Activity Journal, closed-world executor boundary or qualified attempt-coverage verifier is established by this source audit.**
 
-The original pre-intent parent-directory mutation gap in the reviewed `workspace.create` adapter has been corrected in the PR #15 candidate. Its write-ahead intent now precedes missing-parent creation, and an interruption test shows that a partially completed create remains represented by a pending journal entry. The existing journal's later `safe_to_retry` classification is not a no-effect verdict: the parent directory can remain after an interrupted file create. The whole-attempt verifier remains unconfigured, so automatic retry continues to fail closed.
+Gate A remains corrected and tested in the PR #15 candidate: the `workspace.create` write-ahead intent precedes missing-parent creation, and interruption leaves the pending intent available for reconciliation. The later `safe_to_retry` classification is not a no-effect verdict because the parent directory may remain.
 
-**Immediate next engineering item:** Gate B/C — instrument the Supervisor/Broker attempt boundary and close the host capability surface. Continue to treat the directory receipt as composite adapter evidence, not proof that arbitrary process filesystem activity is fully mediated. Do not enable automatic retry or promote this candidate into Host Authority.
+Gate B has advanced only through an attempt-binding prerequisite: the Supervisor now forwards its claimed attempt to plan execution, and the Runtime Registry rejects an explicitly mismatched attempt before dispatch. The source still has no durable attempt-open/interruption/close events and no durable Broker invocation events. The Project Task Store remains a separate task-transition journal. The detailed Gate B source findings and remaining B1–B5 steps are recorded above.
+
+The whole-attempt verifier remains unconfigured. Neither this attempt-binding correction nor the existing filesystem/Docker journals establish closed-world coverage; automatic retry and positive no-effect claims remain fail-closed.
+
+**Immediate next engineering item:** implement B1–B5: a durable per-project activity journal, shared Supervisor/Broker wiring, Supervisor attempt events, Broker adapter invocation events and adversarial recovery tests. Then Gate C must establish a sealed capability catalog and a genuinely closed execution boundary. Continue to treat the directory receipt as composite adapter evidence, not proof that arbitrary process filesystem activity is fully mediated. Do not enable automatic retry or promote this candidate into Host Authority.
 
 ## 8. Explicit non-decisions
 
