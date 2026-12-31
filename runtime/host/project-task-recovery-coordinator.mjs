@@ -224,7 +224,6 @@ function validateEffectSnapshot(snapshot, projectRef, task) {
 }
 
 function validateDockerExecutionSnapshot(snapshot, projectRef, task) {
-  if (snapshot === null) return { snapshot: null, matching: [] };
   if (!isPlainObject(snapshot) ||
       snapshot.projectRef !== projectRef ||
       !Number.isSafeInteger(snapshot.revision) || snapshot.revision < 0 ||
