@@ -557,7 +557,9 @@ export function createProjectTaskRecoveryCoordinator({
           reasonCode: context.matching.length === 0 &&
             context.task.lastEffectBoundary === "no_external_effects" &&
             attemptCoverageVerifier === undefined
-            ? "NO_EFFECT_ATTEMPT_VERIFIER_REQUIRED"
+            ? context.dockerExecutions.length > 0
+              ? "DOCKER_EXECUTION_HISTORY_REQUIRES_ATTEMPT_COVERAGE_VERIFIER"
+              : "NO_EFFECT_ATTEMPT_VERIFIER_REQUIRED"
             : noEffectRetryReady
               ? "NO_EXTERNAL_EFFECTS_AND_ATTEMPT_COVERAGE_VERIFIED"
               : journalRetryReady
@@ -686,7 +688,7 @@ export function createProjectTaskRecoveryCoordinator({
           }
           if (!hasOnlyDataKeys(proof, [
             "contractVersion", "projectRef", "taskRef", "manifestDigest",
-            "attempt", "noUnaccountedEffects", "evidenceRef"
+            "attempt", "noUnaccountedEffects", "coverageDigest", "evidenceRef"
           ]) ||
               proof.contractVersion !== "cormia.task-recovery-no-effect-attempt/0.1" ||
               proof.projectRef !== projectRef ||
@@ -694,6 +696,7 @@ export function createProjectTaskRecoveryCoordinator({
               proof.manifestDigest !== context.task.manifestDigest ||
               proof.attempt !== context.task.attempt ||
               proof.noUnaccountedEffects !== true ||
+              !isDigest(proof.coverageDigest) ||
               !isText(proof.evidenceRef, 512)) {
             throw new ProjectTaskRecoveryCoordinatorError(
               "Independent no-effect attempt coverage proof is invalid or denies retry.",
