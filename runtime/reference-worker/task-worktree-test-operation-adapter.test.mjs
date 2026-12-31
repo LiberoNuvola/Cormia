@@ -167,6 +167,17 @@ function createFakeDockerProcessPort({
   return { processPort, calls, get container() { return container; } };
 }
 
+function explicitTestProcessLifecycle() {
+  return Object.freeze({
+    async terminateDockerCliProcess() {
+      return Object.freeze({
+        status: "already_exited",
+        reasonCode: "TEST_PROCESS_EXIT_ASSUMED_BY_EXPLICIT_FIXTURE"
+      });
+    }
+  });
+}
+
 const RECOVERY_PROJECT = "project:docker-recovery";
 const RECOVERY_TASK = "task:docker-recovery:1";
 const RECOVERY_MANIFEST = "sha256:" + "d".repeat(64);
@@ -610,6 +621,11 @@ test("Docker recovery does not require a daemon when the journal has no pending 
           throw new Error("Docker daemon must not be queried for an empty execution journal.");
         }
       },
+      processLifecycle: {
+        async terminateDockerCliProcess() {
+          return { status: "already_exited", reasonCode: "TEST_PROCESS_EXIT_ASSUMED_BY_EXPLICIT_FIXTURE" };
+        }
+      },
       executionJournal: h.journal
     });
     const result = await recovery.reconcileTaskExecutions({
@@ -643,6 +659,7 @@ test("Docker recovery cleans a terminal container without re-probing the already
     });
     const recovery = createDockerTaskExecutionRecoveryAdapter({
       processPort: fake.processPort,
+      processLifecycle: explicitTestProcessLifecycle(),
       executionJournal: h.journal,
       processLifecycle: {
         async terminateDockerCliProcess() {
@@ -735,6 +752,7 @@ test("Docker recovery trusts re-inspection, not a lost stop response, when stop 
     await h.markStartAttempted();
     const recovery = createDockerTaskExecutionRecoveryAdapter({
       processPort: fake.processPort,
+      processLifecycle: explicitTestProcessLifecycle(),
       executionJournal: h.journal,
       processLifecycle: {
         async terminateDockerCliProcess() {
@@ -923,6 +941,7 @@ test("Docker recovery stops an orphan container, verifies exit, and records bloc
     await h.markStartAttempted();
     const recovery = createDockerTaskExecutionRecoveryAdapter({
       processPort: fake.processPort,
+      processLifecycle: explicitTestProcessLifecycle(),
       executionJournal: h.journal,
       stopGraceMs: 100
     });
@@ -953,6 +972,7 @@ test("Docker recovery does not classify an absent container as safe after a star
     await h.markStartAttempted();
     const recovery = createDockerTaskExecutionRecoveryAdapter({
       processPort: fake.processPort,
+      processLifecycle: explicitTestProcessLifecycle(),
       executionJournal: h.journal
     });
     const result = await recovery.reconcileTaskExecutions({
@@ -983,6 +1003,7 @@ test("Docker recovery blocks a start request that has no durable CLI process rec
     });
     const recovery = createDockerTaskExecutionRecoveryAdapter({
       processPort: fake.processPort,
+      processLifecycle: explicitTestProcessLifecycle(),
       executionJournal: h.journal
     });
     const result = await recovery.reconcileTaskExecutions({
@@ -1012,6 +1033,7 @@ test("Docker recovery removes a created container only after the recorded CLI pr
     await h.markStartAttempted();
     const recovery = createDockerTaskExecutionRecoveryAdapter({
       processPort: fake.processPort,
+      processLifecycle: explicitTestProcessLifecycle(),
       executionJournal: h.journal
     });
     const result = await recovery.reconcileTaskExecutions({
@@ -1044,6 +1066,7 @@ test("Docker recovery refuses to stop a container whose task/plan labels do not 
     await h.markStartAttempted();
     const recovery = createDockerTaskExecutionRecoveryAdapter({
       processPort: fake.processPort,
+      processLifecycle: explicitTestProcessLifecycle(),
       executionJournal: h.journal
     });
     await assert.rejects(
@@ -1066,6 +1089,7 @@ test("Docker recovery does not touch containers when the recorded CLI process ca
     await h.markStartAttempted();
     const recovery = createDockerTaskExecutionRecoveryAdapter({
       processPort: fake.processPort,
+      processLifecycle: explicitTestProcessLifecycle(),
       executionJournal: h.journal,
       processLifecycle: {
         async terminateDockerCliProcess() {
