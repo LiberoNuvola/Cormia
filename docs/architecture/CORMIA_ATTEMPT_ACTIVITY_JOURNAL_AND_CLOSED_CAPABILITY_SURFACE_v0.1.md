@@ -1,6 +1,6 @@
 # Cormia Attempt Activity Journal and Closed Capability Surface v0.1
 
-**Status:** Gates B1, B2, B3 and B4 are implemented and C-06 qualified in the PR #15 candidate. Broader crash-boundary/cross-journal qualification (B5), capability closure and verifier authority remain unestablished.  
+**Status:** Gates B1–B4 are implemented and C-06 qualified in the PR #15 candidate. Gate B5 now has bounded append-failure, capacity/concurrency/idempotency and Task Store–Activity Journal restart contracts C-06 qualified. Exhaustive process-kill-at-every-append/fsync-boundary tests and comprehensive adapter-journal cross-checks remain unestablished; capability closure and verifier authority are also still open.  
 **Reviewed source baseline:** PR #15 code/test head `70c85747f4c7b15005bc6348b6998b9d277c7068` (Broker lifecycle instrumentation at `1b083982447dbe6628f2d6e7e3c60c42419462a6`, per-plan activity namespace and retired-plan reuse regression at this head; B4 qualification runs are push `#52963762887` and pull_request `#52963768239`).  
 **Scope:** Cormia Project Supervisor, Project Runtime Registry, Plan–Execute Broker, task-worktree adapters, Docker test runner and host model-task composition.
 
@@ -252,7 +252,32 @@ C-06 qualification on B4 code/test head:
 - Ubuntu real Docker + Supervisor crash/restart: **PASS** in both events.
 - Native Windows container + Supervisor crash/restart: **PASS** in both events after the successful retry.
 
-B4 supplies Broker-boundary activity evidence only. It does not prove the adapter's underlying effects, absence of ambient I/O, whole-attempt completeness, semantic task completion or no-effect retry safety. B5 and Gates C–E remain separate requirements.
+B4 supplies Broker-boundary activity evidence only. It does not prove the adapter's underlying effects, absence of ambient I/O, whole-attempt completeness, semantic task completion or no-effect retry safety. Gate B5 adds bounded cross-journal/restart evidence described below; it does not change those limitations or enable retry.
+
+**B5 bounded failure/restart qualification implemented and C-06 qualified on test head `3b9e9f70e378f48fa7996fdd2dcbb0eab9f20f7c`.**
+
+The existing B5-scope contracts cover:
+
+- concurrent project-local appenders serializing sequence allocation under the Attempt Activity Journal lock;
+- capacity reservation for dispatch, settlement, reconciliation and attempt closure, including rejection before intent when capacity is exhausted;
+- idempotent replay of attempt-open, invocation-intent and reconciliation commands, plus rejection of conflicting event-ID reuse;
+- Supervisor failure handling for `attempt_opened`, `attempt_interrupted` and `attempt_closed` append failures;
+- Broker failure handling for invocation intent, dispatch, settlement and explicit unknown-classification appends.
+
+Two additional Supervisor/Task Store/Attempt Activity Journal restart tests were added:
+
+1. A durable `dispatched` activity survives task interruption. Startup records the Task Store interruption but refuses to close the activity attempt while the Broker activity is outstanding. After an explicit `activity_reconciled` record with `effectDisposition: unknown`, startup can close the administrative attempt; the task remains `recovery_required`, the unknown count remains one, and no retry is authorized.
+2. If the Task Store task's `manifestDigest` differs from the open Activity Journal attempt, startup fails closed and leaves the activity attempt open rather than synthesizing a matching outcome.
+
+C-06 qualification on the B5 test head:
+- push run [#52966387556](https://github.com/LiberoNuvola/Cormia/actions/runs/52966387556): **4/4 jobs passed**.
+- pull_request run [#52966392348](https://github.com/LiberoNuvola/Cormia/actions/runs/52966392348): **4/4 jobs passed**.
+- Linux contracts: **206/206 passed**, 0 failed, 0 skipped in both events.
+- Windows contracts: **206/206 passed**, 0 failed, 0 skipped in both events.
+- Ubuntu real Docker + Supervisor crash/restart: **PASS** in both events.
+- Native Windows container + Supervisor crash/restart: **PASS** in both events.
+
+**Qualification boundary:** these tests verify durable API-level append failures, journal replay/capacity behavior and Supervisor restart reconciliation while the host OS/filesystem remain available. The two new cross-journal tests seed the persisted Broker activity trace through the same host journal contract; they do not execute a real Broker adapter inside the Supervisor fixture. Broker adapter dispatch/failure ordering remains covered by the dedicated Broker tests. This does not simulate abrupt process termination in the middle of every physical `writeFile`/`fsync` sequence, kernel crash, power loss or filesystem corruption; nor does it comprehensively reconcile every Effect Journal/Docker Journal state against every Activity Journal state. Those remain separate qualification work. `unknown` remains unknown and is not a no-effect or retry-safe result.
 
 The minimum ordering for B3/B4 is:
 
@@ -266,7 +291,7 @@ The journal must reserve capacity for the required dispatch and terminal records
 
 **Still unavailable:** current Supervisor/Registry composition does not expose a qualified `executorArtifactDigest` or immutable `capabilityCatalogDigest`. Gate B events therefore cannot justify a positive no-effect/retry verdict even after instrumentation. Gate C must introduce and qualify those host-generated identities and close the capability surface. Until then, the attempt journal is evidence of activity observed through its recording boundary only.
 
-**Implementation gate status:** (B1) durable journal candidate implemented and C-06 qualified; (B2) shared host-side instance wiring implemented and C-06 qualified; (B3) Supervisor open/interruption/close events implemented and C-06 qualified; (B4) Broker intent/dispatched/settled/unknown-classification events implemented and C-06 qualified; (B5) broader crash-at-each-append-boundary, concurrent append/capacity-exhaustion, duplicate/idempotency and cross-journal mismatch qualification remains open. No retry or completion verifier is enabled by these changes.
+**Implementation gate status:** (B1) durable journal candidate implemented and C-06 qualified; (B2) shared host-side instance wiring implemented and C-06 qualified; (B3) Supervisor open/interruption/close events implemented and C-06 qualified; (B4) Broker intent/dispatched/settled/unknown-classification events implemented and C-06 qualified; (B5) bounded concurrent append/capacity/idempotency, Supervisor/Broker append-failure contracts and Task Store–Activity Journal restart/mismatch tests are C-06 qualified. Destructive termination at every physical append/fsync boundary and comprehensive cross-checks against all adapter journals remain open. No retry or completion verifier is enabled by these changes.
 
 ### Gate C — qualify capability closure
 
@@ -300,11 +325,11 @@ Only after these tests and the host-specific isolation qualification pass may a 
 
 Gate A remains corrected and tested in the PR #15 candidate: the `workspace.create` write-ahead intent precedes missing-parent creation, and interruption leaves the pending intent available for reconciliation. The later `safe_to_retry` classification is not a no-effect verdict because the parent directory may remain.
 
-Gate B now includes five partial prerequisites: (1) attempt binding is implemented and tested—the Supervisor forwards its claimed attempt to plan execution, and the Runtime Registry rejects an explicitly mismatched attempt before dispatch; (2) B1 durable Attempt Activity Journal candidate is implemented and C-06 qualified; (3) B2 passes the same project-bound instance through Broker and Supervisor host composition and checks reference identity at Supervisor construction; (4) B3 records Supervisor attempt-open/interruption/close lifecycle events and reconciles open lifecycle attempts only from matching Task Store event history; (5) B4 records Broker step intent, adapter entry, return/throw settlement and an explicit unknown effect disposition. B3 and B4 are C-06 qualified, but their evidence remains bounded to the Supervisor and Broker recording boundaries; B5 and capability closure remain open. The Project Task Store remains a separate task-transition journal.
+Gate B now includes the attempt-binding prerequisite and five journal gates: (1) B1 durable Attempt Activity Journal candidate; (2) B2 same project-bound instance wiring through Broker and Supervisor; (3) B3 Supervisor open/interruption/close lifecycle; (4) B4 Broker intent/dispatch/settlement/unknown-classification lifecycle; and (5) B5 bounded failure, capacity/concurrency/idempotency and Task Store–Activity Journal restart/mismatch qualification. These remain bounded recording-boundary claims, not whole-attempt completeness. The Project Task Store remains a separate task-transition journal. Capability closure is not established.
 
 The whole-attempt verifier remains unconfigured. Neither this attempt-binding correction nor the existing filesystem/Docker journals establish closed-world coverage; automatic retry and positive no-effect claims remain fail-closed.
 
-**Immediate next engineering item:** B5—qualify interruption/crash at each Supervisor and Broker append boundary, concurrent appends, capacity reservations/exhaustion, idempotency/duplicate events, and cross-journal mismatch/restart reconciliation. Gate C must still establish a sealed capability catalog and a genuinely closed execution boundary; Gates D–E must integrate adapter-specific effect evidence and qualify a bounded workload with an independent verifier. Continue to treat the directory receipt as composite adapter evidence, not proof that arbitrary process filesystem activity is fully mediated. Do not enable automatic retry or promote this candidate into Host Authority.
+**Immediate next engineering item:** close the remaining B5 evidence gaps with destructive worker-process termination at the physical append/fsync boundaries and explicit Task Worktree Effect Journal/Docker Task Execution Journal cross-checks under the recovery fence. Then Gate C must establish a sealed capability catalog and a genuinely closed execution boundary; Gates D–E must integrate adapter-specific effect evidence and qualify a bounded workload with an independent verifier. Continue to treat the directory receipt as composite adapter evidence, not proof that arbitrary process filesystem activity is fully mediated. Do not enable automatic retry or promote this candidate into Host Authority.
 
 ## 8. Explicit non-decisions
 
