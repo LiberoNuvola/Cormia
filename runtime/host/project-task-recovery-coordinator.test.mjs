@@ -592,3 +592,29 @@ test("Docker execution history prevents safe_to_retry even when the filesystem j
     await h.cleanup();
   }
 });
+
+
+test("a no_external_effects checkpoint cannot authorize retry without current-attempt coverage", async () => {
+  const h = await makeHarness({ checkpointBoundary: "no_external_effects" });
+  try {
+    const coordinator = makeCoordinator(h);
+    const inspected = await coordinator.inspectRecovery({ taskRef: TASK_REF });
+    assert.equal(inspected.effects.effectCount, 0);
+    assert.equal(inspected.dockerExecutionCount, 0);
+    assert.equal(inspected.decisionReadiness.safe_to_retry.status, "not_established");
+    assert.equal(
+      inspected.decisionReadiness.safe_to_retry.reasonCode,
+      "NO_EFFECT_ATTEMPT_VERIFIER_REQUIRED"
+    );
+
+    const before = await h.taskStore.read();
+    await assert.rejects(
+      coordinator.resolveRecovery(decisionCommand(before, "safe_to_retry")),
+      error => error.code === "PROJECT_TASK_RECOVERY_ATTEMPT_COVERAGE_VERIFIER_REQUIRED"
+    );
+    assert.equal((await h.taskStore.read()).revision, before.revision);
+    assert.equal(h.releaseCount, 1);
+  } finally {
+    await h.cleanup();
+  }
+});
