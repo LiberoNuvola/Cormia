@@ -283,14 +283,13 @@ function createDockerApiFaultProxy({
       });
       if (!clientSocket.destroyed) {
         clientSocket.end(
-          "HTTP/1.1 502 Bad Gateway\\r\\n" +
-          "Connection: close\\r\\n" +
-          "Content-Length: 0\\r\\n\\r\\n"
+          "HTTP/1.1 502 Bad Gateway\r\n" +
+          "Connection: close\r\n" +
+          "Content-Length: 0\r\n\r\n"
         );
       }
     });
 
-    if (head.length > 0) upstreamRequest.write(head);
     upstreamRequest.end();
   });
 
