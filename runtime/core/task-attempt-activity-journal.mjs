@@ -372,6 +372,12 @@ function replay(events, projectRef) {
           (activity.dispatched && event.dispatchStatus !== "dispatched")) {
         throw new TaskAttemptActivityJournalCorruptionError("Activity reconciliation transition is invalid.");
       }
+      if (!activity.dispatched && !activity.settled &&
+          event.dispatchStatus !== "unknown" && event.evidenceRefs.length < 1) {
+        throw new TaskAttemptActivityJournalCorruptionError(
+          "A reconciled dispatch status without a dispatch receipt requires evidence."
+        );
+      }
       activity.reconciliation = event;
     }
   }
@@ -434,7 +440,11 @@ function snapshotOf(projectRef, events) {
     });
   });
   const outstandingActivities = [];
+  let unknownEffectDispositionCount = 0;
   for (const activity of state.activities.values()) {
+    if (!activity.reconciliation || activity.reconciliation.effectDisposition === "unknown") {
+      unknownEffectDispositionCount += 1;
+    }
     if (!activity.reconciliation) {
       outstandingActivities.push(Object.freeze({
         activityRef: activity.intent.activityRef,
@@ -451,6 +461,7 @@ function snapshotOf(projectRef, events) {
     eventCount: state.revision,
     lastEventDigest: state.lastEventDigest,
     outstandingActivityCount: outstandingActivities.length,
+    unknownEffectDispositionCount,
     attempts: Object.freeze(attempts),
     outstandingActivities: Object.freeze(outstandingActivities)
   });
@@ -1010,6 +1021,13 @@ export function createTaskAttemptActivityJournal({
           throw new TaskAttemptActivityJournalError(
             "Activity reconciliation requires settlement or an interrupted attempt.",
             "TASK_ACTIVITY_RECONCILIATION_NOT_ALLOWED"
+          );
+        }
+        if (!activity.dispatched && !activity.settled &&
+            command.dispatchStatus !== "unknown" && command.evidenceRefs.length < 1) {
+          throw new TaskAttemptActivityJournalError(
+            "A reconciled dispatch status without a dispatch receipt requires evidence.",
+            "TASK_ACTIVITY_DISPATCH_RECONCILIATION_EVIDENCE_REQUIRED"
           );
         }
         return appendWhileLocked(command, loaded, "activity_reconciled", candidate);
