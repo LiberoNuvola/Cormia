@@ -58,6 +58,8 @@ async function makeHarness({
   requestedOperations = ["workspace.list", "workspace.read"],
   expiresAt = null,
   writePolicy = null,
+  writePolicySequence = null,
+  enableEffectJournal = false,
   executionProfiles = undefined,
   testRunner = undefined,
   testRunnerFactory = undefined,
@@ -145,17 +147,22 @@ async function makeHarness({
       return policies[index];
     }
   };
-  const writePolicyProvider = writePolicy === null ? undefined : {
+  const writePolicies = writePolicySequence ?? [writePolicy];
+  let writePolicyReadCount = 0;
+  const writePolicyProvider = writePolicy === null && writePolicySequence === null ? undefined : {
     resolveVerifiedWritePolicy({ taskRef }) {
+      const index = Math.min(writePolicyReadCount, writePolicies.length - 1);
+      const selectedPolicy = writePolicies[index];
+      writePolicyReadCount += 1;
       return {
         taskRef,
         manifestDigest: MANIFEST_DIGEST,
-        creatableFiles: [...writePolicy.creatableFiles],
-        replaceableFiles: [...writePolicy.replaceableFiles]
+        creatableFiles: [...selectedPolicy.creatableFiles],
+        replaceableFiles: [...selectedPolicy.replaceableFiles]
       };
     }
   };
-  const effectJournal = writePolicyProvider === undefined ? undefined :
+  const effectJournal = writePolicyProvider === undefined && !enableEffectJournal ? undefined :
     createTaskWorktreeEffectJournal({
       journalPath: path.join(tempRoot, "effects", "task-worktree-effects.ndjson"),
       projectRef: PROJECT_REF,
@@ -1120,6 +1127,70 @@ test("host composition exposes the explicitly paired recovery adapter for a cust
     });
     assert.equal(result.projectRef, PROJECT_REF);
     assert.equal(result.reconciledCount, 0);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+
+test("effect recovery remains composed when new workspace writes are disabled", async () => {
+  const h = await makeHarness({
+    requestedOperations: ["workspace.list", "workspace.read"],
+    enableEffectJournal: true
+  });
+  try {
+    assert.equal(h.composition.operationIds.includes("workspace.create"), false);
+    assert.equal(h.composition.operationIds.includes("workspace.replace"), false);
+    assert.equal(h.composition.effectRecovery.contractVersion, "cormia.task-worktree-effect-recovery/0.1");
+    assert.equal(typeof h.composition.effectRecovery.reconcileTaskEffects, "function");
+    const result = await h.composition.effectRecovery.reconcileTaskEffects({ taskRef: TASK_REF });
+    assert.equal(result.projectRef, PROJECT_REF);
+    assert.equal(result.taskRef, TASK_REF);
+    assert.equal(result.reconciledCount, 0);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("workspace create rechecks the verified write policy after acquiring the path lock", async () => {
+  const allowed = {
+    creatableFiles: ["generated/policy-race.mjs"],
+    replaceableFiles: []
+  };
+  const revoked = {
+    creatableFiles: [],
+    replaceableFiles: []
+  };
+  const h = await makeHarness({
+    requestedOperations: ["workspace.create"],
+    writePolicySequence: [allowed, allowed, revoked]
+  });
+  try {
+    await h.composition.prepareTaskWorkspace({ taskRef: TASK_REF });
+    const prepared = await h.composition.runtime.preparePlan({
+      taskRef: TASK_REF,
+      proposal: {
+        contractVersion: PLAN_PROPOSAL_CONTRACT_VERSION,
+        steps: [{
+          operation: "workspace.create",
+          relativePath: "generated/policy-race.mjs",
+          input: {
+            path: "generated/policy-race.mjs",
+            content: "export const policy = 'allowed';\\n"
+          }
+        }]
+      }
+    });
+    assert.equal(prepared.accepted, true);
+    const executed = await h.composition.runtime.executePlan({
+      taskRef: TASK_REF,
+      planRef: prepared.planRef,
+      expectedPlanDigest: prepared.planDigest
+    });
+    assert.equal(executed.executed, false);
+    assert.equal(executed.reason, "TASK_WORKSPACE_CREATE_NOT_ALLOWLISTED");
+    assert.equal(h.writePolicyReadCount, 3,
+      "policy is re-resolved during planning, before execution and again inside the path lock");
   } finally {
     await h.cleanup();
   }
