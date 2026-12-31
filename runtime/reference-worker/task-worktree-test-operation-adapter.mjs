@@ -189,12 +189,14 @@ function boundedAppend(current, chunk, maximum) {
 export function createDockerTaskWorktreeTestRunner({
   dockerExecutable = "docker",
   dockerContext = "default",
+  detached = false,
   stopGraceMs = 2_000,
   processPort,
   executionJournal
 } = {}) {
   if (!isText(dockerExecutable, 2_048) ||
       !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(dockerContext) ||
+      typeof detached !== "boolean" ||
       !Number.isSafeInteger(stopGraceMs) || stopGraceMs < 100 || stopGraceMs > 10_000) {
     throw new TypeError("Docker runner host configuration is invalid.");
   }
@@ -378,7 +380,7 @@ export function createDockerTaskWorktreeTestRunner({
 
     const args = [
       "--context", dockerContext,
-      "run", "--pull=never",
+      "run", ...(detached ? ["--detach"] : []), "--pull=never",
       "--name", containerName,
       ...Object.entries(expectedLabels).flatMap(([key, value]) => ["--label", key + "=" + value]),
       "--network", "none",
