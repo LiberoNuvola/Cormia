@@ -369,9 +369,9 @@ async function workerMode() {
   const runner = createDockerTaskWorktreeTestRunner({
     executionJournal: journal,
     dockerContext: process.env.CORMIA_DOCKER_FAULT_CONTEXT ?? "default",
-    // Detached run skips attach streaming. Disable signal proxy so recovery can
-    // terminate only docker.exe/docker without implicitly killing the container.
-    detached: true,
+    // Foreground CLI remains alive while the test container executes. The
+    // smoke kills this worker only after proving the container is running;
+    // signal proxy is disabled so that recovery must stop the daemon-side effect.
     sigProxy: false
   });
   await runner.run({
