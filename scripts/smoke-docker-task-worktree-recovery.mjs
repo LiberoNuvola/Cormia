@@ -264,8 +264,10 @@ function createDockerApiFaultProxy({
         if (!server.listening) return resolve();
         server.close(() => resolve());
       });
+      server.closeAllConnections?.();
       for (const socket of activeSockets) socket.destroy();
-      await closed;
+      await Promise.race([closed, delay(5_000)]);
+      server.unref();
       await rm(socketPath, { force: true });
       await traceQueue;
     }
@@ -450,6 +452,7 @@ async function mainMode() {
   let worker;
   let recoveryProcess;
   let faultProxy;
+  let observedExecution = null;
   let cleanupSafe = false;
   try {
     await mkdir(dockerConfigPath, { recursive: true });
@@ -500,7 +503,6 @@ async function mainMode() {
     worker.stderr.on("data", chunk => { workerError += chunk; });
 
     const deadline = Date.now() + TIMEOUT_MS;
-    let observedExecution = null;
     let running = false;
     let startAcknowledgement = null;
     while (Date.now() < deadline) {
@@ -657,6 +659,24 @@ async function mainMode() {
       try { recoveryProcess.kill(); } catch {}
       await waitForClose(recoveryProcess, 5000).catch(() => {});
     }
+    if (!cleanupSafe && observedExecution?.cliStarted) {
+      try {
+        const recovery = createDockerTaskExecutionRecoveryAdapter({
+          executionJournal: journal,
+          dockerContext: FAULT_CONTEXT,
+          stopGraceMs: 2_000
+        });
+        // Failure-path cleanup is still proof-gated and scoped to this one
+        // execution label. A second pass handles the intentionally stale
+        // first list response if the daemon accepted the start request.
+        await recovery.reconcileTaskExecutions({ taskRef: TASK_REF, attempt: 1 });
+        if ((await journal.listPending({ taskRef: TASK_REF, attempt: 1 })).length > 0) {
+          await recovery.reconcileTaskExecutions({ taskRef: TASK_REF, attempt: 1 });
+        }
+      } catch (error) {
+        console.error("[C-06 failure cleanup] blocked:", error.code ?? error.name, error.message);
+      }
+    }
     if (!cleanupSafe) cleanupSafe = (await journal.listPending().catch(() => [null])).length === 0;
     if (faultProxy) await faultProxy.close().catch(() => {});
     if (cleanupSafe) {
@@ -680,7 +700,8 @@ if (process.argv[2] === "--worker") {
   });
 } else {
   mainMode().catch(error => {
-    console.error("[C-06 real Docker crash/restart] FAILED:", error.code ?? error.name, error.message);
-    process.exitCode = 1;
+    const message = "[C-06 real Docker crash/restart] FAILED: " +
+      (error.code ?? error.name) + " " + error.message + "\\n";
+    process.stderr.write(message, () => process.exit(1));
   });
 }
