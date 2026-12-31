@@ -443,7 +443,7 @@ async function acquireLock(lockPath, timeoutMs) {
   }
 }
 
-async function readEventsUnlocked(journalPath, projectRef) {
+async function readEventsUnlocked(journalPath, projectRef, maxEvents = MAX_EVENTS) {
   const exists = await assertSafeFile(journalPath);
   if (!exists) return [];
   const bytes = await readFile(journalPath);
@@ -458,7 +458,7 @@ async function readEventsUnlocked(journalPath, projectRef) {
     throw new DockerTaskExecutionJournalCorruptionError("Docker execution journal tail is malformed.");
   }
   lines.pop();
-  if (lines.length > MAX_EVENTS) {
+  if (lines.length > maxEvents) {
     throw new DockerTaskExecutionJournalError(
       "Docker execution journal event cap reached.", "DOCKER_EXECUTION_JOURNAL_CAPACITY_REACHED"
     );
@@ -485,16 +485,19 @@ export function createDockerTaskExecutionJournal({
   projectRef,
   clock = () => new Date(),
   idFactory = randomUUID,
-  lockTimeoutMs = DEFAULT_LOCK_TIMEOUT_MS
+  lockTimeoutMs = DEFAULT_LOCK_TIMEOUT_MS,
+  maxEvents = MAX_EVENTS
 } = {}) {
   if (typeof journalPath !== "string" || !path.isAbsolute(journalPath) ||
       !isText(projectRef, 512) ||
       typeof clock !== "function" || typeof idFactory !== "function" ||
-      !Number.isSafeInteger(lockTimeoutMs) || lockTimeoutMs < 100 || lockTimeoutMs > 30_000) {
+      !Number.isSafeInteger(lockTimeoutMs) || lockTimeoutMs < 100 || lockTimeoutMs > 30_000 ||
+      !Number.isSafeInteger(maxEvents) || maxEvents < 6 || maxEvents > MAX_EVENTS) {
     throw new TypeError("Docker task execution journal host configuration is invalid.");
   }
   const absolutePath = path.resolve(journalPath);
   const lockPath = absolutePath + ".lock";
+  const eventLimit = maxEvents;
 
   async function withLock(callback) {
     await ensureDirectory(absolutePath);
@@ -504,7 +507,7 @@ export function createDockerTaskExecutionJournal({
   }
 
   async function loadUnlocked() {
-    const events = await readEventsUnlocked(absolutePath, projectRef);
+    const events = await readEventsUnlocked(absolutePath, projectRef, eventLimit);
     return { events, state: replay(events, projectRef) };
   }
 
@@ -543,7 +546,7 @@ export function createDockerTaskExecutionJournal({
     // eventId uniqueness and all lifecycle transitions before the append.
     const nextEvents = [...loaded.events, event];
     const nextState = replay(nextEvents, projectRef);
-    if (nextEvents.length + reservedClosureEvents(nextState) > MAX_EVENTS) {
+    if (nextEvents.length + reservedClosureEvents(nextState) > eventLimit) {
       throw new DockerTaskExecutionJournalError(
         "Docker journal cannot admit this event while preserving capacity for all active execution receipts.",
         "DOCKER_EXECUTION_JOURNAL_CAPACITY_REACHED"
