@@ -60,7 +60,11 @@ async function makeHarness({
   writePolicy = null,
   executionProfiles = undefined,
   testRunner = undefined,
-  enableDockerExecutionJournal = false
+  enableDockerExecutionJournal = false,
+  dockerExecutionRecovery = undefined,
+  dockerExecutable = "docker",
+  dockerContext = "default",
+  dockerStopGraceMs = 2_000
 } = {}) {
   const tempRoot = await mkdtemp(path.join(os.tmpdir(), "cormia-host-task-runtime-"));
   const repositoryPath = path.join(tempRoot, "repository");
@@ -216,6 +220,10 @@ async function makeHarness({
       ...(testRunner === undefined ? {} : { testRunner })
     }),
     ...(dockerExecutionJournal === undefined ? {} : { dockerExecutionJournal }),
+    ...(dockerExecutionRecovery === undefined ? {} : { dockerExecutionRecovery }),
+    dockerExecutable,
+    dockerContext,
+    dockerStopGraceMs,
     clock: () => new Date(NOW),
     idFactory: () => "plan:task-worktree-runtime-test"
   });
