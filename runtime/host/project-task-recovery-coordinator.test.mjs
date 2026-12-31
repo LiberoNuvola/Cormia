@@ -20,7 +20,8 @@ const NOW = new Date("2026-12-30T00:00:00.000Z");
 async function makeHarness({
   checkpointBoundary = null,
   maxAttempts = 3,
-  effectStates = []
+  effectStates = [],
+  queued = false
 } = {}) {
   const directory = await mkdtemp(path.join(os.tmpdir(), "cormia-task-recovery-"));
   const taskStore = createProjectTaskStore({
@@ -46,14 +47,16 @@ async function makeHarness({
     actorRef: "actor:operator",
     reasonCode: "operator_requested"
   });
-  await taskStore.claim({
-    taskRef: TASK_REF,
-    workerRef: "worker:recovery-test",
-    expectedRevision: revision++,
-    actorRef: "actor:supervisor",
-    reasonCode: "task_claimed"
-  });
-  if (checkpointBoundary !== null) {
+  if (!queued) {
+    await taskStore.claim({
+      taskRef: TASK_REF,
+      workerRef: "worker:recovery-test",
+      expectedRevision: revision++,
+      actorRef: "actor:supervisor",
+      reasonCode: "task_claimed"
+    });
+  }
+  if (!queued && checkpointBoundary !== null) {
     await taskStore.checkpoint({
       taskRef: TASK_REF,
       workerRef: "worker:recovery-test",
@@ -66,14 +69,16 @@ async function makeHarness({
       reasonCode: "checkpoint_written"
     });
   }
-  await taskStore.interrupt({
-    taskRef: TASK_REF,
-    workerRef: "worker:recovery-test",
-    attempt: 1,
-    expectedRevision: revision++,
-    actorRef: "actor:supervisor",
-    reasonCode: "worker_interrupted"
-  });
+  if (!queued) {
+    await taskStore.interrupt({
+      taskRef: TASK_REF,
+      workerRef: "worker:recovery-test",
+      attempt: 1,
+      expectedRevision: revision++,
+      actorRef: "actor:supervisor",
+      reasonCode: "worker_interrupted"
+    });
+  }
 
   let effectIndex = 0;
   for (const state of effectStates) {
@@ -437,6 +442,51 @@ test("blocked recovery with 256 effects persists one aggregate journal-snapshot 
       reference.startsWith("task-effect:sha256:")
     ), false);
     assert.equal(h.releaseCount, 1);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+
+test("recovery inspection accepts a legitimately queued task at attempt zero", async () => {
+  const h = await makeHarness({ queued: true });
+  try {
+    const coordinator = makeCoordinator(h);
+    const inspected = await coordinator.inspectRecovery({ taskRef: TASK_REF });
+    assert.equal(inspected.taskState, "queued");
+    assert.equal(inspected.attempt, 0);
+    assert.equal(inspected.decisionReadiness.safe_to_retry.status, "not_established");
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("recovery coordinator releases a raw acquired fence even when its lease shape is invalid", async () => {
+  const h = await makeHarness();
+  let releaseCount = 0;
+  try {
+    const provider = Object.freeze({
+      contractVersion: "cormia.task-recovery-execution-fence/0.1",
+      projectRef: PROJECT_REF,
+      async acquireTaskRecoveryFence() {
+        return {
+          contractVersion: "cormia.task-recovery-execution-fence-lease/0.1",
+          projectRef: "project:wrong",
+          taskRef: TASK_REF,
+          attempt: 1,
+          quiescent: true,
+          evidenceRef: "evidence:malformed-fence",
+          async release() { releaseCount += 1; }
+        };
+      }
+    });
+    const coordinator = makeCoordinator(h, { executionFenceProvider: provider });
+    const before = await h.taskStore.read();
+    await assert.rejects(
+      coordinator.resolveRecovery(decisionCommand(before, "blocked")),
+      error => error.code === "PROJECT_TASK_RECOVERY_FENCE_INVALID"
+    );
+    assert.equal(releaseCount, 1);
   } finally {
     await h.cleanup();
   }
