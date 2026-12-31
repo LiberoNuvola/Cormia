@@ -1,4 +1,5 @@
 import test from "node:test";
+import { renameSync } from "node:fs";
 import assert from "node:assert/strict";
 import { execFile as execFileCallback } from "node:child_process";
 import { promisify } from "node:util";
@@ -572,3 +573,52 @@ test("host reconciliation blocks unreadable/symlinked targets rather than treati
   }
 });
 
+
+
+test("workspace.create preserves an atomically replaced target when the lease is lost after sync", async t => {
+  const f = await fixture();
+  const targetPath = path.join(f.workspace.rootPath, "src", "lease-race.mjs");
+  const replacementPath = path.join(f.workspace.rootPath, "src", "lease-race-replacement.tmp");
+  const replacementContent = "export const writer = 'external';\\n";
+  try {
+    await writeFile(replacementPath, replacementContent, "utf8");
+    const input = f.adapters["workspace.create"].validateInput(
+      { path: "src/lease-race.mjs", content: "export const writer = 'cormia';\\n" },
+      planContext("workspace.create", "src/lease-race.mjs")
+    );
+    let checks = 0;
+    let replacementError = null;
+    await assert.rejects(
+      f.adapters["workspace.create"].execute(executeContext("workspace.create", input, {
+        assertResourceActive() {
+          checks += 1;
+          if (checks === 7) {
+            try {
+              // Replace the public pathname while the writer still owns an
+              // open handle to the original inode, then revoke its lease.
+              renameSync(replacementPath, targetPath);
+            } catch (error) {
+              replacementError = error;
+            }
+            throw new Error("lease lost after file sync");
+          }
+        }
+      })),
+      error => error.code === "TASK_WORKSPACE_RESOURCE_LEASE_LOST"
+    );
+
+    if (replacementError) {
+      if (process.platform === "win32" &&
+          ["EPERM", "EACCES", "EBUSY"].includes(replacementError.code)) {
+        t.skip("Host filesystem does not permit replacing an open file pathname");
+        return;
+      }
+      throw replacementError;
+    }
+    assert.equal(checks, 7);
+    assert.equal(await readFile(targetPath, "utf8"), replacementContent,
+      "cleanup must not unlink the other process's replacement");
+  } finally {
+    await f.cleanup();
+  }
+});
