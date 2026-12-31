@@ -159,7 +159,32 @@ The existing journal event remains a composite file-operation receipt, not a dir
 
 ### Gate B — instrument Supervisor and Broker boundaries
 
-Add attempt-open/interruption/close events at the Supervisor boundary. Add write-ahead invocation and terminal activity events at the Broker adapter-dispatch boundary. Keep adapter-specific receipts as separate evidence and bind every event to the attempt, plan and step.
+**Source audit on the PR #15 follow-up branch (2026-12-31).**
+
+The source confirms two distinct recording boundaries:
+
+1. **Supervisor attempt boundary —** `project-supervisor.mjs` claims the task through the durable Task Store and then calls the fixed `taskExecutor.executeTask(runnerContext)`. It records a Task Store interruption when the executor throws, and persists completed/failed/blocked outcomes through the Task Store. It does not currently append a durable `attempt_opened`, `attempt_interrupted` or `attempt_closed` activity event.
+2. **Broker adapter boundary —** `plan-execute-capability-broker.mjs` validates the plan, revalidates the task projection and authorization, checks the resource lease immediately before dispatch, increments `dispatchedStepCount`, and calls `step.adapter.execute(...)`. The counter and Broker plan state are process-local; there is no durable write-ahead invocation record or terminal activity receipt.
+
+The Runtime Registry's `activeTaskOperations` map and task-recovery fence are also in-process coordination state, not a durable activity ledger. The Project Task Store is deliberately separate: its event schema and reducer accept task lifecycle transitions (claim, checkpoint, interrupt, completion, failure, block and recovery), not arbitrary adapter activity. Do not widen that event vocabulary or use Task Store revisions as a substitute for per-invocation receipts.
+
+**Attempt-binding prerequisite implemented in this branch.** The Supervisor already passed `task.attempt` to `prepareTaskPlan`, but previously omitted it from `executeTaskPlan`. The Supervisor now passes the same attempt on execution, and the Runtime Registry accepts that optional field and rejects an execution request when it differs from the attempt stored in the prepared plan binding. Tests assert propagation and prove that a plan prepared for attempt 1 is not dispatched when invoked as attempt 2. This binds the plan-execution request to the Supervisor's current attempt; it does **not** create durable activity evidence.
+
+**Required shared integration.** Create one host-owned Attempt Activity Journal instance per project and pass the same project-bound port to both the Supervisor registration and that project's Broker. The host composition path must preserve this identity when it binds Project Runtime recovery ports to Project Task Stores. The port must not be model-facing, must validate the exact project/task/attempt identity, and must expose a hash-validated snapshot. A journal passed only to the Supervisor or only to the Broker would leave a blind spot.
+
+The minimum ordering is:
+
+- Supervisor persists the Task Store claim, then appends `attempt_opened` with `projectRef`, `taskRef`, `manifestDigest`, `attempt` and `workerRef`, before invoking the task executor. If this append fails, the executor must not run; the claimed task must remain recoverable and no automatic requeue is permitted.
+- Broker appends `capability_invocation_intended` after the final authorization and lease checks but before calling the adapter. The record binds the attempt, plan reference/digest, step reference and operation.
+- Broker records dispatch evidence only after control has crossed into the adapter call. It then appends a typed settled/returned-or-threw observation. If the adapter call may have started but a later journal append fails, the intent remains unresolved; never reinterpret the missing terminal event as “not dispatched”.
+- Supervisor appends `attempt_interrupted` after recording interruption, or leaves the attempt explicitly open if either write cannot be completed. It appends `attempt_closed` only after the corresponding Task Store outcome has been durably committed.
+- If the Task Store outcome commits but the final activity append fails, the Task Store and activity journal disagree. That is an unresolved recovery state, not a completed coverage proof. A future verifier must detect and block this cross-journal mismatch.
+
+The journal must reserve capacity for the required dispatch and terminal records before admitting an invocation. It must use stable activity identities, idempotent duplicate handling, append-only sequence/digest validation and host-controlled locking. Keep filesystem and Docker receipts as adapter-specific journals referenced by identity/snapshot; do not flatten their distinct recovery semantics.
+
+**Still unavailable:** current Supervisor/Registry composition does not expose a qualified `executorArtifactDigest` or immutable `capabilityCatalogDigest`. Gate B events therefore cannot justify a positive no-effect/retry verdict even after instrumentation. Gate C must introduce and qualify those host-generated identities and close the capability surface. Until then, the attempt journal is evidence of activity observed through its recording boundary only.
+
+**Implementation steps remaining:** (B1) define and test the project-bound journal contract and durable store; (B2) wire the same instance through Project Runtime and Supervisor host composition; (B3) add Supervisor open/interruption/close events; (B4) add Broker write-ahead/dispatched/settled events; (B5) add crash, append-failure, capacity-exhaustion, duplicate and cross-journal mismatch tests. No retry or completion verifier is enabled by these changes.
 
 ### Gate C — qualify capability closure
 
