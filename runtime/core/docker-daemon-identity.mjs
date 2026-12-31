@@ -22,7 +22,7 @@ function isText(value, max = 2_048) {
     value.length > 0 &&
     value.trim() === value &&
     value.length <= max &&
-    !value.includes("\\0");
+    !value.includes("\0");
 }
 
 function exactDataObject(value, required) {
