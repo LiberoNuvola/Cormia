@@ -188,11 +188,13 @@ function boundedAppend(current, chunk, maximum) {
  */
 export function createDockerTaskWorktreeTestRunner({
   dockerExecutable = "docker",
+  dockerContext = "default",
   stopGraceMs = 2_000,
   processPort,
   executionJournal
 } = {}) {
   if (!isText(dockerExecutable, 2_048) ||
+      !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(dockerContext) ||
       !Number.isSafeInteger(stopGraceMs) || stopGraceMs < 100 || stopGraceMs > 10_000) {
     throw new TypeError("Docker runner host configuration is invalid.");
   }
@@ -225,7 +227,7 @@ export function createDockerTaskWorktreeTestRunner({
     let result;
     try {
       result = await executeFile(dockerExecutable, [
-        "--context", "default",
+        "--context", dockerContext,
         "inspect", "--type", "container", "--format", "{{json .}}",
         containerName
       ], {
@@ -263,7 +265,7 @@ export function createDockerTaskWorktreeTestRunner({
 
   async function listExecutionContainers(executionRef) {
     const result = await executeFile(dockerExecutable, [
-      "--context", "default", "ps", "--all", "--quiet", "--no-trunc",
+      "--context", dockerContext, "ps", "--all", "--quiet", "--no-trunc",
       "--filter", "label=cormia.execution-ref=" + executionRef
     ], {
       encoding: "utf8",
@@ -330,7 +332,7 @@ export function createDockerTaskWorktreeTestRunner({
     }
     try {
       await executeFile(dockerExecutable, [
-        "--context", "default", "image", "inspect", validated.imageDigest
+        "--context", dockerContext, "image", "inspect", validated.imageDigest
       ], {
         encoding: "utf8",
         timeout: 5_000,
@@ -375,7 +377,7 @@ export function createDockerTaskWorktreeTestRunner({
     });
 
     const args = [
-      "--context", "default",
+      "--context", dockerContext,
       "run", "--pull=never",
       "--name", containerName,
       ...Object.entries(expectedLabels).flatMap(([key, value]) => ["--label", key + "=" + value]),
@@ -446,7 +448,7 @@ export function createDockerTaskWorktreeTestRunner({
           if (container.State.Running) {
             try {
               await executeFile(dockerExecutable, [
-                "--context", "default", "stop",
+                "--context", dockerContext, "stop",
                 "--time", String(Math.max(1, Math.ceil(stopGraceMs / 1_000))),
                 containerName
               ], {
@@ -499,7 +501,7 @@ export function createDockerTaskWorktreeTestRunner({
           let removalStatus = "removed";
           try {
             await executeFile(dockerExecutable, [
-              "--context", "default", "rm", containerName
+              "--context", dockerContext, "rm", containerName
             ], {
               encoding: "utf8",
               timeout: 5_000,
@@ -634,12 +636,14 @@ export function createDockerTaskWorktreeTestRunner({
  */
 export function createDockerTaskExecutionRecoveryAdapter({
   dockerExecutable = "docker",
+  dockerContext = "default",
   stopGraceMs = 2_000,
   processPort,
   processLifecycle,
   executionJournal
 } = {}) {
   if (!isText(dockerExecutable, 2_048) ||
+      !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(dockerContext) ||
       !Number.isSafeInteger(stopGraceMs) || stopGraceMs < 100 || stopGraceMs > 10_000) {
     throw new TypeError("Docker execution recovery host configuration is invalid.");
   }
@@ -702,7 +706,7 @@ export function createDockerTaskExecutionRecoveryAdapter({
     let result;
     try {
       result = await executeFile(dockerExecutable, [
-        "--context", "default", "ps", "--all", "--quiet", "--no-trunc",
+        "--context", dockerContext, "ps", "--all", "--quiet", "--no-trunc",
         "--filter", "label=cormia.execution-ref=" + executionRef
       ], {
         encoding: "utf8",
@@ -721,7 +725,7 @@ export function createDockerTaskExecutionRecoveryAdapter({
     let result;
     try {
       result = await executeFile(dockerExecutable, [
-        "--context", "default", "inspect", "--type", "container",
+        "--context", dockerContext, "inspect", "--type", "container",
         "--format", "{{json .}}", containerId
       ], {
         encoding: "utf8",
@@ -774,7 +778,7 @@ export function createDockerTaskExecutionRecoveryAdapter({
     } else {
       try {
         await executeFile(dockerExecutable, [
-          "--context", "default", "rm", containerId
+          "--context", dockerContext, "rm", containerId
         ], {
           encoding: "utf8",
           timeout: 5_000,
@@ -859,6 +863,7 @@ export function createDockerTaskExecutionRecoveryAdapter({
           try {
             processResult = await processLifecyclePort.terminateDockerCliProcess({
               pid: execution.cliStarted.dockerCliPid,
+              contextName: dockerContext,
               executionRef,
               containerName: execution.intent.containerName,
               imageDigest: execution.intent.imageDigest,
@@ -986,7 +991,7 @@ export function createDockerTaskExecutionRecoveryAdapter({
         if (container.State.Running) {
           try {
             await executeFile(dockerExecutable, [
-              "--context", "default", "stop",
+              "--context", dockerContext, "stop",
               "--time", String(Math.max(1, Math.ceil(stopGraceMs / 1_000))),
               ids[0]
             ], {
