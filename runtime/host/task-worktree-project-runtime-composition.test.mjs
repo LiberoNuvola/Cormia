@@ -1163,7 +1163,7 @@ test("workspace create rechecks the verified write policy after acquiring the pa
     replaceableFiles: []
   };
   const h = await makeHarness({
-    requestedOperations: ["workspace.list", "workspace.create"],
+    requestedOperations: ["workspace.list", "workspace.read", "workspace.create"],
     writePolicySequence: [allowed, allowed, allowed, revoked]
   });
   try {
