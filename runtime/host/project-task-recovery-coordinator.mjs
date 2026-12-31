@@ -277,7 +277,7 @@ function collectEffectSnapshotEvidenceRef(projectRef, task, snapshot, effects) {
       state: item.state,
       terminalRecordDigest: item.terminal?.recordDigest ?? null
     }), "utf8");
-    effectSetHash.update("\\n", "utf8");
+    effectSetHash.update("\n", "utf8");
   }
   const binding = {
     schemaVersion: "cormia.task-effect-snapshot-evidence/0.1",
