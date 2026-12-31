@@ -15,6 +15,9 @@
  */
 
 import { createHash, randomUUID } from "node:crypto";
+import {
+  TASK_ATTEMPT_ACTIVITY_JOURNAL_CONTRACT_VERSION
+} from "./task-attempt-activity-journal.mjs";
 
 export const PLAN_PROPOSAL_CONTRACT_VERSION = "cormia.plan-proposal/0.1";
 export const PLAN_EXECUTE_BROKER_VERSION = "cormia.plan-execute-broker/0.1";
@@ -334,6 +337,7 @@ export function createPlanExecuteCapabilityBroker({
   resourceAdmissionProvider,
   resourceProvider,
   operationAdapters,
+  attemptActivityJournal,
   clock = () => new Date(),
   idFactory = randomUUID,
   maxSteps = DEFAULT_MAX_STEPS,
@@ -357,6 +361,21 @@ export function createPlanExecuteCapabilityBroker({
   if (resourceProvider !== undefined &&
       typeof resourceProvider.withLease !== "function") {
     throw new TypeError("resourceProvider.withLease must be callable when configured.");
+  }
+  if (attemptActivityJournal !== undefined &&
+      (attemptActivityJournal.contractVersion !== TASK_ATTEMPT_ACTIVITY_JOURNAL_CONTRACT_VERSION ||
+       typeof attemptActivityJournal.recordAttemptOpened !== "function" ||
+       typeof attemptActivityJournal.recordAttemptInterrupted !== "function" ||
+       typeof attemptActivityJournal.recordAttemptClosed !== "function" ||
+       typeof attemptActivityJournal.recordInvocationIntent !== "function" ||
+       typeof attemptActivityJournal.recordInvocationDispatched !== "function" ||
+       typeof attemptActivityJournal.recordInvocationSettled !== "function" ||
+       typeof attemptActivityJournal.recordActivityReconciliation !== "function" ||
+       typeof attemptActivityJournal.read !== "function" ||
+       typeof attemptActivityJournal.getAttempt !== "function" ||
+       typeof attemptActivityJournal.listOpenAttempts !== "function" ||
+       typeof attemptActivityJournal.listOutstandingActivities !== "function")) {
+    throw new TypeError("attemptActivityJournal must implement the host-owned Attempt Activity Journal contract.");
   }
   if (typeof clock !== "function" || typeof idFactory !== "function") {
     throw new TypeError("clock and idFactory must be trusted host functions.");
@@ -789,6 +808,7 @@ export function createPlanExecuteCapabilityBroker({
 
   return Object.freeze({
     contractVersion: PLAN_EXECUTE_BROKER_VERSION,
+    ...(attemptActivityJournal === undefined ? {} : { attemptActivityJournal }),
     preparePlan,
     executePlan,
     getPlanStatus,
