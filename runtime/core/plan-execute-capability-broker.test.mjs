@@ -917,19 +917,6 @@ test("B4 records intent before adapter entry, dispatch after entry, settlement a
   await withOpenedAttemptActivityJournal(async ({ journal, actorRef }) => {
     const order = [];
     const observed = observingAttemptActivityJournal(journal, order);
-    const { broker } = fixture({ attemptActivityJournal: observed, actorRef });
-    const prepared = await broker.preparePlan({
-      taskRef: "task:broker-test-1",
-      attempt: 1,
-      proposal: proposal([readStep()])
-    });
-    assert.equal(prepared.accepted, true);
-    const originalFixture = broker;
-    const statusBefore = originalFixture.getPlanStatus(prepared.planRef);
-    assert.equal(statusBefore.state, "READY");
-
-    // The default adapter is replaced by an explicit adapter so its entry is
-    // ordered against durable journal appends.
     const tracked = fixture({
       attemptActivityJournal: observed,
       actorRef,
@@ -949,18 +936,19 @@ test("B4 records intent before adapter entry, dispatch after entry, settlement a
       attempt: 1,
       proposal: proposal([readStep()])
     });
+    assert.equal(plan.accepted, true);
     const executed = await tracked.broker.executePlan({
       planRef: plan.planRef,
       expectedPlanDigest: plan.planDigest
     });
     assert.equal(executed.executed, true);
     assert.deepEqual(order, [
-      "adapter:entered",
       "journal:recordInvocationIntent",
+      "adapter:entered",
       "journal:recordInvocationDispatched",
       "journal:recordInvocationSettled",
       "journal:recordActivityReconciliation"
-    ].slice(1, 5));
+    ]);
     const attempt = await journal.getAttempt({ taskRef: "task:broker-test-1", attempt: 1 });
     assert.equal(attempt.activities.length, 1);
     assert.equal(attempt.activities[0].intent.planRef, plan.planRef);
@@ -1118,16 +1106,7 @@ test("B4 classifies every plan step and uses distinct stable activity references
 
 test("B4 refuses an unmapped adapter effect class before creating an executable plan", async () => {
   await withOpenedAttemptActivityJournal(async ({ journal, actorRef }) => {
-    const {broker}=fixture({
-      attemptActivityJournal:journal,
-      actorRef,
-      adapterOverrides: {
-        "workspace.read": undefined
-      }
-    });
-    // The operation registry remains validated as host-owned and does not
-    // accept undefined adapters; instead use a valid adapter under an
-    // operation whose effect class is not declared by this B4 profile.
+    // Use a valid adapter under an operation whose effect class is not declared by this B4 profile.
     const unsupported=fixture({
       attemptActivityJournal:journal,actorRef,
       adapterOverrides:{ "wallet.sign":{

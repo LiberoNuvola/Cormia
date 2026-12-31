@@ -70,7 +70,7 @@ function attemptActivityEffectClass(operation) {
   return effectClass;
 }
 
-export class PlanExecuteBrokerError extends Error {export class PlanExecuteBrokerError extends Error {
+export class PlanExecuteBrokerError extends Error {
   constructor(code) {
     super(code);
     this.name = "PlanExecuteBrokerError";
@@ -576,6 +576,9 @@ export function createPlanExecuteCapabilityBroker({
             stepIndex: index
           };
         }
+        const effectClass = attemptActivityJournal === undefined
+          ? null
+          : attemptActivityEffectClass(proposed.operation);
 
         let input;
         try {
@@ -612,9 +615,7 @@ export function createPlanExecuteCapabilityBroker({
         preparedSteps.push({
           stepRef: "step:" + (index + 1),
           operation: proposed.operation,
-          ...(attemptActivityJournal === undefined ? {} : {
-            effectClass: attemptActivityEffectClass(proposed.operation)
-          }),
+          ...(effectClass === null ? {} : { effectClass }),
           authorization: authorizationRequest(proposed),
           input,
           adapter
@@ -817,12 +818,23 @@ export function createPlanExecuteCapabilityBroker({
           // that did not cross into adapter code.
           dispatchedStepCount += 1;
           let adapterPromise;
-          let synchronousAdapterError = null;
+          let synchronousAdapterThrew = false;
+          let synchronousAdapterError;
           try {
             adapterPromise = step.adapter.execute(adapterContext);
           } catch (error) {
+            synchronousAdapterThrew = true;
             synchronousAdapterError = error;
           }
+          // Attach a rejection handler immediately after adapter entry so a
+          // fast rejection cannot become unhandled while the dispatch receipt
+          // is being durably appended.
+          const adapterObservation = synchronousAdapterThrew
+            ? Promise.resolve({ outcome: "threw", error: synchronousAdapterError })
+            : Promise.resolve(adapterPromise).then(
+              value => ({ outcome: "returned", value }),
+              error => ({ outcome: "threw", error })
+            );
 
           if (activity) {
             try {
@@ -835,9 +847,9 @@ export function createPlanExecuteCapabilityBroker({
                 reasonCode: "BROKER_CAPABILITY_INVOCATION_DISPATCHED"
               });
             } catch {
-              // The adapter may already be running. Drain its promise to avoid
-              // an unobserved rejection, but leave the durable intent open.
-              try { await adapterPromise; } catch {}
+              // The adapter may already be running. Drain its observed result
+              // but leave the durable intent open and unsettled.
+              await adapterObservation;
               throw new PlanExecuteBrokerError("ATTEMPT_ACTIVITY_DISPATCH_APPEND_FAILED");
             }
           }
@@ -860,6 +872,10 @@ export function createPlanExecuteCapabilityBroker({
             } catch {
               throw new PlanExecuteBrokerError("ATTEMPT_ACTIVITY_SETTLEMENT_APPEND_FAILED");
             }
+            // The Broker can record only that the invocation returned/threw;
+            // it has no independent evidence of the effect's disposition.
+            // Persist explicit unknown so the attempt can close without any
+            // no-effect assertion and the snapshot retains the unknown count.
             try {
               await attemptActivityJournal.recordActivityReconciliation({
                 taskRef: activity.taskRef,
@@ -877,18 +893,12 @@ export function createPlanExecuteCapabilityBroker({
             }
           }
 
-          if (synchronousAdapterError !== null) {
+          const observed = await adapterObservation;
+          if (observed.outcome === "threw") {
             await recordSettledAndUnknown("threw", null);
-            throw synchronousAdapterError;
+            throw observed.error;
           }
-
-          let adapterValue;
-          try {
-            adapterValue = await adapterPromise;
-          } catch (error) {
-            await recordSettledAndUnknown("threw", null);
-            throw error;
-          }
+          const adapterValue = observed.value;
 
           let normalizedResult;
           try {
