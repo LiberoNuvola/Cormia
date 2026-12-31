@@ -388,9 +388,12 @@ export function createPlanExecuteCapabilityBroker({
 
   function discardPreparedPlan(command) {
     if (!exactDataObject(command, ["taskRef", "planRef", "expectedPlanDigest"]) ||
-        !isText(command.taskRef, 256) ||
-        !isText(command.planRef, 256) ||
-        !isDigest(command.expectedPlanDigest)) {
+        typeof command.taskRef !== "string" || command.taskRef.trim() !== command.taskRef ||
+        command.taskRef.length < 1 || command.taskRef.length > 256 ||
+        typeof command.planRef !== "string" || command.planRef.trim() !== command.planRef ||
+        command.planRef.length < 1 || command.planRef.length > 256 ||
+        typeof command.expectedPlanDigest !== "string" ||
+        !DIGEST_PATTERN.test(command.expectedPlanDigest)) {
       return Object.freeze({ discarded: false, reason: "DISCARD_COMMAND_INVALID" });
     }
     const record = activePlan(command.planRef);
