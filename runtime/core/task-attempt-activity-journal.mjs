@@ -12,6 +12,9 @@ import { mkdir, lstat, open, readFile, unlink } from "node:fs/promises";
 import path from "node:path";
 import { TextDecoder } from "node:util";
 
+export const TASK_ATTEMPT_ACTIVITY_JOURNAL_CONTRACT_VERSION =
+  "cormia.task-attempt-activity-journal/0.1";
+
 const SCHEMA_VERSION = "0.1.0";
 const RECORD_TYPE = "cormia.core.task-attempt-activity";
 const DIGEST_PATTERN = /^sha256:[a-f0-9]{64}$/;
@@ -726,7 +729,7 @@ export function createTaskAttemptActivityJournal({
   }
 
   return Object.freeze({
-    contractVersion: "cormia.task-attempt-activity-journal/0.1",
+    contractVersion: TASK_ATTEMPT_ACTIVITY_JOURNAL_CONTRACT_VERSION,
     projectRef,
     journalPath: absolutePath,
 
