@@ -11,6 +11,7 @@ import { constants } from "node:fs";
 import { mkdir, lstat, open, readFile, unlink } from "node:fs/promises";
 import path from "node:path";
 import { TextDecoder } from "node:util";
+import { isDockerDaemonIdentity } from "./docker-daemon-identity.mjs";
 
 const SCHEMA_VERSION = "0.1.0";
 const RECORD_TYPE = "cormia.core.docker-task-execution";
@@ -116,7 +117,8 @@ function validateEvent(event, projectRef, sequence, previousDigest) {
   ];
   const optional = [
     "dockerCliPid", "containerId", "containerStatus", "exitCode", "signal",
-    "terminalReason", "resolution", "evidenceRef", "removalStatus"
+    "terminalReason", "resolution", "evidenceRef", "removalStatus",
+    "processStatus", "daemonIdentity"
   ];
   if (!exactDataObject(event, required, optional) ||
       event.schemaVersion !== SCHEMA_VERSION ||
@@ -138,6 +140,8 @@ function validateEvent(event, projectRef, sequence, previousDigest) {
       !Number.isFinite(Date.parse(event.occurredAt)) ||
       !isText(event.actorRef, 512) ||
       !isText(event.reasonCode, 128) ||
+      (Object.hasOwn(event, "daemonIdentity") &&
+        !isDockerDaemonIdentity(event.daemonIdentity)) ||
       event.previousEventDigest !== previousDigest ||
       event.recordDigest !== digestRecord(event)) {
     throw new DockerTaskExecutionJournalCorruptionError(
@@ -147,7 +151,9 @@ function validateEvent(event, projectRef, sequence, previousDigest) {
   }
 
   if (event.eventType === "execution_intended") {
-    if (!exactDataObject(event, required, optional.filter(key => key === "evidenceRef"))) {
+    if (!exactDataObject(event, required, optional.filter(key =>
+      key === "evidenceRef" || key === "daemonIdentity"
+    ))) {
       throw new DockerTaskExecutionJournalCorruptionError("Docker execution intent payload is invalid.");
     }
   } else if (event.eventType === "docker_cli_start_requested") {
@@ -158,6 +164,15 @@ function validateEvent(event, projectRef, sequence, previousDigest) {
     if (!exactDataObject(event, required, ["dockerCliPid"]) ||
         !Number.isSafeInteger(event.dockerCliPid) || event.dockerCliPid < 1) {
       throw new DockerTaskExecutionJournalCorruptionError("Docker CLI start payload is invalid.");
+    }
+  } else if (event.eventType === "docker_cli_reconciled") {
+    if (!exactDataObject(event, required, [
+      "dockerCliPid", "processStatus", "evidenceRef"
+    ]) ||
+        !Number.isSafeInteger(event.dockerCliPid) || event.dockerCliPid < 1 ||
+        !["already_exited", "terminated", "pid_reused"].includes(event.processStatus) ||
+        !isText(event.evidenceRef, 512)) {
+      throw new DockerTaskExecutionJournalCorruptionError("Docker CLI process reconciliation payload is invalid.");
     }
   } else if (event.eventType === "execution_terminal") {
     if (!exactDataObject(event, required, [
@@ -177,7 +192,11 @@ function validateEvent(event, projectRef, sequence, previousDigest) {
     ]) ||
         !(event.containerId === null || isContainerId(event.containerId)) ||
         !["created", "exited"].includes(event.containerStatus) ||
-        !["spawn_failed", "created_not_started", "stopped_after_crash", "already_exited"].includes(event.resolution) ||
+        ![
+          "spawn_failed", "created_not_started", "created_after_cli_exit",
+          "stopped_after_crash", "already_exited",
+          "stopped_after_cli_exit", "already_exited_after_cli_exit"
+        ].includes(event.resolution) ||
         !isText(event.evidenceRef, 512)) {
       throw new DockerTaskExecutionJournalCorruptionError("Docker execution reconciliation payload is invalid.");
     }
@@ -218,6 +237,7 @@ function replay(events, projectRef) {
         intent: event,
         startRequested: null,
         cliStarted: null,
+        cliReconciled: null,
         terminal: null,
         reconciled: null,
         removed: null
@@ -254,6 +274,12 @@ function replay(events, projectRef) {
         throw new DockerTaskExecutionJournalCorruptionError("Docker CLI start transition is invalid.");
       }
       current.cliStarted = event;
+    } else if (event.eventType === "docker_cli_reconciled") {
+      if (!current.cliStarted || current.cliReconciled || current.removed ||
+          current.cliStarted.dockerCliPid !== event.dockerCliPid) {
+        throw new DockerTaskExecutionJournalCorruptionError("Docker CLI process reconciliation transition is invalid.");
+      }
+      current.cliReconciled = event;
     } else if (event.eventType === "execution_terminal") {
       if (!current.cliStarted || current.terminal || current.reconciled || current.removed) {
         throw new DockerTaskExecutionJournalCorruptionError("Docker terminal transition is invalid.");
@@ -273,6 +299,20 @@ function replay(events, projectRef) {
            event.containerStatus !== "created" || event.containerId === null)) {
         throw new DockerTaskExecutionJournalCorruptionError(
           "A created container can only be reconciled as not started when its identity and durable start intent are observed."
+        );
+      }
+      if (event.resolution === "created_after_cli_exit" &&
+          (!current.startRequested || !current.cliStarted || !current.cliReconciled ||
+           event.containerStatus !== "created" || event.containerId === null)) {
+        throw new DockerTaskExecutionJournalCorruptionError(
+          "A created container after CLI launch requires durable process-exit reconciliation."
+        );
+      }
+      if (["stopped_after_cli_exit", "already_exited_after_cli_exit"].includes(event.resolution) &&
+          (!current.startRequested || !current.cliStarted || !current.cliReconciled ||
+           event.containerStatus !== "exited" || event.containerId === null)) {
+        throw new DockerTaskExecutionJournalCorruptionError(
+          "An exited container after CLI launch requires durable process-exit reconciliation."
         );
       }
       if (event.resolution === "spawn_failed" &&
@@ -310,6 +350,7 @@ function snapshotOf(projectRef, events) {
     intent: Object.freeze({ ...item.intent }),
     startRequested: item.startRequested ? Object.freeze({ ...item.startRequested }) : null,
     cliStarted: item.cliStarted ? Object.freeze({ ...item.cliStarted }) : null,
+    cliReconciled: item.cliReconciled ? Object.freeze({ ...item.cliReconciled }) : null,
     terminal: item.terminal ? Object.freeze({ ...item.terminal }) : null,
     reconciled: item.reconciled ? Object.freeze({ ...item.reconciled }) : null,
     removed: item.removed ? Object.freeze({ ...item.removed }) : null,
@@ -504,7 +545,7 @@ export function createDockerTaskExecutionJournal({
     async recordIntent(command) {
       if (!exactDataObject(command, [
         "executionRef", "taskRef", "manifestDigest", "attempt", "planRef",
-        "planDigest", "stepRef", "containerName", "imageDigest"
+        "planDigest", "stepRef", "containerName", "imageDigest", "daemonIdentity"
       ], ["eventId", "occurredAt", "actorRef", "reasonCode"]) ||
           !isText(command.executionRef, 128) ||
           !isText(command.taskRef, 256) ||
@@ -515,7 +556,8 @@ export function createDockerTaskExecutionJournal({
           !isText(command.stepRef, 128) ||
           !/^cormia-test-[a-f0-9-]{36}$/.test(command.containerName) ||
           !(typeof command.imageDigest === "string" &&
-            /^[A-Za-z0-9._/-]+@sha256:[a-f0-9]{64}$/.test(command.imageDigest))) {
+            /^[A-Za-z0-9._/-]+@sha256:[a-f0-9]{64}$/.test(command.imageDigest)) ||
+          !isDockerDaemonIdentity(command.daemonIdentity)) {
         throw new TypeError("Docker execution intent is invalid.");
       }
       return withLock(async () => {
@@ -527,7 +569,8 @@ export function createDockerTaskExecutionJournal({
             "taskRef", "manifestDigest", "attempt", "planRef", "planDigest",
             "stepRef", "containerName", "imageDigest"
           ];
-          if (fields.some(field => prior[field] !== command[field])) {
+          if (fields.some(field => prior[field] !== command[field]) ||
+              prior.daemonIdentity?.fingerprint !== command.daemonIdentity.fingerprint) {
             throw new DockerTaskExecutionJournalError(
               "executionRef was already used for a different intent.",
               "DOCKER_EXECUTION_IDEMPOTENCY_CONFLICT"
@@ -551,7 +594,8 @@ export function createDockerTaskExecutionJournal({
           planDigest: command.planDigest,
           stepRef: command.stepRef,
           containerName: command.containerName,
-          imageDigest: command.imageDigest
+          imageDigest: command.imageDigest,
+          daemonIdentity: command.daemonIdentity
         });
       });
     },
@@ -633,6 +677,60 @@ export function createDockerTaskExecutionJournal({
         });
       });
     },
+    async recordCliReconciled(command) {
+      if (!exactDataObject(command, [
+        "executionRef", "dockerCliPid", "processStatus", "evidenceRef"
+      ], ["eventId", "occurredAt", "actorRef", "reasonCode"]) ||
+          !isText(command.executionRef, 128) ||
+          !Number.isSafeInteger(command.dockerCliPid) || command.dockerCliPid < 1 ||
+          !["already_exited", "terminated", "pid_reused"].includes(command.processStatus) ||
+          !isText(command.evidenceRef, 512)) {
+        throw new TypeError("Docker CLI process reconciliation receipt is invalid.");
+      }
+      return withLock(async () => {
+        const loaded = await loadUnlocked();
+        const { current } = await intentFor(command.executionRef, loaded);
+        if (!current.cliStarted || current.cliStarted.dockerCliPid !== command.dockerCliPid) {
+          throw new DockerTaskExecutionJournalError(
+            "Docker CLI process reconciliation must match a durable start receipt.",
+            "DOCKER_EXECUTION_CLI_PROCESS_RECEIPT_REQUIRED"
+          );
+        }
+        if (current.cliReconciled) {
+          if (current.cliReconciled.dockerCliPid === command.dockerCliPid) {
+            // Any accepted processStatus is positive proof that the original
+            // process no longer owns this identity. Preserve the first durable
+            // observation; later recovery attempts are idempotent.
+            return Object.freeze({ appended: false, duplicate: true, event: current.cliReconciled });
+          }
+          throw new DockerTaskExecutionJournalError(
+            "Docker CLI process reconciliation refers to a different PID.",
+            "DOCKER_EXECUTION_CLI_PROCESS_ALREADY_RECONCILED"
+          );
+        }
+        if (current.removed) {
+          throw new DockerTaskExecutionJournalError(
+            "Docker CLI process cannot be reconciled after container cleanup.",
+            "DOCKER_EXECUTION_ALREADY_REMOVED"
+          );
+        }
+        const intent = current.intent;
+        return appendUnlocked(loaded, command, "docker_cli_reconciled", {
+          executionRef: intent.executionRef,
+          taskRef: intent.taskRef,
+          manifestDigest: intent.manifestDigest,
+          attempt: intent.attempt,
+          planRef: intent.planRef,
+          planDigest: intent.planDigest,
+          stepRef: intent.stepRef,
+          containerName: intent.containerName,
+          imageDigest: intent.imageDigest,
+          dockerCliPid: command.dockerCliPid,
+          processStatus: command.processStatus,
+          evidenceRef: command.evidenceRef
+        });
+      });
+    },
     async recordTerminal(command) {
       if (!exactDataObject(command, [
         "executionRef", "containerId", "containerStatus", "exitCode", "signal", "terminalReason"
@@ -699,7 +797,11 @@ export function createDockerTaskExecutionJournal({
           !isText(command.executionRef, 128) ||
           !(command.containerId === null || isContainerId(command.containerId)) ||
           !["created", "exited"].includes(command.containerStatus) ||
-          !["not_started", "spawn_failed", "created_not_started", "stopped_after_crash", "already_exited"].includes(command.resolution) ||
+          ![
+            "not_started", "spawn_failed", "created_not_started", "created_after_cli_exit",
+            "stopped_after_crash", "already_exited",
+            "stopped_after_cli_exit", "already_exited_after_cli_exit"
+          ].includes(command.resolution) ||
           !isText(command.evidenceRef, 512)) {
         throw new TypeError("Docker execution reconciliation receipt is invalid.");
       }
@@ -734,6 +836,22 @@ export function createDockerTaskExecutionJournal({
           throw new DockerTaskExecutionJournalError(
             "Created-container recovery requires a durable start intent and an observed container identity.",
             "DOCKER_EXECUTION_CREATED_STATE_REQUIRED"
+          );
+        }
+        if (command.resolution === "created_after_cli_exit" &&
+            (!current.startRequested || !current.cliStarted || !current.cliReconciled ||
+             command.containerStatus !== "created" || command.containerId === null)) {
+          throw new DockerTaskExecutionJournalError(
+            "Created-container recovery requires durable Docker CLI process-exit evidence.",
+            "DOCKER_EXECUTION_CLI_PROCESS_RECEIPT_REQUIRED"
+          );
+        }
+        if (["stopped_after_cli_exit", "already_exited_after_cli_exit"].includes(command.resolution) &&
+            (!current.startRequested || !current.cliStarted || !current.cliReconciled ||
+             command.containerStatus !== "exited" || command.containerId === null)) {
+          throw new DockerTaskExecutionJournalError(
+            "Exited-container recovery requires durable Docker CLI process-exit evidence.",
+            "DOCKER_EXECUTION_CLI_PROCESS_RECEIPT_REQUIRED"
           );
         }
         if (command.resolution === "spawn_failed" &&

@@ -145,6 +145,9 @@ async function makeHarness({
     getPlanStatus({ taskRef, planRef }) {
       if (!currentPlan || taskRef !== currentPlan.taskRef || planRef !== currentPlan.planRef) return null;
       return { taskRef, planDigest: currentPlan.planDigest, state: "READY" };
+    },
+    async retirePlan() {
+      return { retired: true };
     }
   });
 
@@ -317,6 +320,103 @@ test("outer host composition wires durable Task Store → Supervisor → Runtime
     await harness.composition.supervisor.stop();
   } finally {
     await harness.cleanup();
+  }
+});
+
+
+
+test("outer composition binds Docker recovery from each Project Runtime composition into its matching Task Store", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "cormia-host-docker-recovery-binding-"));
+  const taskStore = createProjectTaskStore({
+    journalPath: path.join(directory, "tasks.ndjson"),
+    projectRef: PROJECT_REF,
+    clock: () => new Date(NOW)
+  });
+  const recoveryCalls = [];
+  let application;
+  try {
+    await taskStore.enqueue({
+      expectedRevision: 0,
+      actorRef: "actor:operator",
+      reasonCode: "operator_requested",
+      taskRef: TASK_REF,
+      manifestDigest: MANIFEST_DIGEST,
+      goal: "Recover an interrupted Docker-backed task.",
+      sourceRef: "source:operator",
+      maxAttempts: 2,
+      dependsOn: []
+    });
+    await taskStore.claim({
+      expectedRevision: 1,
+      actorRef: "actor:supervisor",
+      reasonCode: "supervisor_claimed",
+      taskRef: TASK_REF,
+      workerRef: "worker:crashed-before-recovery"
+    });
+
+    const runtime = Object.freeze({
+      contractVersion: "cormia.project-runtime/0.1",
+      projectRef: PROJECT_REF,
+      async preparePlan() { throw new Error("No task plan should be prepared during startup recovery."); },
+      async executePlan() { throw new Error("No task plan should execute during startup recovery."); },
+      getPlanStatus() { return null; },
+      async retirePlan() { return { retired: true }; }
+    });
+    const dockerExecutionRecovery = Object.freeze({
+      contractVersion: "cormia.docker-task-execution-recovery/0.1",
+      projectRef: PROJECT_REF,
+      async reconcileTaskExecutions(command) {
+        recoveryCalls.push(command);
+        return {
+          projectRef: PROJECT_REF,
+          taskRef: command.taskRef,
+          attempt: command.attempt,
+          reconciledCount: 1,
+          results: [{
+            executionRef: "execution:host-root-docker-recovery",
+            quiescent: true,
+            outcomeKnown: false,
+            classification: "blocked",
+            reasonCode: "DOCKER_EXECUTION_STOPPED_WITHOUT_TEST_RESULT"
+          }]
+        };
+      }
+    });
+
+    application = createLocalProjectApplicationComposition({
+      projectRuntimes: [{
+        projectRef: PROJECT_REF,
+        runtime,
+        dockerExecutionRecovery
+      }],
+      // The recovery port is intentionally omitted here. The composition root
+      // must bind it by projectRef rather than requiring duplicated wiring.
+      projectStores: [{
+        projectRef: PROJECT_REF,
+        taskStore
+      }],
+      taskRoutingProvider: {
+        async resolveVerifiedTaskRoute() { return null; }
+      },
+      supervisorLockPath: path.join(directory, "supervisor.lock"),
+      modelTaskExecutionRouter: {
+        async executeTask() {
+          throw new Error("The executor must not run while reconciling startup recovery.");
+        }
+      },
+      supervisorOptions: { maxGlobalConcurrency: 1 },
+      clock: () => new Date(NOW)
+    });
+
+    await application.supervisor.start();
+    assert.deepEqual(recoveryCalls, [{ taskRef: TASK_REF, attempt: 1 }]);
+    const snapshot = await taskStore.read();
+    assert.equal(snapshot.tasks[0].state, "recovery_required");
+    assert.equal(snapshot.tasks[0].attempt, 1);
+    await application.supervisor.stop();
+  } finally {
+    await application?.supervisor.stop().catch(() => {});
+    await rm(directory, { recursive: true, force: true });
   }
 });
 

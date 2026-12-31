@@ -16,6 +16,11 @@ import { lstat, realpath } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
+import { terminateDockerCliProcess } from "../host/docker-cli-process-lifecycle.mjs";
+import {
+  createDockerDaemonIdentity,
+  sameDockerDaemonIdentity
+} from "../core/docker-daemon-identity.mjs";
 
 const execFile = promisify(execFileCallback);
 const IMAGE_DIGEST = /^[A-Za-z0-9._/-]+@sha256:[a-f0-9]{64}$/;
@@ -107,6 +112,62 @@ function validateProfile(profile) {
   });
 }
 
+async function readLocalDockerDaemonIdentity({
+  executeFile,
+  dockerExecutable,
+  dockerContext,
+  errorPrefix
+}) {
+  let endpoint;
+  try {
+    const contextResult = await executeFile(dockerExecutable, [
+      "context", "inspect", dockerContext, "--format", "{{json .Endpoints.docker.Host}}"
+    ], {
+      encoding: "utf8",
+      timeout: 5_000,
+      maxBuffer: 16_384,
+      windowsHide: true,
+      shell: false
+    });
+    endpoint = JSON.parse(contextResult.stdout.trim());
+  } catch {
+    throw new TaskWorktreeTestError(errorPrefix + "_LOCAL_CONTEXT_UNAVAILABLE");
+  }
+
+  const localEndpoint = process.platform === "win32"
+    ? typeof endpoint === "string" && endpoint.startsWith("npipe://")
+    : typeof endpoint === "string" && endpoint.startsWith("unix://");
+  if (!localEndpoint) {
+    throw new TaskWorktreeTestError(
+      errorPrefix === "DOCKER"
+        ? "DOCKER_CONTEXT_NOT_LOCAL"
+        : errorPrefix + "_REMOTE_CONTEXT_DENIED"
+    );
+  }
+
+  let info;
+  try {
+    const infoResult = await executeFile(dockerExecutable, [
+      "--context", dockerContext, "info", "--format", "{{json .}}"
+    ], {
+      encoding: "utf8",
+      timeout: 5_000,
+      maxBuffer: 65_536,
+      windowsHide: true,
+      shell: false
+    });
+    info = JSON.parse(infoResult.stdout.trim());
+  } catch {
+    throw new TaskWorktreeTestError(errorPrefix + "_DAEMON_IDENTITY_UNAVAILABLE");
+  }
+
+  try {
+    return createDockerDaemonIdentity({ endpoint, info });
+  } catch {
+    throw new TaskWorktreeTestError(errorPrefix + "_DAEMON_IDENTITY_INVALID");
+  }
+}
+
 function normalizeCanonicalPath(value) {
   let normalized = path.win32.normalize(value);
   if (normalized.startsWith("\\\\?\\UNC\\")) {
@@ -187,13 +248,19 @@ function boundedAppend(current, chunk, maximum) {
  */
 export function createDockerTaskWorktreeTestRunner({
   dockerExecutable = "docker",
+  dockerContext = "default",
+  detached = false,
+  sigProxy = true,
   stopGraceMs = 2_000,
   processPort,
   executionJournal
 } = {}) {
   if (!isText(dockerExecutable, 2_048) ||
+      !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(dockerContext) ||
+      detached !== false ||
+      typeof sigProxy !== "boolean" ||
       !Number.isSafeInteger(stopGraceMs) || stopGraceMs < 100 || stopGraceMs > 10_000) {
-    throw new TypeError("Docker runner host configuration is invalid.");
+    throw new TypeError("Docker runner host configuration is invalid; detached mode is reserved for the dedicated crash qualification harness.");
   }
   if (!executionJournal ||
       executionJournal.contractVersion !== "cormia.docker-task-execution-journal/0.1" ||
@@ -224,7 +291,7 @@ export function createDockerTaskWorktreeTestRunner({
     let result;
     try {
       result = await executeFile(dockerExecutable, [
-        "--context", "default",
+        "--context", dockerContext,
         "inspect", "--type", "container", "--format", "{{json .}}",
         containerName
       ], {
@@ -262,7 +329,7 @@ export function createDockerTaskWorktreeTestRunner({
 
   async function listExecutionContainers(executionRef) {
     const result = await executeFile(dockerExecutable, [
-      "--context", "default", "ps", "--all", "--quiet", "--no-trunc",
+      "--context", dockerContext, "ps", "--all", "--quiet", "--no-trunc",
       "--filter", "label=cormia.execution-ref=" + executionRef
     ], {
       encoding: "utf8",
@@ -306,30 +373,15 @@ export function createDockerTaskWorktreeTestRunner({
     };
     assertLease();
     const root = await verifyTestFiles(workspace, validated.testFiles);
-    let dockerHost;
-    try {
-      const contextResult = await executeFile(dockerExecutable, [
-        "context", "inspect", "default", "--format", "{{json .Endpoints.docker.Host}}"
-      ], {
-        encoding: "utf8",
-        timeout: 5_000,
-        maxBuffer: 16_384,
-        windowsHide: true,
-        shell: false
-      });
-      dockerHost = JSON.parse(contextResult.stdout.trim());
-    } catch {
-      throw new TaskWorktreeTestError("DOCKER_LOCAL_CONTEXT_UNAVAILABLE");
-    }
-    const localEndpoint = process.platform === "win32"
-      ? typeof dockerHost === "string" && dockerHost.startsWith("npipe://")
-      : typeof dockerHost === "string" && dockerHost.startsWith("unix://");
-    if (!localEndpoint) {
-      throw new TaskWorktreeTestError("DOCKER_CONTEXT_NOT_LOCAL");
-    }
+    const daemonIdentity = await readLocalDockerDaemonIdentity({
+      executeFile,
+      dockerExecutable,
+      dockerContext,
+      errorPrefix: "DOCKER"
+    });
     try {
       await executeFile(dockerExecutable, [
-        "--context", "default", "image", "inspect", validated.imageDigest
+        "--context", dockerContext, "image", "inspect", validated.imageDigest
       ], {
         encoding: "utf8",
         timeout: 5_000,
@@ -369,13 +421,16 @@ export function createDockerTaskWorktreeTestRunner({
       stepRef,
       containerName,
       imageDigest: validated.imageDigest,
+      daemonIdentity,
       actorRef: "actor:cormia-docker-runner",
       reasonCode: "docker_execution_intended_before_process_launch"
     });
 
     const args = [
-      "--context", "default",
-      "run", "--pull=never",
+      "--context", dockerContext,
+      "run", ...(detached ? ["--detach"] : []),
+      ...(sigProxy ? [] : ["--sig-proxy=false"]),
+      "--pull=never",
       "--name", containerName,
       ...Object.entries(expectedLabels).flatMap(([key, value]) => ["--label", key + "=" + value]),
       "--network", "none",
@@ -445,7 +500,7 @@ export function createDockerTaskWorktreeTestRunner({
           if (container.State.Running) {
             try {
               await executeFile(dockerExecutable, [
-                "--context", "default", "stop",
+                "--context", dockerContext, "stop",
                 "--time", String(Math.max(1, Math.ceil(stopGraceMs / 1_000))),
                 containerName
               ], {
@@ -498,7 +553,7 @@ export function createDockerTaskWorktreeTestRunner({
           let removalStatus = "removed";
           try {
             await executeFile(dockerExecutable, [
-              "--context", "default", "rm", containerName
+              "--context", dockerContext, "rm", containerName
             ], {
               encoding: "utf8",
               timeout: 5_000,
@@ -633,11 +688,14 @@ export function createDockerTaskWorktreeTestRunner({
  */
 export function createDockerTaskExecutionRecoveryAdapter({
   dockerExecutable = "docker",
+  dockerContext = "default",
   stopGraceMs = 2_000,
   processPort,
+  processLifecycle,
   executionJournal
 } = {}) {
   if (!isText(dockerExecutable, 2_048) ||
+      !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(dockerContext) ||
       !Number.isSafeInteger(stopGraceMs) || stopGraceMs < 100 || stopGraceMs > 10_000) {
     throw new TypeError("Docker execution recovery host configuration is invalid.");
   }
@@ -645,6 +703,7 @@ export function createDockerTaskExecutionRecoveryAdapter({
       executionJournal.contractVersion !== "cormia.docker-task-execution-journal/0.1" ||
       !isText(executionJournal.projectRef, 512) ||
       typeof executionJournal.listPending !== "function" ||
+      typeof executionJournal.recordCliReconciled !== "function" ||
       typeof executionJournal.recordReconciliation !== "function" ||
       typeof executionJournal.recordContainerRemoved !== "function") {
     throw new TypeError("A project-bound Docker execution journal is required for recovery.");
@@ -657,34 +716,33 @@ export function createDockerTaskExecutionRecoveryAdapter({
     throw new TypeError("Docker execution recovery process port is invalid.");
   }
   const executeFile = hostProcessPort.execFile;
+  // A custom Docker transport does not establish process exit. Callers that
+  // inject the transport must also inject an explicit lifecycle verifier.
+  const processLifecyclePort = processLifecycle === undefined
+    ? processPort === undefined
+      ? Object.freeze({ terminateDockerCliProcess })
+      : null
+    : processLifecycle;
+  if (processLifecyclePort !== null &&
+      (!exactDataObject(processLifecyclePort, ["terminateDockerCliProcess"]) ||
+       typeof processLifecyclePort.terminateDockerCliProcess !== "function")) {
+    throw new TypeError("Docker CLI process lifecycle port is invalid.");
+  }
 
-  async function requireLocalContext() {
-    let host;
-    try {
-      const result = await executeFile(dockerExecutable, [
-        "context", "inspect", "default", "--format", "{{json .Endpoints.docker.Host}}"
-      ], {
-        encoding: "utf8",
-        timeout: 5_000,
-        maxBuffer: 16_384,
-        windowsHide: true,
-        shell: false
-      });
-      host = JSON.parse(result.stdout.trim());
-    } catch {
-      throw new TaskWorktreeTestError("DOCKER_RECOVERY_LOCAL_CONTEXT_UNAVAILABLE");
-    }
-    const local = process.platform === "win32"
-      ? typeof host === "string" && host.startsWith("npipe://")
-      : typeof host === "string" && host.startsWith("unix://");
-    if (!local) throw new TaskWorktreeTestError("DOCKER_RECOVERY_REMOTE_CONTEXT_DENIED");
+  async function inspectRecoveryDaemonIdentity() {
+    return readLocalDockerDaemonIdentity({
+      executeFile,
+      dockerExecutable,
+      dockerContext,
+      errorPrefix: "DOCKER_RECOVERY"
+    });
   }
 
   async function listByExecution(executionRef) {
     let result;
     try {
       result = await executeFile(dockerExecutable, [
-        "--context", "default", "ps", "--all", "--quiet", "--no-trunc",
+        "--context", dockerContext, "ps", "--all", "--quiet", "--no-trunc",
         "--filter", "label=cormia.execution-ref=" + executionRef
       ], {
         encoding: "utf8",
@@ -703,7 +761,7 @@ export function createDockerTaskExecutionRecoveryAdapter({
     let result;
     try {
       result = await executeFile(dockerExecutable, [
-        "--context", "default", "inspect", "--type", "container",
+        "--context", dockerContext, "inspect", "--type", "container",
         "--format", "{{json .}}", containerId
       ], {
         encoding: "utf8",
@@ -756,7 +814,7 @@ export function createDockerTaskExecutionRecoveryAdapter({
     } else {
       try {
         await executeFile(dockerExecutable, [
-          "--context", "default", "rm", containerId
+          "--context", dockerContext, "rm", containerId
         ], {
           encoding: "utf8",
           timeout: 5_000,
@@ -808,13 +866,114 @@ export function createDockerTaskExecutionRecoveryAdapter({
           results: Object.freeze([])
         });
       }
-      await requireLocalContext();
+      if (processLifecyclePort === null) {
+        throw new TaskWorktreeTestError("DOCKER_RECOVERY_PROCESS_LIFECYCLE_REQUIRED");
+      }
+      const currentDaemonIdentity = await inspectRecoveryDaemonIdentity();
       const results = [];
 
       for (const execution of pending) {
         const executionRef = execution.intent.executionRef;
         const knownContainerId = execution.terminal?.containerId ??
           execution.reconciled?.containerId ?? null;
+
+        if (!execution.intent.daemonIdentity) {
+          results.push(Object.freeze({
+            executionRef,
+            quiescent: false,
+            outcomeKnown: false,
+            classification: "blocked",
+            reasonCode: "DOCKER_RECOVERY_DAEMON_IDENTITY_MISSING"
+          }));
+          continue;
+        }
+        if (!sameDockerDaemonIdentity(execution.intent.daemonIdentity, currentDaemonIdentity)) {
+          results.push(Object.freeze({
+            executionRef,
+            quiescent: false,
+            outcomeKnown: false,
+            classification: "blocked",
+            reasonCode: "DOCKER_RECOVERY_DAEMON_IDENTITY_MISMATCH"
+          }));
+          continue;
+        }
+
+        // A start request without a durable CLI PID receipt is ambiguous: the
+        // host may have spawned Docker immediately before crashing. Do not
+        // inspect, stop or remove anything without a process identity to check.
+        if (!execution.quiescent && execution.startRequested && !execution.cliStarted) {
+          results.push(Object.freeze({
+            executionRef,
+            quiescent: false,
+            outcomeKnown: false,
+            classification: "blocked",
+            reasonCode: "DOCKER_CLI_PROCESS_RECEIPT_MISSING"
+          }));
+          continue;
+        }
+
+        // A terminal receipt is written only after the spawned CLI emits its
+        // close event. A durable CLI-reconciled receipt already proves that
+        // the recorded process no longer owns its identity. Do not make
+        // cleanup depend on re-running the OS helper once either proof exists.
+        // Legacy reconciliations with a CLI PID but no CLI receipt still need
+        // the process identity check before any container action.
+        if (execution.cliStarted && !execution.terminal && !execution.cliReconciled) {
+          let processResult;
+          try {
+            processResult = await processLifecyclePort.terminateDockerCliProcess({
+              pid: execution.cliStarted.dockerCliPid,
+              contextName: dockerContext,
+              executionRef,
+              containerName: execution.intent.containerName,
+              imageDigest: execution.intent.imageDigest,
+              expectedLabels: {
+                "cormia.execution-ref": executionRef,
+                "cormia.project-ref": execution.intent.projectRef,
+                "cormia.task-ref": execution.intent.taskRef,
+                "cormia.manifest-digest": execution.intent.manifestDigest,
+                "cormia.attempt": String(execution.intent.attempt),
+                "cormia.plan-ref": execution.intent.planRef,
+                "cormia.plan-digest": execution.intent.planDigest,
+                "cormia.step-ref": execution.intent.stepRef,
+                "cormia.image-digest": execution.intent.imageDigest
+              },
+              graceMs: stopGraceMs
+            });
+          } catch {
+            processResult = null;
+          }
+          if (!processResult ||
+              !["already_exited", "terminated", "pid_reused"].includes(processResult.status)) {
+            results.push(Object.freeze({
+              executionRef,
+              quiescent: false,
+              outcomeKnown: false,
+              classification: "blocked",
+              reasonCode: processResult?.reasonCode ?? "DOCKER_CLI_PROCESS_IDENTITY_UNVERIFIED"
+            }));
+            continue;
+          }
+          try {
+            await executionJournal.recordCliReconciled({
+              executionRef,
+              dockerCliPid: execution.cliStarted.dockerCliPid,
+              processStatus: processResult.status,
+              evidenceRef: "evidence:docker-cli-process:" + randomUUID(),
+              actorRef: "actor:cormia-docker-execution-recovery",
+              reasonCode: "docker_cli_process_identity_and_exit_verified"
+            });
+          } catch {
+            results.push(Object.freeze({
+              executionRef,
+              quiescent: false,
+              outcomeKnown: false,
+              classification: "blocked",
+              reasonCode: "DOCKER_CLI_PROCESS_RECONCILIATION_NOT_DURABLE"
+            }));
+            continue;
+          }
+        }
 
         if (execution.quiescent) {
           const ids = await listByExecution(executionRef);
@@ -892,7 +1051,7 @@ export function createDockerTaskExecutionRecoveryAdapter({
         if (container.State.Running) {
           try {
             await executeFile(dockerExecutable, [
-              "--context", "default", "stop",
+              "--context", dockerContext, "stop",
               "--time", String(Math.max(1, Math.ceil(stopGraceMs / 1_000))),
               ids[0]
             ], {
@@ -918,24 +1077,13 @@ export function createDockerTaskExecutionRecoveryAdapter({
           continue;
         }
 
-        if (container.State.Status === "created" && execution.cliStarted) {
-          results.push(Object.freeze({
-            executionRef,
-            quiescent: false,
-            outcomeKnown: false,
-            classification: "blocked",
-            reasonCode: "DOCKER_CREATED_CONTAINER_WITH_UNVERIFIED_CLI_PROCESS"
-          }));
-          continue;
-        }
-
         let resolution;
         if (container.State.Status === "created") {
-          resolution = "created_not_started";
+          resolution = execution.cliStarted ? "created_after_cli_exit" : "created_not_started";
         } else if (container.State.Status === "exited" && initialStatus === "running") {
-          resolution = "stopped_after_crash";
+          resolution = execution.cliStarted ? "stopped_after_cli_exit" : "stopped_after_crash";
         } else if (container.State.Status === "exited") {
-          resolution = "already_exited";
+          resolution = execution.cliStarted ? "already_exited_after_cli_exit" : "already_exited";
         } else {
           throw new TaskWorktreeTestError("DOCKER_RECOVERY_CONTAINER_STATE_INVALID");
         }
@@ -947,11 +1095,14 @@ export function createDockerTaskExecutionRecoveryAdapter({
           resolution,
           evidenceRef: "evidence:docker-recovery:" + randomUUID(),
           actorRef: "actor:cormia-docker-execution-recovery",
-          reasonCode: "docker_container_state_inspected_after_interruption"
+          reasonCode: execution.cliStarted
+            ? "docker_container_state_inspected_after_cli_process_reconciled"
+            : "docker_container_state_inspected_after_interruption"
         });
         await removeAndRecord(execution, container.Id);
 
-        const didNotStart = resolution === "created_not_started";
+        const didNotStart = resolution === "created_not_started" ||
+          resolution === "created_after_cli_exit";
         results.push(Object.freeze({
           executionRef,
           quiescent: true,

@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { createDockerTaskExecutionJournal } from "./docker-task-execution-journal.mjs";
+import { createDockerDaemonIdentity } from "./docker-daemon-identity.mjs";
 
 const PROJECT_REF = "project:docker-journal";
 const TASK_REF = "task:docker-journal:1";
@@ -14,6 +15,18 @@ const IMAGE_DIGEST = "ghcr.io/cormia/node-test@sha256:" + "c".repeat(64);
 const CONTAINER_ID = "d".repeat(64);
 const EXECUTION_REF = "execution:docker-journal:1";
 const CONTAINER_NAME = "cormia-test-12345678-1234-4234-8234-123456789abc";
+
+const DAEMON_IDENTITY = createDockerDaemonIdentity({
+  endpoint: "unix:///var/run/docker.sock",
+  info: {
+    ID: "daemon:cormia-journal-test",
+    Name: "cormia-journal-test",
+    DockerRootDir: "/var/lib/docker",
+    OperatingSystem: "Docker Engine",
+    OSType: "linux",
+    Architecture: "x86_64"
+  }
+});
 
 async function makeJournal() {
   const directory = await mkdtemp(path.join(os.tmpdir(), "cormia-docker-execution-journal-"));
@@ -41,10 +54,26 @@ function intent() {
     stepRef: "step:workspace-test",
     containerName: CONTAINER_NAME,
     imageDigest: IMAGE_DIGEST,
+    daemonIdentity: DAEMON_IDENTITY,
     actorRef: "actor:docker-runner",
     reasonCode: "docker_execution_requested"
   };
 }
+
+test("new Docker intents require a complete local daemon identity", async () => {
+  const h = await makeJournal();
+  try {
+    const invalid = { ...intent() };
+    delete invalid.daemonIdentity;
+    await assert.rejects(
+      h.journal.recordIntent(invalid),
+      error => error instanceof TypeError
+    );
+    assert.equal((await h.journal.listPending()).length, 0);
+  } finally {
+    await h.cleanup();
+  }
+});
 
 test("durable Docker lifecycle journal records intent, CLI start, terminal observation and removal", async () => {
   const h = await makeJournal();
@@ -52,6 +81,7 @@ test("durable Docker lifecycle journal records intent, CLI start, terminal obser
     const first = await h.journal.recordIntent(intent());
     assert.equal(first.appended, true);
     assert.equal(first.event.eventType, "execution_intended");
+    assert.deepEqual(first.event.daemonIdentity, DAEMON_IDENTITY);
 
     await h.journal.recordStartRequested({
       executionRef: EXECUTION_REF,
@@ -174,20 +204,41 @@ test("a started execution can be reconciled only to a quiescent observed state",
       executionRef: EXECUTION_REF,
       dockerCliPid: 5001
     });
+    await h.journal.recordCliReconciled({
+      executionRef: EXECUTION_REF,
+      dockerCliPid: 5001,
+      processStatus: "terminated",
+      evidenceRef: "evidence:docker-cli-process:terminated",
+      actorRef: "actor:recovery",
+      reasonCode: "docker_cli_process_exit_verified"
+    });
     const result = await h.journal.recordReconciliation({
       executionRef: EXECUTION_REF,
       containerId: CONTAINER_ID,
       containerStatus: "exited",
-      resolution: "stopped_after_crash",
+      resolution: "stopped_after_cli_exit",
       evidenceRef: "evidence:docker-recovery:stopped",
       actorRef: "actor:recovery",
       reasonCode: "orphan_container_stopped"
     });
     assert.equal(result.appended, true);
+    const repeatedProcessCheck = await h.journal.recordCliReconciled({
+      executionRef: EXECUTION_REF,
+      dockerCliPid: 5001,
+      processStatus: "already_exited",
+      evidenceRef: "evidence:docker-cli-process:already-exited-on-restart",
+      actorRef: "actor:recovery-restart",
+      reasonCode: "docker_cli_process_already_exited_on_restart"
+    });
+    assert.equal(repeatedProcessCheck.appended, false);
+    assert.equal(repeatedProcessCheck.duplicate, true);
+    assert.equal(repeatedProcessCheck.event.processStatus, "terminated");
     const pending = await h.journal.listPending();
     assert.equal(pending[0].state, "quiescent_cleanup_pending");
     assert.equal(pending[0].quiescent, true);
-    assert.equal(pending[0].reconciled.resolution, "stopped_after_crash");
+    assert.equal(pending[0].cliReconciled.processStatus, "terminated");
+    assert.equal(pending[0].cliReconciled.dockerCliPid, 5001);
+    assert.equal(pending[0].reconciled.resolution, "stopped_after_cli_exit");
   } finally {
     await h.cleanup();
   }
@@ -199,6 +250,21 @@ test("a task cannot reuse an execution reference with a different plan or contai
     await h.journal.recordIntent(intent());
     await assert.rejects(
       h.journal.recordIntent({ ...intent(), containerName: "cormia-test-12345678-1234-4234-8234-abcdefabcdef" }),
+      error => error.code === "DOCKER_EXECUTION_IDEMPOTENCY_CONFLICT"
+    );
+    const otherDaemon = createDockerDaemonIdentity({
+      endpoint: "unix:///var/run/other-docker.sock",
+      info: {
+        ID: "daemon:cormia-other",
+        Name: "cormia-other",
+        DockerRootDir: "/var/lib/docker-other",
+        OperatingSystem: "Docker Engine",
+        OSType: "linux",
+        Architecture: "x86_64"
+      }
+    });
+    await assert.rejects(
+      h.journal.recordIntent({ ...intent(), daemonIdentity: otherDaemon }),
       error => error.code === "DOCKER_EXECUTION_IDEMPOTENCY_CONFLICT"
     );
     await assert.rejects(
@@ -234,6 +300,94 @@ test("a journal lock collision is not treated as an empty execution registry", a
       h.journal.listPending(),
       error => error.code === "DOCKER_EXECUTION_JOURNAL_LOCKED"
     );
+  } finally {
+    await h.cleanup();
+  }
+});
+
+
+test("a started Docker CLI must have durable exit evidence before a created container can be reconciled", async () => {
+  const h = await makeJournal();
+  try {
+    await h.journal.recordIntent(intent());
+    await h.journal.recordStartRequested({
+      executionRef: EXECUTION_REF,
+      actorRef: "actor:docker-runner",
+      reasonCode: "docker_cli_start_requested"
+    });
+    await h.journal.recordCliStarted({
+      executionRef: EXECUTION_REF,
+      dockerCliPid: 5010,
+      actorRef: "actor:docker-runner",
+      reasonCode: "docker_cli_spawned"
+    });
+
+    await assert.rejects(
+      h.journal.recordReconciliation({
+        executionRef: EXECUTION_REF,
+        containerId: CONTAINER_ID,
+        containerStatus: "created",
+        resolution: "created_after_cli_exit",
+        evidenceRef: "evidence:docker-recovery:created",
+        actorRef: "actor:recovery",
+        reasonCode: "created_after_cli_launch"
+      }),
+      error => error.code === "DOCKER_EXECUTION_CLI_PROCESS_RECEIPT_REQUIRED"
+    );
+
+    await h.journal.recordCliReconciled({
+      executionRef: EXECUTION_REF,
+      dockerCliPid: 5010,
+      processStatus: "already_exited",
+      evidenceRef: "evidence:docker-cli-process:already-exited",
+      actorRef: "actor:recovery",
+      reasonCode: "docker_cli_process_already_exited"
+    });
+    const result = await h.journal.recordReconciliation({
+      executionRef: EXECUTION_REF,
+      containerId: CONTAINER_ID,
+      containerStatus: "created",
+      resolution: "created_after_cli_exit",
+      evidenceRef: "evidence:docker-recovery:created",
+      actorRef: "actor:recovery",
+      reasonCode: "created_after_cli_launch"
+    });
+    assert.equal(result.appended, true);
+    const pending = await h.journal.listPending();
+    assert.equal(pending[0].cliReconciled.processStatus, "already_exited");
+    assert.equal(pending[0].reconciled.resolution, "created_after_cli_exit");
+    assert.equal(pending[0].quiescent, true);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+
+test("legacy journal intent without daemon identity remains readable but is not upgraded implicitly", async () => {
+  const h = await makeJournal();
+  try {
+    await h.journal.recordIntent(intent());
+    const [raw] = (await readFile(h.journalPath, "utf8")).trim().split("\n");
+    const event = JSON.parse(raw);
+    delete event.daemonIdentity;
+    delete event.recordDigest;
+    const stableJson = value => {
+      if (value === null || typeof value !== "object") return JSON.stringify(value);
+      if (Array.isArray(value)) return "[" + value.map(stableJson).join(",") + "]";
+      return "{" + Object.keys(value).sort()
+        .map(key => JSON.stringify(key) + ":" + stableJson(value[key])).join(",") + "}";
+    };
+    const { createHash } = await import("node:crypto");
+    event.recordDigest = "sha256:" + createHash("sha256").update(stableJson(event)).digest("hex");
+    await writeFile(h.journalPath, JSON.stringify(event) + "\n", "utf8");
+
+    const reopened = createDockerTaskExecutionJournal({
+      journalPath: h.journalPath,
+      projectRef: PROJECT_REF
+    });
+    const pending = await reopened.listPending();
+    assert.equal(pending.length, 1);
+    assert.equal(pending[0].intent.daemonIdentity, undefined);
   } finally {
     await h.cleanup();
   }
