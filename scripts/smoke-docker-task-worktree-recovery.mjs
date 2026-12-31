@@ -10,7 +10,7 @@
 import { spawn, execFile as execFileCallback } from "node:child_process";
 import { createServer, request as httpRequest } from "node:http";
 import { promisify } from "node:util";
-import { mkdtemp, mkdir, writeFile, readFile, appendFile, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, open, rename, unlink, writeFile, readFile, appendFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
@@ -36,6 +36,24 @@ const PLAN_DIGEST = "sha256:" + "e".repeat(64);
 const STEP_REF = "step:workspace-test";
 const TEST_FILE = "c06-crash-fixture.test.mjs";
 const FAULT_CONTEXT = "cormia-c06-fault";
+
+async function writeAtomicJsonMarker(markerPath, value) {
+  const tempPath = markerPath + "." + process.pid + "." + randomUUID() + ".tmp";
+  let handle;
+  let published = false;
+  try {
+    handle = await open(tempPath, "wx", 0o600);
+    await handle.writeFile(JSON.stringify(value), "utf8");
+    await handle.sync();
+    await handle.close();
+    handle = null;
+    await rename(tempPath, markerPath);
+    published = true;
+  } finally {
+    await handle?.close().catch(() => {});
+    if (!published) await unlink(tempPath).catch(() => {});
+  }
+}
 
 async function docker(args, timeout = 10000) {
   return execFile("docker", ["--context", "default", ...args], {
@@ -170,12 +188,14 @@ function createDockerApiFaultProxy({
           "cache-control": "no-store"
         });
         response.end("[]");
-        void writeFile(visibilityHiddenPath, JSON.stringify({
+        void writeAtomicJsonMarker(visibilityHiddenPath, {
           method: request.method,
           path: request.url,
           injectedAt: new Date().toISOString(),
           result: []
-        }), "utf8");
+        }).catch(error => {
+          trace({ phase: "visibility_marker_write_failed", message: error.message });
+        });
         return;
       }
     }
@@ -201,13 +221,15 @@ function createDockerApiFaultProxy({
       if (isStartRequest && upstreamResponse.statusCode === 204 && !withheldStart) {
         withheldStart = true;
         upstreamResponse.resume();
-        void writeFile(startAcceptedPath, JSON.stringify({
+        void writeAtomicJsonMarker(startAcceptedPath, {
           method: request.method,
           path: request.url,
           statusCode: upstreamResponse.statusCode,
           receivedAt: new Date().toISOString(),
           responseWithheld: true
-        }), "utf8");
+        }).catch(error => {
+          trace({ phase: "start_acknowledgement_marker_write_failed", message: error.message });
+        });
         // Intentionally do not send the 204 to the Docker CLI. The host worker
         // is killed after this durable marker; recovery terminates that exact
         // orphan CLI process and queries the real Engine again.
