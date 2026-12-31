@@ -589,6 +589,7 @@ test("workspace.create preserves its target on lease loss, including an atomic r
     );
     let checks = 0;
     let targetReplaced = false;
+    let replacementError = null;
     await assert.rejects(
       f.adapters["workspace.create"].execute(executeContext("workspace.create", input, {
         assertResourceActive() {
@@ -604,7 +605,7 @@ test("workspace.create preserves its target on lease loss, including an atomic r
             } catch (error) {
               if (process.platform !== "win32" ||
                   !["EPERM", "EACCES", "EBUSY"].includes(error.code)) {
-                throw error;
+                replacementError = error;
               }
             }
             throw new Error("lease lost after file sync");
@@ -614,6 +615,7 @@ test("workspace.create preserves its target on lease loss, including an atomic r
       error => error.code === "TASK_WORKSPACE_RESOURCE_LEASE_LOST"
     );
 
+    if (replacementError) throw replacementError;
     assert.equal(checks, 7);
     assert.equal(
       await readFile(targetPath, "utf8"),
