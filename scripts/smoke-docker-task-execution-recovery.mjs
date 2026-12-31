@@ -340,7 +340,25 @@ async function parent() {
     assert.equal(snapshot.executions[0].terminal, null,
       "recovery must not invent a test exit result");
     assert.equal(snapshot.executions[0].intent.executionRef, executionRef);
-    assert.equal(snapshot.executions[0].reconciled.resolution, "stopped_after_crash");
+
+    // Recovery first verifies and terminates the orphaned attached Docker CLI.
+    // With Docker's default signal proxy, that SIGTERM may already stop the
+    // container before recovery inspects it. Depending on that ordering,
+    // recovery either stops a still-running container or observes it exited.
+    const cliReconciled = snapshot.executions[0].cliReconciled;
+    assert.ok(cliReconciled,
+      "the Docker CLI process-exit reconciliation must be durable");
+    assert.equal(cliReconciled.dockerCliPid, dockerCliPid);
+    assert.ok(["terminated", "already_exited", "pid_reused"].includes(
+      cliReconciled.processStatus
+    ), "the recorded Docker CLI identity must no longer be active");
+
+    assert.ok([
+      "stopped_after_cli_exit",
+      "already_exited_after_cli_exit"
+    ].includes(snapshot.executions[0].reconciled.resolution),
+    "recovery must record the observed post-CLI container-exit path");
+    assert.equal(snapshot.executions[0].reconciled.containerStatus, "exited");
     assert.equal(snapshot.executions[0].reconciled.containerId, containerId);
     assert.equal(snapshot.executions[0].removed.containerId, containerId);
     assert.equal((await journal.listPending({ taskRef })).length, 0);
