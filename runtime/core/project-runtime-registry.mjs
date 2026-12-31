@@ -491,11 +491,16 @@ export function createProjectRuntimeRegistry({
   }
 
   async function executeTaskPlan(command) {
-    if (!hasExactDataKeys(command, ["taskRef", "planRef", "expectedPlanDigest"]) ||
+    if (!hasExactDataKeys(command, [
+      "taskRef", "planRef", "expectedPlanDigest"
+    ], ["attempt"]) ||
         !isText(command.taskRef, MAX_TASK_REF_LENGTH) ||
         !isText(command.planRef, MAX_TASK_REF_LENGTH) ||
         typeof command.expectedPlanDigest !== "string" ||
-        !DIGEST_PATTERN.test(command.expectedPlanDigest)) {
+        !DIGEST_PATTERN.test(command.expectedPlanDigest) ||
+        (Object.hasOwn(command, "attempt") &&
+          (!Number.isSafeInteger(command.attempt) ||
+           command.attempt < 1 || command.attempt > 20))) {
       return Object.freeze({
         executed: false, state: "BLOCKED", reason: "REGISTRY_EXECUTE_COMMAND_INVALID"
       });
@@ -503,7 +508,8 @@ export function createProjectRuntimeRegistry({
 
     const binding = planBindings.get(command.planRef);
     if (!binding || binding.taskRef !== command.taskRef ||
-        binding.planDigest !== command.expectedPlanDigest) {
+        binding.planDigest !== command.expectedPlanDigest ||
+        (Object.hasOwn(command, "attempt") && binding.attempt !== command.attempt)) {
       return Object.freeze({
         executed: false, state: "BLOCKED", reason: "REGISTRY_PLAN_BINDING_MISMATCH"
       });
