@@ -216,10 +216,35 @@ function decisionCommand(snapshot, decision) {
   };
 }
 
+function makeNoEffectAttemptVerifier({
+  noUnaccountedEffects = true,
+  onVerify = () => {}
+} = {}) {
+  return Object.freeze({
+    contractVersion: "cormia.task-recovery-no-effect-attempt-verifier/0.1",
+    projectRef: PROJECT_REF,
+    async verifyNoEffectAttempt(command) {
+      onVerify(command);
+      return {
+        contractVersion: "cormia.task-recovery-no-effect-attempt/0.1",
+        projectRef: command.projectRef,
+        taskRef: command.taskRef,
+        manifestDigest: command.manifestDigest,
+        attempt: command.attempt,
+        noUnaccountedEffects,
+        coverageDigest: "sha256:" + "d".repeat(64),
+        evidenceRef: "evidence:no-effect-attempt-coverage"
+      };
+    }
+  });
+}
+
 test("read-only recovery inspection reports candidates without changing Task Store state", async () => {
   const h = await makeHarness({ checkpointBoundary: "no_external_effects" });
   try {
-    const coordinator = makeCoordinator(h);
+    const coordinator = makeCoordinator(h, {
+      attemptCoverageVerifier: makeNoEffectAttemptVerifier()
+    });
     const before = await h.taskStore.read();
     const inspected = await coordinator.inspectRecovery({ taskRef: TASK_REF });
     const after = await h.taskStore.read();
@@ -238,7 +263,9 @@ test("read-only recovery inspection reports candidates without changing Task Sto
 test("safe_to_retry requires a no-effects checkpoint when the journal is empty", async () => {
   const h = await makeHarness({ checkpointBoundary: "no_external_effects" });
   try {
-    const coordinator = makeCoordinator(h);
+    const coordinator = makeCoordinator(h, {
+      attemptCoverageVerifier: makeNoEffectAttemptVerifier()
+    });
     const before = await h.taskStore.read();
     const result = await coordinator.resolveRecovery(decisionCommand(before, "safe_to_retry"));
 
@@ -542,13 +569,13 @@ test("Docker execution history prevents safe_to_retry even when the filesystem j
     assert.equal(inspected.decisionReadiness.safe_to_retry.status, "not_established");
     assert.equal(
       inspected.decisionReadiness.safe_to_retry.reasonCode,
-      "DOCKER_EXECUTION_HISTORY_REQUIRES_INDEPENDENT_COMPLETION_REVIEW"
+      "DOCKER_EXECUTION_HISTORY_REQUIRES_ATTEMPT_COVERAGE_VERIFIER"
     );
 
     const beforeRetry = await h.taskStore.read();
     await assert.rejects(
       coordinator.resolveRecovery(decisionCommand(beforeRetry, "safe_to_retry")),
-      error => error.code === "PROJECT_TASK_RECOVERY_DOCKER_EXECUTION_HISTORY_NOT_RETRY_SAFE"
+      error => error.code === "PROJECT_TASK_RECOVERY_ATTEMPT_COVERAGE_VERIFIER_REQUIRED"
     );
     assert.equal((await h.taskStore.read()).revision, beforeRetry.revision,
       "a denied Docker-backed retry must not mutate the Task Store");
