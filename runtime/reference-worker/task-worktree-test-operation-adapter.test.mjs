@@ -2,7 +2,8 @@ import test from "node:test";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, writeFile, realpath, symlink, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, writeFile, realpath, symlink, rm } from "node:fs/promises";
+import { createHash } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
 
@@ -36,6 +37,22 @@ const TEST_DAEMON_IDENTITY = createDockerDaemonIdentity({
   endpoint: TEST_DOCKER_ENDPOINT,
   info: TEST_DAEMON_INFO
 });
+
+function stableJson(value) {
+  if (value === null || typeof value !== "object") return JSON.stringify(value);
+  if (Array.isArray(value)) return "[" + value.map(stableJson).join(",") + "]";
+  return "{" + Object.keys(value).sort()
+    .map(key => JSON.stringify(key) + ":" + stableJson(value[key])).join(",") + "}";
+}
+
+async function rewriteIntentAsLegacyWithoutDaemonIdentity(journal) {
+  const [line] = (await readFile(journal.journalPath, "utf8")).trim().split("\\n");
+  const event = JSON.parse(line);
+  delete event.daemonIdentity;
+  delete event.recordDigest;
+  event.recordDigest = "sha256:" + createHash("sha256").update(stableJson(event)).digest("hex");
+  await writeFile(journal.journalPath, JSON.stringify(event) + "\\n", "utf8");
+}
 
 const PROFILE = Object.freeze({
   executionProfileId: "node-core-tests-v1",
@@ -1176,6 +1193,88 @@ test("Docker recovery blocks a changed daemon identity before lifecycle or conta
       attempt: 1
     });
     assert.equal(result.reconciledCount, 0);
+    assert.equal(result.results[0].classification, "blocked");
+    assert.equal(result.results[0].reasonCode, "DOCKER_RECOVERY_DAEMON_IDENTITY_MISMATCH");
+    assert.equal(lifecycleCalls, 0);
+    assert.equal(fake.calls.some(call => ["ps", "inspect", "stop", "rm"].includes(call.args[2])), false);
+    assert.equal(fake.container.State.Running, true);
+    assert.equal((await h.journal.listPending()).length, 1);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("legacy pending Docker executions without daemon identity remain blocked during recovery", async () => {
+  const h = await makeDurableRecoveryJournal();
+  const fake = createFakeRecoveryProcessPort();
+  let lifecycleCalls = 0;
+  try {
+    await h.journal.recordIntent(h.identity);
+    await rewriteIntentAsLegacyWithoutDaemonIdentity(h.journal);
+    await h.journal.recordStartRequested({
+      executionRef: RECOVERY_EXECUTION,
+      actorRef: "actor:test",
+      reasonCode: "legacy_start_requested"
+    });
+    await h.journal.recordCliStarted({
+      executionRef: RECOVERY_EXECUTION,
+      dockerCliPid: 9876,
+      actorRef: "actor:test",
+      reasonCode: "legacy_cli_started"
+    });
+    const recovery = createDockerTaskExecutionRecoveryAdapter({
+      processPort: fake.processPort,
+      processLifecycle: {
+        async terminateDockerCliProcess() {
+          lifecycleCalls += 1;
+          return { status: "already_exited", reasonCode: "TEST_ALREADY_EXITED" };
+        }
+      },
+      executionJournal: h.journal
+    });
+    const result = await recovery.reconcileTaskExecutions({
+      taskRef: RECOVERY_TASK,
+      attempt: 1
+    });
+    assert.equal(result.reconciledCount, 0);
+    assert.equal(result.results[0].classification, "blocked");
+    assert.equal(result.results[0].reasonCode, "DOCKER_RECOVERY_DAEMON_IDENTITY_MISSING");
+    assert.equal(lifecycleCalls, 0);
+    assert.equal(fake.calls.some(call => ["ps", "inspect", "stop", "rm"].includes(call.args[2])), false);
+    const pending = await h.journal.listPending();
+    assert.equal(pending.length, 1);
+    assert.equal(pending[0].intent.daemonIdentity, undefined);
+    assert.equal(pending[0].cliReconciled, null);
+    assert.equal(fake.container.State.Running, true);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("recovery blocks when a local context name is retargeted to another local endpoint", async () => {
+  const h = await makeDurableRecoveryJournal();
+  const fake = createFakeRecoveryProcessPort({
+    host: "unix:///var/run/other-docker.sock",
+    daemonInfo: TEST_DAEMON_INFO
+  });
+  let lifecycleCalls = 0;
+  try {
+    await h.markStartAttempted();
+    const recovery = createDockerTaskExecutionRecoveryAdapter({
+      dockerContext: "default",
+      processPort: fake.processPort,
+      processLifecycle: {
+        async terminateDockerCliProcess() {
+          lifecycleCalls += 1;
+          return { status: "already_exited", reasonCode: "TEST_ALREADY_EXITED" };
+        }
+      },
+      executionJournal: h.journal
+    });
+    const result = await recovery.reconcileTaskExecutions({
+      taskRef: RECOVERY_TASK,
+      attempt: 1
+    });
     assert.equal(result.results[0].classification, "blocked");
     assert.equal(result.results[0].reasonCode, "DOCKER_RECOVERY_DAEMON_IDENTITY_MISMATCH");
     assert.equal(lifecycleCalls, 0);
