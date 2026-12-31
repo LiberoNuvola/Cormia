@@ -505,6 +505,29 @@ export function createDockerTaskWorktreeTestRunner({
       let cliStartedPromise = Promise.resolve();
       let cliStartReceiptError = null;
 
+      const recordKnownNotLaunched = async reasonCode => {
+        try {
+          await executionJournal.recordReconciliation({
+            executionRef,
+            containerId: null,
+            containerStatus: "created",
+            resolution: "spawn_failed",
+            evidenceRef: "evidence:docker-cli-spawn-failed:" + executionRef,
+            actorRef: "actor:cormia-docker-runner",
+            reasonCode
+          });
+          await executionJournal.recordContainerRemoved({
+            executionRef,
+            containerId: null,
+            removalStatus: "already_absent",
+            actorRef: "actor:cormia-docker-runner",
+            reasonCode: "docker_container_absence_after_spawn_failure"
+          });
+        } catch {
+          throw new TaskWorktreeTestError("DOCKER_EXECUTION_JOURNAL_UPDATE_FAILED");
+        }
+      };
+
       const terminate = reason => {
         if (closed || terminalReason) return;
         terminalReason = reason;
@@ -643,22 +666,26 @@ export function createDockerTaskWorktreeTestRunner({
           stdio: ["ignore", "pipe", "pipe"]
         });
       } catch {
-        void executionJournal.recordReconciliation({
-          executionRef,
-          containerId: null,
-          containerStatus: "created",
-          resolution: "spawn_failed",
-          evidenceRef: "evidence:docker-cli-spawn-failed:" + executionRef,
-          actorRef: "actor:cormia-docker-runner",
-          reasonCode: "docker_cli_spawn_failed_synchronously"
-        }).then(() => executionJournal.recordContainerRemoved({
-          executionRef,
-          containerId: null,
-          removalStatus: "already_absent",
-          actorRef: "actor:cormia-docker-runner",
-          reasonCode: "docker_container_absence_after_spawn_failure"
-        })).catch(() => {});
-        reject(new TaskWorktreeTestError("DOCKER_RUNNER_START_FAILED"));
+        void recordKnownNotLaunched("docker_cli_spawn_failed_synchronously")
+          .then(() => reject(new TaskWorktreeTestError("DOCKER_RUNNER_START_FAILED")))
+          .catch(reject);
+        return;
+      }
+
+      // Node leaves ChildProcess.pid undefined when the OS could not create
+      // the child. In that case no Docker CLI or container can exist: close
+      // the already-durable start request before rejecting the operation.
+      if (child?.pid === undefined) {
+        child?.on?.("error", () => {});
+        void recordKnownNotLaunched("docker_cli_spawn_failed_asynchronously")
+          .then(() => reject(new TaskWorktreeTestError("DOCKER_RUNNER_START_FAILED")))
+          .catch(reject);
+        return;
+      }
+      if (!Number.isSafeInteger(child.pid) || child.pid < 1) {
+        // A non-null but invalid PID is not proof that no process was created.
+        // Leave the journal pending for host recovery rather than guessing.
+        reject(new TaskWorktreeTestError("DOCKER_CLI_PROCESS_ID_INVALID"));
         return;
       }
 
