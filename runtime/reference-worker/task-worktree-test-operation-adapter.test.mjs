@@ -1372,3 +1372,56 @@ test("Docker recovery does not touch containers when the recorded CLI process ca
     await h.cleanup();
   }
 });
+
+
+test("Docker runner refuses to spawn when the resource lease is revoked during the start-request journal write", async () => {
+  const workspace = await temporaryWorkspace();
+  const fake = createFakeDockerProcessPort();
+  const baseJournal = makeFakeExecutionJournal();
+  let leaseActive = true;
+  const journal = Object.freeze({
+    contractVersion: baseJournal.contractVersion,
+    projectRef: baseJournal.projectRef,
+    records: baseJournal.records,
+    recordIntent: command => baseJournal.recordIntent(command),
+    async recordStartRequested(command) {
+      const result = await baseJournal.recordStartRequested(command);
+      leaseActive = false;
+      return result;
+    },
+    recordCliStarted: command => baseJournal.recordCliStarted(command),
+    recordTerminal: command => baseJournal.recordTerminal(command),
+    recordReconciliation: command => baseJournal.recordReconciliation(command),
+    recordContainerRemoved: command => baseJournal.recordContainerRemoved(command)
+  });
+
+  try {
+    const runner = createDockerTaskWorktreeTestRunner({
+      processPort: fake.processPort,
+      executionJournal: journal
+    });
+    await assert.rejects(
+      runner.run({
+        ...dockerRunContext(workspace),
+        assertResourceActive() {
+          if (!leaseActive) throw new Error("resource lease revoked during journal persistence");
+          return true;
+        }
+      }),
+      error => error.code === "TEST_RESOURCE_LEASE_LOST"
+    );
+
+    assert.equal(fake.calls.some(call => call.kind === "spawn"), false,
+      "the Docker CLI must not be spawned after lease loss");
+    assert.deepEqual(journal.records.map(record => record.eventType), [
+      "execution_intended",
+      "docker_cli_start_requested",
+      "execution_reconciled",
+      "container_removed"
+    ]);
+    assert.equal(journal.records[2].resolution, "spawn_failed");
+    assert.equal(journal.records[3].removalStatus, "already_absent");
+  } finally {
+    await rm(workspace.rootPath, { recursive: true, force: true });
+  }
+});
