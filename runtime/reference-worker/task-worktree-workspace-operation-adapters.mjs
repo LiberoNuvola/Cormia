@@ -724,7 +724,7 @@ export function createTaskWorktreeWorkspaceOperationAdapters({
               parentPath = await resolveParentDirectory(
                 lockedWorkspace.projectRootPath,
                 parentSegments,
-                { createParents: true, assertActive }
+                { createParents: effectJournal !== undefined, assertActive }
               );
             }
 
