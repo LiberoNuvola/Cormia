@@ -1243,7 +1243,6 @@ test("Docker recovery does not touch containers when the recorded CLI process ca
     await h.markStartAttempted();
     const recovery = createDockerTaskExecutionRecoveryAdapter({
       processPort: fake.processPort,
-      processLifecycle: explicitTestProcessLifecycle(),
       executionJournal: h.journal,
       processLifecycle: {
         async terminateDockerCliProcess() {
