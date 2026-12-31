@@ -233,7 +233,7 @@ async function enqueue(store, taskRef, manifestDigest, expectedRevision) {
   });
 }
 
-test("Supervisor requires the exact same host Attempt Activity Journal instance as the Runtime Registry", () => {
+test("Supervisor requires the exact same host Attempt Activity Journal instance as the Runtime Registry", async () => {
   const env = await makeEnvironment();
   try {
     const journal = fakeAttemptActivityJournal(PROJECT_A);
