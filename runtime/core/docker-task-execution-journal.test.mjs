@@ -60,6 +60,21 @@ function intent() {
   };
 }
 
+test("new Docker intents require a complete local daemon identity", async () => {
+  const h = await makeJournal();
+  try {
+    const invalid = { ...intent() };
+    delete invalid.daemonIdentity;
+    await assert.rejects(
+      h.journal.recordIntent(invalid),
+      error => error instanceof TypeError
+    );
+    assert.equal((await h.journal.listPending()).length, 0);
+  } finally {
+    await h.cleanup();
+  }
+});
+
 test("durable Docker lifecycle journal records intent, CLI start, terminal observation and removal", async () => {
   const h = await makeJournal();
   try {
