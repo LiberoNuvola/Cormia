@@ -256,6 +256,7 @@ async function makeHarness({
     readPolicyProvider,
     authorizationCalls,
     get policyReadCount() { return policyReadCount; },
+    get writePolicyReadCount() { return writePolicyReadCount; },
     get resourceLeaseCount() { return resourceLeaseCount; },
     effectJournal,
     dockerExecutionJournal,
