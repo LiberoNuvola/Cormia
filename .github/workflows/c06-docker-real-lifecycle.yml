@@ -4,11 +4,15 @@ on:
   push:
     branches:
       - work/c06-real-docker-lifecycle-qualification-20261230
+      - work/g2-autonomous-task-hardening-20261230
+      - fix/g2-coderabbit-major-hardening-20261231
     paths:
       - "runtime/host/docker-cli-process-lifecycle.mjs"
       - "runtime/host/docker-cli-process-lifecycle.test.mjs"
       - "runtime/reference-worker/task-worktree-test-operation-adapter.mjs"
       - "runtime/reference-worker/task-worktree-test-operation-adapter.test.mjs"
+      - "runtime/reference-worker/task-worktree-workspace-operation-adapters.mjs"
+      - "runtime/reference-worker/task-worktree-workspace-operation-adapters.test.mjs"
       - "runtime/core/docker-task-execution-journal.mjs"
       - "runtime/core/docker-daemon-identity.mjs"
       - "runtime/core/docker-task-execution-journal.test.mjs"
@@ -21,12 +25,15 @@ on:
       - ".github/workflows/c06-docker-real-lifecycle.yml"
   pull_request:
     branches:
+      - integration/cormia-core-host-convergence-20261228
       - work/g2-autonomous-task-hardening-20261230
     paths:
       - "runtime/host/docker-cli-process-lifecycle.mjs"
       - "runtime/host/docker-cli-process-lifecycle.test.mjs"
       - "runtime/reference-worker/task-worktree-test-operation-adapter.mjs"
       - "runtime/reference-worker/task-worktree-test-operation-adapter.test.mjs"
+      - "runtime/reference-worker/task-worktree-workspace-operation-adapters.mjs"
+      - "runtime/reference-worker/task-worktree-workspace-operation-adapters.test.mjs"
       - "runtime/core/docker-task-execution-journal.mjs"
       - "runtime/core/docker-daemon-identity.mjs"
       - "runtime/core/docker-task-execution-journal.test.mjs"
@@ -55,7 +62,7 @@ jobs:
         with:
           node-version: "22"
       - name: Run OS process identity, journal, Docker recovery and Supervisor contracts
-        run: node --test runtime/host/docker-cli-process-lifecycle.test.mjs runtime/core/docker-task-execution-journal.test.mjs runtime/reference-worker/task-worktree-test-operation-adapter.test.mjs runtime/core/project-supervisor.test.mjs runtime/host/local-project-application-composition.test.mjs
+        run: node --test runtime/host/docker-cli-process-lifecycle.test.mjs runtime/core/docker-task-execution-journal.test.mjs runtime/reference-worker/task-worktree-test-operation-adapter.test.mjs runtime/reference-worker/task-worktree-workspace-operation-adapters.test.mjs runtime/core/project-supervisor.test.mjs runtime/host/local-project-application-composition.test.mjs
 
   process-identity-windows:
     name: Windows process, journal, recovery and Supervisor contracts
@@ -69,7 +76,7 @@ jobs:
         with:
           node-version: "22"
       - name: Run OS process identity, journal, Docker recovery and Supervisor contracts
-        run: node --test runtime/host/docker-cli-process-lifecycle.test.mjs runtime/core/docker-task-execution-journal.test.mjs runtime/reference-worker/task-worktree-test-operation-adapter.test.mjs runtime/core/project-supervisor.test.mjs runtime/host/local-project-application-composition.test.mjs
+        run: node --test runtime/host/docker-cli-process-lifecycle.test.mjs runtime/core/docker-task-execution-journal.test.mjs runtime/reference-worker/task-worktree-test-operation-adapter.test.mjs runtime/reference-worker/task-worktree-workspace-operation-adapters.test.mjs runtime/core/project-supervisor.test.mjs runtime/host/local-project-application-composition.test.mjs
 
   real-docker-crash-restart-linux:
     name: Ubuntu real Docker plus Supervisor crash/restart
