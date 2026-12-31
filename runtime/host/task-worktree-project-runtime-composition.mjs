@@ -46,6 +46,10 @@ const OPTION_KEYS = Object.freeze([
   "writePolicyProvider",
   "effectJournal",
   "dockerExecutionJournal",
+  "dockerExecutionRecovery",
+  "dockerExecutable",
+  "dockerContext",
+  "dockerStopGraceMs",
   "executionProfiles",
   "testRunner",
   "maxWriteFileBytes",
@@ -390,6 +394,10 @@ export function createTaskWorktreeProjectRuntimeComposition(options = {}) {
     writePolicyProvider,
     effectJournal,
     dockerExecutionJournal,
+    dockerExecutionRecovery: providedDockerExecutionRecovery,
+    dockerExecutable = "docker",
+    dockerContext = "default",
+    dockerStopGraceMs = 2_000,
     executionProfiles,
     testRunner,
     clock = () => new Date(),
@@ -447,6 +455,16 @@ export function createTaskWorktreeProjectRuntimeComposition(options = {}) {
       (testRunner !== undefined && typeof testRunner?.run !== "function") ||
       (dockerExecutionJournal !== undefined && testRunner !== undefined &&
         testRunner.executionJournal !== dockerExecutionJournal) ||
+      (providedDockerExecutionRecovery !== undefined &&
+        (dockerExecutionJournal === undefined || testRunner === undefined ||
+         !exactDataObject(providedDockerExecutionRecovery, [
+           "contractVersion", "projectRef", "reconcileTaskExecutions"
+         ]) ||
+         providedDockerExecutionRecovery.contractVersion !== "cormia.docker-task-execution-recovery/0.1" ||
+         providedDockerExecutionRecovery.projectRef !== projectRef ||
+         typeof providedDockerExecutionRecovery.reconcileTaskExecutions !== "function")) ||
+      (dockerExecutionJournal !== undefined && testRunner !== undefined &&
+        providedDockerExecutionRecovery === undefined) ||
       ((writePolicyProvider !== undefined || executionProfiles !== undefined) &&
         typeof resourceProvider?.withLease !== "function")) {
     throw new TypeError("Trusted Project Runtime authority, policy, resource and test ports are required.");
@@ -494,7 +512,12 @@ export function createTaskWorktreeProjectRuntimeComposition(options = {}) {
   const selectedTestRunner = testRunner ??
     (dockerExecutionJournal === undefined
       ? null
-      : createDockerTaskWorktreeTestRunner({ executionJournal: dockerExecutionJournal }));
+      : createDockerTaskWorktreeTestRunner({
+          executionJournal: dockerExecutionJournal,
+          dockerExecutable,
+          dockerContext,
+          stopGraceMs: dockerStopGraceMs
+        }));
 
   if (executionProfiles !== undefined) {
     operationAdapters["workspace.test"] = createTaskWorktreeTestOperationAdapter({
@@ -504,10 +527,17 @@ export function createTaskWorktreeProjectRuntimeComposition(options = {}) {
     });
   }
 
+  // An injected runner is an opaque host port: its Docker context/executable
+  // cannot be inferred safely. In that case the host must inject the matching
+  // recovery adapter explicitly. The default runner and recovery adapter are
+  // both built from the same immutable Docker settings below.
   const dockerExecutionRecovery = dockerExecutionJournal === undefined
     ? null
-    : createDockerTaskExecutionRecoveryAdapter({
-        executionJournal: dockerExecutionJournal
+    : providedDockerExecutionRecovery ?? createDockerTaskExecutionRecoveryAdapter({
+        executionJournal: dockerExecutionJournal,
+        dockerExecutable,
+        dockerContext,
+        stopGraceMs: dockerStopGraceMs
       });
 
   const composedResourceAdmissionProvider = {
