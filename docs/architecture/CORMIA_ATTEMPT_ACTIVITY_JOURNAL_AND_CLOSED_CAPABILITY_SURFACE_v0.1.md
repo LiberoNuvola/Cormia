@@ -1,0 +1,201 @@
+# Cormia Attempt Activity Journal and Closed Capability Surface v0.1
+
+**Status:** architecture candidate; not implemented; no authority established.  
+**Reviewed source baseline:** PR #15 head `17c2f4f2ddea893ca50a19870f4b47018c9af3ca`.  
+**Scope:** Cormia Project Supervisor, Project Runtime Registry, Plan–Execute Broker, task-worktree adapters, Docker test runner and host model-task composition.
+
+## 1. Decision
+
+Cormia needs two separate properties before a host verifier may conclude that an interrupted attempt is safe to retry:
+
+1. **Attempt activity completeness:** every admitted operation that can mutate state, launch a process, invoke an external service or disclose task data is represented by durable host evidence tied to the exact `projectRef`, `taskRef`, `manifestDigest` and `attempt`.
+2. **Closed capability surface:** the executing worker cannot perform relevant I/O through an unobserved route outside the registered host capabilities.
+
+An append-only journal can establish what passed through its recording boundary. It cannot prove that the recording boundary was exhaustive. A journal without a closed execution boundary is therefore insufficient for a negative claim such as “this attempt caused no external effects”.
+
+The current implementation has useful, qualified slices for filesystem writes and Docker test execution, but it does not yet establish either property for the whole attempt. The `attemptCoverageVerifier`, `planCoverageVerifier` and `taskCompletionVerifier` ports remain interfaces only. They must stay unconfigured by default; retry and completion decisions remain fail-closed.
+
+## 2. Source-grounded current capability map
+
+The following findings refer to the reviewed PR #15 source snapshot. They distinguish actual wiring from authority vocabulary and from optional injected ports.
+
+| Boundary | Current source and behavior | Coverage assessment |
+|---|---|---|
+| Supervisor task execution | `project-supervisor.mjs` requires a callable `taskExecutor.executeTask`, constructs a runner context with plan, execute, checkpoint and plan-retirement methods, and invokes the executor. The executor is checked for its outcome shape, not for the side effects its implementation may perform. | No durable attempt-open/close or per-invocation activity record. A function-shape check does not prove capability closure. |
+| Runtime Registry | `project-runtime-registry.mjs` validates the task/plan binding, fences active task operations and invokes `runtime.executePlan`. Its active-operation tracking is in-process state. | Useful concurrency/recovery fence, not a durable activity ledger. |
+| Plan–Execute Broker | `plan-execute-capability-broker.mjs` validates a host-owned adapter registry and calls each adapter's `execute` function. `dispatchedStepCount` is local execution state. An optional Resource Provider wraps dispatch with a callback-scoped lease. | The adapter boundary is the natural instrumentation point, but there is no durable per-step dispatch record in the Broker. Adapter functions and injected providers remain opaque ports. |
+| Workspace file effects | `task-worktree-effect-journal.mjs` hash-chains intents and observations for `workspace.create` and `workspace.replace`. | Valuable file-level evidence, not a complete filesystem activity inventory. |
+| Workspace parent directories | In `task-worktree-workspace-operation-adapters.mjs`, `resolveParentDirectory(... createParents: true ...)` runs before `effectJournal.recordIntent(...)` for `workspace.create`. The helper performs `mkdir` for missing parent segments. | **Confirmed coverage gap:** one or more parent directories can be created before the file intent is durable. A later crash can leave these directory effects absent from the file-effect journal. |
+| Docker test execution | `task-worktree-test-operation-adapter.mjs` requires a project-bound Docker journal and records execution intent, CLI start request, process-start evidence, terminal/reconciliation observations and container removal through the runner lifecycle. | Strong, bounded coverage for the reviewed Docker runner path. It does not automatically cover an opaque injected `testRunner` unless that port obeys the same contract for every process and Docker action. |
+| Task worktree provisioning | `git-task-worktree-manager.mjs` creates host directories and invokes fixed Git commands such as `git worktree add --detach`; it also has task-worktree removal lifecycle operations. | Host provisioning/lifecycle effects are outside the file-effect journal. They must either remain strictly outside the attempt interval and have their own lifecycle evidence, or be brought under the activity boundary when invoked during an attempt. |
+| Model provider routing | `model-task-execution-router.mjs` persists and reads back the provider-selection decision before it delegates to the selected task executor. The record includes privacy and data-egress profile references. | Provider-selection evidence is not a record of each inference request, its egress destination or its completion. Data disclosure is a separate effect class from local workspace mutation and must not disappear inside a generic “no effects” label. |
+| Optional host ports | Host composition accepts/injects ports such as `taskExecutor`, `testRunner`, `resourceProvider`, model providers and result verifiers. Their interfaces constrain shape, not transitive behavior. | Each port needs a declared capability/effect contract and an instrumented execution boundary before its effects can be included in a completeness claim. |
+
+### Primary source anchors
+
+- [Project Supervisor executor validation and runner context](https://github.com/LiberoNuvola/Cormia/blob/17c2f4f2ddea893ca50a19870f4b47018c9af3ca/runtime/core/project-supervisor.mjs#L313-L315) and [executor invocation](https://github.com/LiberoNuvola/Cormia/blob/17c2f4f2ddea893ca50a19870f4b47018c9af3ca/runtime/core/project-supervisor.mjs#L481-L497).
+- [Runtime Registry execution dispatch](https://github.com/LiberoNuvola/Cormia/blob/17c2f4f2ddea893ca50a19870f4b47018c9af3ca/runtime/core/project-runtime-registry.mjs#L493-L553).
+- [Broker adapter dispatch boundary](https://github.com/LiberoNuvola/Cormia/blob/17c2f4f2ddea893ca50a19870f4b47018c9af3ca/runtime/core/plan-execute-capability-broker.mjs#L680-L730).
+- [Filesystem parent-directory creation](https://github.com/LiberoNuvola/Cormia/blob/17c2f4f2ddea893ca50a19870f4b47018c9af3ca/runtime/reference-worker/task-worktree-workspace-operation-adapters.mjs#L123-L169) and [its position before the file intent](https://github.com/LiberoNuvola/Cormia/blob/17c2f4f2ddea893ca50a19870f4b47018c9af3ca/runtime/reference-worker/task-worktree-workspace-operation-adapters.mjs#L663-L690).
+- [File journal event types and supported mutation operations](https://github.com/LiberoNuvola/Cormia/blob/17c2f4f2ddea893ca50a19870f4b47018c9af3ca/runtime/core/task-worktree-effect-journal.mjs#L105-L160).
+- [Docker journal admission and start lifecycle](https://github.com/LiberoNuvola/Cormia/blob/17c2f4f2ddea893ca50a19870f4b47018c9af3ca/runtime/reference-worker/task-worktree-test-operation-adapter.mjs#L265-L289) and [Docker execution start](https://github.com/LiberoNuvola/Cormia/blob/17c2f4f2ddea893ca50a19870f4b47018c9af3ca/runtime/reference-worker/task-worktree-test-operation-adapter.mjs#L393-L457).
+- [Host Git worktree creation](https://github.com/LiberoNuvola/Cormia/blob/17c2f4f2ddea893ca50a19870f4b47018c9af3ca/runtime/reference-worker/git-task-worktree-manager.mjs#L461-L486).
+- [Model selection evidence and delegated executor](https://github.com/LiberoNuvola/Cormia/blob/17c2f4f2ddea893ca50a19870f4b47018c9af3ca/runtime/host/model-task-execution-router.mjs#L400-L444).
+
+The operation names allowed by an authority/mandate schema must not be interpreted as proof that an adapter is registered or that an operation was executed. Only the immutable operation registry for the actual runtime composition can define the available broker surface.
+
+## 3. Proposed Attempt Activity Journal contract
+
+Candidate contract identifier:
+
+`cormia.task-attempt-activity-journal/0.1`
+
+The journal is host-owned, project-bound, append-only and durable. It supplements rather than replaces the Project Task Store, Task Worktree Effect Journal or Docker Task Execution Journal.
+
+### 3.1 Event envelope
+
+Each event should carry a strict, versioned data envelope with at least:
+
+- `schemaVersion`, `recordType`, `eventType`, `eventId`, monotonic `sequence`;
+- `projectRef`, `taskRef`, `manifestDigest`, `attempt`;
+- `executorArtifactDigest`, `capabilityCatalogDigest`, `actorRef`;
+- `activityRef`, optional `parentActivityRef`, and optional `planRef`, `planDigest`, `stepRef`;
+- `capabilityRef`, `operation`, `effectClass`, optional `resourceRef` and `leaseRef`;
+- `occurredAt`, `reasonCode`, `evidenceRef`;
+- `previousEventDigest` and `recordDigest`.
+
+Only bounded identifiers, classified metadata and content digests belong in the journal. Do not persist bearer credentials, raw private prompts, secrets or unrestricted command output.
+
+The journal should expose a snapshot containing the exact revision, tail digest, event count and outstanding activities. Readers must validate the complete sequence and digest chain, not merely trust a returned list.
+
+### 3.2 Minimum event vocabulary
+
+| Event | Required meaning |
+|---|---|
+| `attempt_opened` | Host records the claimed attempt, manifest identity, executor artifact digest and sealed capability-catalog digest before task execution begins. |
+| `capability_invocation_intended` | Write-ahead record for one Broker step before invoking its adapter. |
+| `capability_invocation_dispatched` | Host confirms control crossed into the adapter boundary. This is not a success receipt. |
+| `effect_intended` | Adapter-specific write-ahead record immediately before a mutating operation or irreversible external request. |
+| `process_start_requested` / `process_started` | Host records a process-launch request and, separately, the observed process identity. |
+| `external_request_started` / `external_request_settled` | Records a network/provider boundary, data-egress profile, endpoint/provider identity and request/response digests. |
+| `effect_observed` | Host records a post-operation observation or a typed terminal result from the responsible adapter. |
+| `activity_reconciled` | Host records the result of recovery for one previously open activity, with adapter-specific evidence. |
+| `attempt_interrupted` | Supervisor records interruption without implying that effects are absent. |
+| `attempt_quiescence_observed` | Host records that all known child processes, containers and admitted adapter operations have drained under a held recovery fence. |
+| `attempt_closed` | Supervisor closes the attempt only after the outcome and activity snapshot have been reconciled. It is not itself a safe-to-retry verdict. |
+
+Every admitted activity must have a stable identity and either a verified terminal record or remain explicitly open/unknown. A missing terminal event must never be treated as evidence that the effect did not happen.
+
+### 3.3 Write-ahead and capacity invariants
+
+1. Reserve sufficient journal capacity for required terminal/reconciliation records before admitting a new activity.
+2. Persist the intent before the first side effect in that activity, including parent-directory creation, process spawn, remote mutation or other preparatory writes.
+3. Revalidate authorization and any resource lease immediately before dispatch.
+4. Persist the observation/terminal event after dispatch. If the operation may have crossed the boundary but its outcome cannot be established, leave it unknown and block retry.
+5. Preserve idempotency identity across duplicate requests; never replace the first durable evidence with a later, weaker observation.
+6. Keep the current filesystem and Docker journals as adapter-specific evidence sources; reference their event identities and snapshots instead of flattening away their semantics.
+7. Snapshot all participating journals while the task execution fence is held. Re-read revisions/tail digests immediately before the Task Store recovery commit; any change invalidates the proposed decision.
+
+## 4. Closed capability surface requirements
+
+A journal can only support a completeness claim if the executing component cannot bypass its recording boundary.
+
+The qualified executor profile must provide:
+
+- an immutable, host-generated capability manifest listing every capability ID, adapter version, effect class and recovery contract;
+- a digest of that manifest bound into `attempt_opened` and every relevant adapter invocation;
+- one host-owned dispatch gateway through which all task capabilities pass;
+- no unmediated filesystem writes, process creation, Docker daemon access or network access from the constrained task executor;
+- host-controlled IPC for journal writes and capability dispatch; the worker cannot author its own `no_effects`, `quiescent` or `safe_to_retry` assertions;
+- a defined process/container/network policy and evidence that the policy was active for the whole attempt;
+- explicit contracts for injected ports. An opaque `testRunner`, `resourceProvider`, `resultVerifier` or `taskExecutor` cannot be counted as covered merely because it has the expected methods;
+- fail-closed behavior when a capability is unknown, added, replaced, dynamically loaded, or not included in the sealed catalog.
+
+A host-owned JavaScript callback is a trust assumption, not by itself a sandbox. If the executor retains ambient Node.js filesystem, child-process or network capabilities, Cormia must either qualify and attest that entire trusted code/dependency boundary or move task execution behind an OS-enforced process boundary with broker-only IPC. A Worker thread or a function-shape/type check is not sufficient evidence of operating-system capability isolation.
+
+### Effect classes must remain distinct
+
+At minimum, classify:
+
+- **workspace mutation:** file and directory create/replace/remove operations;
+- **process/container execution:** all child processes, Docker CLI calls and container lifecycle;
+- **remote mutation:** Git pushes, pull-request operations, service writes and future external actions;
+- **data egress:** model inference or other requests that disclose task content to a provider;
+- **read/observation:** workspace reads, status checks, health probes and snapshots;
+- **host lifecycle/evidence writes:** worktree provisioning, journal appends and evidence-store writes.
+
+Data egress is not equivalent to a local filesystem mutation, but it is still an externally relevant event. A retry-safety decision and a task-completion decision must not erase or conflate these classes.
+
+## 5. Recovery verifier decision rules
+
+The independent verifier may return a positive no-effect/retry-safety result only if all of the following hold:
+
+1. The executor and capability-catalog digests match a currently qualified profile for this exact task class.
+2. The closed-world capability boundary was active for the complete attempt; no unknown or bypass path is possible under that profile.
+3. The attempt journal is complete, hash-chain valid and contains no unclosed activity.
+4. Every adapter-specific journal is complete and its pending state has been reconciled. In particular, filesystem and Docker evidence must be included, not inferred from the activity journal alone.
+5. Every process/container is proven quiescent; ambiguous starts, missing process identity, unknown exit or incomplete cleanup remain blocked.
+6. The Task Store, activity journal and adapter journal snapshots remain unchanged between verification and the fenced recovery commit.
+7. The verifier itself is host-owned, independent of the worker/executor, and bound to the exact project and attempt.
+
+The verifier must return **unknown/blocked** on journal corruption, missing sequence, capacity exhaustion, stale digest, incomplete catalog, opaque adapter, unresolved activity, unverified cleanup, lost lease during a possible dispatch, or snapshot race.
+
+Do not accept an executor-supplied boolean such as `noUnaccountedEffects` as proof. Do not infer semantic completion from Docker quiescence, a process exit code, a test-report hash or an empty filesystem journal. Task completion remains a separate proof obligation.
+
+## 6. Implementation sequence and gates
+
+### Gate A — close the known filesystem blind spot
+
+Before claiming filesystem activity completeness, change the `workspace.create` flow so every parent-directory mutation is covered by write-ahead evidence. Acceptable approaches are:
+
+- introduce explicit directory-effect intents/observations and reconcile them independently; or
+- make missing parents a rejected precondition and provide directory creation as a separately journaled operation.
+
+Do not simply move the existing file intent earlier without defining how a rejected create (for example, an already-existing target) receives a terminal no-effect receipt. Add crash/interruption tests at each point between parent `mkdir`, file intent, file creation and file observation, including partial parent creation and failed cleanup.
+
+### Gate B — instrument Supervisor and Broker boundaries
+
+Add attempt-open/interruption/close events at the Supervisor boundary. Add write-ahead invocation and terminal activity events at the Broker adapter-dispatch boundary. Keep adapter-specific receipts as separate evidence and bind every event to the attempt, plan and step.
+
+### Gate C — qualify capability closure
+
+Produce the immutable capability manifest and a dependency/process/network boundary assessment. Reject uninstrumented extension ports. Demonstrate that direct filesystem, process and network access cannot bypass the broker for the selected workload.
+
+### Gate D — integrate lifecycle and evidence providers
+
+Integrate the filesystem journal, Docker journal, resource lease lifecycle, host worktree lifecycle and model-provider data-egress observations. Explicitly document which lifecycle operations occur outside the attempt interval and how their separate evidence is reconciled.
+
+### Gate E — qualify one bounded workload
+
+Build the independent verifier for one narrowly scoped task class. Add adversarial tests for:
+
+- interruption after parent directory creation but before file intent;
+- interruption after effect intent but before observation;
+- process spawn with missing/ambiguous PID receipt;
+- Docker container created but not terminal/removed;
+- an adapter that attempts direct filesystem, process or network access;
+- an injected port with an incomplete or mismatched journal;
+- catalog or executor digest drift;
+- missing/duplicated/reordered/tampered journal events;
+- journal-capacity exhaustion and terminal-record reservation;
+- lease expiry/revocation immediately before dispatch;
+- snapshot change between verification and the fenced Task Store commit.
+
+Only after these tests and the host-specific isolation qualification pass may a verifier be enabled for that exact workload.
+
+## 7. Current gate result
+
+**BLOCKED — no production Attempt Activity Journal, closed-world executor boundary or qualified attempt-coverage verifier is established by this source audit.**
+
+Confirmed concrete finding: `workspace.create` can create parent directories before its existing file-effect intent is appended. This is not evidence that the current default configuration retries unsafely: the PR #15 recovery verifier remains unconfigured, so the path stays fail-closed. It is a blocker for any future claim that an empty file-effect journal proves the attempt had no filesystem effects.
+
+**Immediate next engineering item:** close and test the parent-directory write-ahead gap. In parallel, specify the Supervisor/Broker journal envelope and the exact host capability manifest. Do not enable automatic retry, broaden the executor, or promote this candidate into Host Authority based on documentation alone.
+
+## 8. Explicit non-decisions
+
+- This document does not implement a journal or verifier.
+- It does not authorize reuse of IMMORTAL Agent v1 task/evidence sidecars for the Cormia Project Task Store.
+- It does not turn the Resource Provider into an OS quota or process-preemption mechanism.
+- It does not claim that Docker test-runner coverage proves coverage of arbitrary child processes.
+- It does not treat the mandate operation vocabulary as proof of adapter registration.
+- It does not activate Host Authority, merge PR #15, or modify `integration` or `main`.
