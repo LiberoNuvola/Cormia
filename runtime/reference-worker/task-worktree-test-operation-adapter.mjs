@@ -138,7 +138,11 @@ async function readLocalDockerDaemonIdentity({
     ? typeof endpoint === "string" && endpoint.startsWith("npipe://")
     : typeof endpoint === "string" && endpoint.startsWith("unix://");
   if (!localEndpoint) {
-    throw new TaskWorktreeTestError(errorPrefix + "_REMOTE_CONTEXT_DENIED");
+    throw new TaskWorktreeTestError(
+      errorPrefix === "DOCKER"
+        ? "DOCKER_CONTEXT_NOT_LOCAL"
+        : errorPrefix + "_REMOTE_CONTEXT_DENIED"
+    );
   }
 
   let info;
