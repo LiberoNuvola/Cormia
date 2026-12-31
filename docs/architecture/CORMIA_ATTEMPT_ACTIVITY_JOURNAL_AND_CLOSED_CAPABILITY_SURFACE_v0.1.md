@@ -246,11 +246,11 @@ The nine B4 Broker tests cover exact intent/adapter-entry/dispatched/settled/rec
 
 C-06 qualification on B4 code/test head:
 - pull_request run [#52963768239](https://github.com/LiberoNuvola/Cormia/actions/runs/52963768239): **4/4 jobs passed**.
-- push run [#52963762887](https://github.com/LiberoNuvola/Cormia/actions/runs/52963762887): Linux/Windows contracts and Ubuntu real Docker passed; the first native Windows Docker job failed because the runner could not connect to `npipe:////./pipe/docker_engine` (Docker daemon unavailable, before the smoke ran). That job was retried separately; its result is recorded after completion below.
+- push run [#52963762887](https://github.com/LiberoNuvola/Cormia/actions/runs/52963762887): **4/4 jobs passed**. The first native Windows Docker attempt could not connect to `npipe:////./pipe/docker_engine` because the runner's Docker daemon was unavailable; isolated job retry `163983391816` then passed.
 - Linux contracts: **204/204 passed**, 0 failed, 0 skipped.
 - Windows contracts: **204/204 passed**, 0 failed, 0 skipped.
-- Ubuntu real Docker + Supervisor crash/restart: **PASS**.
-- Native Windows container + Supervisor crash/restart: **PASS** in the pull_request event; the push job was retried due to the runner's missing Docker daemon.
+- Ubuntu real Docker + Supervisor crash/restart: **PASS** in both events.
+- Native Windows container + Supervisor crash/restart: **PASS** in both events after the successful retry.
 
 B4 supplies Broker-boundary activity evidence only. It does not prove the adapter's underlying effects, absence of ambient I/O, whole-attempt completeness, semantic task completion or no-effect retry safety. B5 and Gates C–E remain separate requirements.
 
