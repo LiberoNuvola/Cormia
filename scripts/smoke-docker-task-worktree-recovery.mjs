@@ -98,7 +98,7 @@ function createDockerApiFaultProxy({
       appendFile(tracePath, JSON.stringify({
         at: new Date().toISOString(),
         ...event
-      }) + "\\n", "utf8")
+      }) + "\n", "utf8")
     ).catch(() => {});
   }
 
@@ -256,6 +256,9 @@ function createDockerApiFaultProxy({
         server.listen(socketPath);
       });
     },
+    async flush() {
+      await traceQueue;
+    },
     async close() {
       const closed = new Promise(resolve => {
         if (!server.listening) return resolve();
@@ -264,6 +267,7 @@ function createDockerApiFaultProxy({
       for (const socket of activeSockets) socket.destroy();
       await closed;
       await rm(socketPath, { force: true });
+      await traceQueue;
     }
   });
 }
@@ -532,10 +536,11 @@ async function mainMode() {
     if (!running || !observedExecution?.cliStarted ||
         startAcknowledgement?.statusCode !== 204 ||
         startAcknowledgement.responseWithheld !== true) {
+      await faultProxy.flush();
       const trace = await readFile(proxyTracePath, "utf8").catch(() => "");
       const startMarker = await readJsonFileOrNull(startAcceptedPath);
       throw new Error("Timed out before proving a real Engine start ACK was withheld from Docker CLI: " +
-        JSON.stringify({ startMarker, proxyTrace: trace.split(/\\r?\\n/).filter(Boolean).slice(-40) }));
+        JSON.stringify({ startMarker, proxyTrace: trace.split(/\r?\n/).filter(Boolean).slice(-40) }));
     }
 
     // Kill only the worker process. Its Docker CLI child is intentionally left
