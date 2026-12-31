@@ -386,6 +386,33 @@ export function createPlanExecuteCapabilityBroker({
     return plans.size < maxPlanRecords;
   }
 
+  function discardPreparedPlan(command) {
+    if (!exactDataObject(command, ["taskRef", "planRef", "expectedPlanDigest"]) ||
+        !isText(command.taskRef, 256) ||
+        !isText(command.planRef, 256) ||
+        !isDigest(command.expectedPlanDigest)) {
+      return Object.freeze({ discarded: false, reason: "DISCARD_COMMAND_INVALID" });
+    }
+    const record = activePlan(command.planRef);
+    if (!record) return Object.freeze({ discarded: false, reason: "PLAN_NOT_FOUND" });
+    if (record.task.taskId !== command.taskRef ||
+        record.planDigest !== command.expectedPlanDigest) {
+      return Object.freeze({ discarded: false, reason: "PLAN_BINDING_MISMATCH" });
+    }
+    // executePlan changes READY to EXECUTING synchronously before its first
+    // await. Therefore only an unstarted plan can be discarded here.
+    if (record.state !== "READY") {
+      return Object.freeze({ discarded: false, reason: "PLAN_NOT_READY", state: record.state });
+    }
+    plans.delete(record.planRef);
+    return Object.freeze({
+      discarded: true,
+      planRef: record.planRef,
+      taskRef: record.task.taskId,
+      planDigest: record.planDigest
+    });
+  }
+
   function retirePlan(command) {
     if (!exactDataObject(command, [
       "taskRef", "planRef", "expectedPlanDigest", "checkpointRef",
@@ -762,6 +789,7 @@ export function createPlanExecuteCapabilityBroker({
     preparePlan,
     executePlan,
     getPlanStatus,
+    discardPreparedPlan,
     retirePlan
   });
 }
