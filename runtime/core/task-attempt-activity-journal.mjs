@@ -29,6 +29,9 @@ const EFFECT_CLASSES = new Set([
 const TASK_STATES = new Set([
   "queued", "running", "recovery_required", "blocked", "completed", "failed"
 ]);
+const CLOSED_TASK_STATES = new Set([
+  "queued", "recovery_required", "blocked", "completed", "failed"
+]);
 const DISPATCH_STATUSES = new Set(["not_dispatched", "dispatched", "unknown"]);
 const EFFECT_DISPOSITIONS = new Set([
   "no_effect_observed", "effect_observed", "unknown"
@@ -156,6 +159,7 @@ function validateCommon(event, projectRef, expectedSequence, previousDigest) {
       !isDigest(event.manifestDigest) ||
       !Number.isSafeInteger(event.attempt) || event.attempt < 1 || event.attempt > 20 ||
       !isText(event.eventType, 64) ||
+      !isText(event.occurredAt, 64) ||
       !Number.isFinite(Date.parse(event.occurredAt)) ||
       !isText(event.actorRef, 512) ||
       !isText(event.reasonCode, 128) ||
@@ -186,7 +190,7 @@ function validateCommon(event, projectRef, expectedSequence, previousDigest) {
     if (!exactDataObject(event, base, [
       "taskState", "taskStoreRevision", "taskStoreEventDigest"
     ]) ||
-        !TASK_STATES.has(event.taskState) ||
+        !CLOSED_TASK_STATES.has(event.taskState) ||
         !Number.isSafeInteger(event.taskStoreRevision) || event.taskStoreRevision < 1 ||
         !isDigest(event.taskStoreEventDigest)) {
       throw new TaskAttemptActivityJournalCorruptionError("Attempt-closed event payload is invalid.");
