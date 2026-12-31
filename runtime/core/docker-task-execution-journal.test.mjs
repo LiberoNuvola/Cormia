@@ -425,6 +425,7 @@ test("Docker journal reserves lifecycle receipts before admitting an execution",
     await h.journal.recordTerminal({
       executionRef: EXECUTION_REF,
       containerId: CONTAINER_ID,
+      containerStatus: "exited",
       exitCode: 0,
       signal: null,
       terminalReason: null
